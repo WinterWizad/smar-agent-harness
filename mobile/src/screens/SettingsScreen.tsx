@@ -39,8 +39,13 @@ type SheetKind =
 const PARAM_META = {
   temperature: { label: 'Temperature', min: 0, max: 2, step: 0.1, decimals: 1 },
   topP: { label: 'Top P', min: 0, max: 1, step: 0.05, decimals: 2 },
-  maxTokens: { label: 'Max tokens', min: 128, max: 8192, step: 128, decimals: 0 },
+  maxTokens: { label: 'Max tokens (reply)', min: 128, max: 600_000, step: 128, decimals: 0 },
+  contextTokens: { label: 'Context tokens', min: 1024, max: 1_000_000, step: 1024, decimals: 0 },
+  maxRounds: { label: 'Tool rounds', min: 1, max: 40, step: 1, decimals: 0 },
 } as const;
+
+/** Thousands separators for the big token values (600,000 / 1,000,000). */
+const fmtTokens = (n: number) => n.toLocaleString('en-US');
 
 type ParamKey = keyof typeof PARAM_META;
 
@@ -132,7 +137,7 @@ export default function SettingsScreen() {
 
   const stepParam = (key: ParamKey, direction: 1 | -1) => {
     const meta = PARAM_META[key];
-    const current = Number(state.settings[key]);
+    const current = Number((key === 'maxRounds' ? (state.settings.maxRounds ?? 25) : state.settings[key]) ?? 0);
     const next = Math.min(meta.max, Math.max(meta.min, current + direction * meta.step));
     const rounded = Number(next.toFixed(meta.decimals));
     setSetting(key, rounded);
@@ -273,7 +278,7 @@ export default function SettingsScreen() {
             <Ionicons name="options-outline" size={18} color={colors.text2} />
             <Text style={styles.rowLabel}>Parameters</Text>
             <Text style={styles.rowValue}>
-              temp {state.settings.temperature.toFixed(1)} · {state.settings.maxTokens} tok
+              temp {state.settings.temperature.toFixed(1)} · {fmtTokens(state.settings.maxTokens)} tok · ctx {fmtTokens(state.settings.contextTokens ?? 600_000)}
             </Text>
             <Ionicons name="chevron-forward" size={16} color={colors.muted} />
           </Pressable>
@@ -515,7 +520,7 @@ export default function SettingsScreen() {
         <Text style={styles.sheetCopy}>Defaults for every request. Per-agent models override the model only.</Text>
         {(Object.keys(PARAM_META) as ParamKey[]).map((key) => {
           const meta = PARAM_META[key];
-          const value = state.settings[key];
+          const value = key === 'maxRounds' ? (state.settings.maxRounds ?? 25) : state.settings[key];
           return (
             <View key={key} style={[styles.row, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line }]}>
               <Text style={{ flex: 1, fontSize: 14, color: colors.text }}>{meta.label}</Text>
@@ -524,7 +529,7 @@ export default function SettingsScreen() {
                   <Ionicons name="remove-circle-outline" size={24} color={colors.muted} />
                 </Pressable>
                 <Text style={{ fontSize: 14, color: colors.text, minWidth: 58, textAlign: 'center' }}>
-                  {key === 'maxTokens' ? value : Number(value).toFixed(meta.decimals)}
+                  {key === 'maxTokens' || key === 'contextTokens' ? fmtTokens(Number(value ?? 600_000)) : key === 'maxRounds' ? String(Number(value ?? 25)) : Number(value).toFixed(meta.decimals)}
                 </Text>
                 <Pressable onPress={() => stepParam(key, 1)} accessibilityLabel={`Increase ${meta.label}`} hitSlop={8}>
                   <Ionicons name="add-circle-outline" size={24} color={colors.muted} />

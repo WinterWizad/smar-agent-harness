@@ -456,6 +456,8 @@ export function createSeedState(): AppState {
       baseUrl: DEFAULT_BASE_URL,
       temperature: 0.7,
       maxTokens: 2048,
+      contextTokens: 600_000,
+      maxRounds: 25,
       topP: 1,
       writes: true,
       confirm: false,

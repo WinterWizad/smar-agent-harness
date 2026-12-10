@@ -121,7 +121,28 @@ function workspaceBlock(files: WorkspaceFile[]): string {
 }
 
 /** Tool rounds a single turn may use before the harness stops it. */
-export const DEFAULT_MAX_ROUNDS = 12;
+export const DEFAULT_MAX_ROUNDS = 25;
+export const MAX_ROUNDS = 40;
+
+/** Normalise any stored/explicit round cap into 1..MAX_ROUNDS. */
+export function roundCapFor(value: number | undefined): number {
+  if (!Number.isFinite(value)) return DEFAULT_MAX_ROUNDS;
+  return Math.min(MAX_ROUNDS, Math.max(1, Math.floor(value!)));
+}
+
+/**
+ * Image/media hunt playbook (shared by Senku + ordinary agents). Root cause
+ * of "I only send text, not images": fetch_url used to strip every tag, so
+ * the model never saw a URL; the copy above also discouraged exploration.
+ * Now fetch_url returns a Links/Images appendix — teach the model to use it.
+ */
+const IMAGE_HUNT_PLAYBOOK = [
+  'Finding/showing images or files on the web (persistence playbook — do NOT stop at prose):',
+  '- Search first (Exa) for candidate pages, then fetch_url a promising page. fetch_url returns readable text PLUS a Links/Images appendix with real URLs.',
+  '- To show/download an image: take an Images: URL (or follow a Links: entry to a deeper page and fetch again), then call download_file with that URL — it saves and previews it in chat. Never claim an image was shown unless download_file succeeded this turn.',
+  '- If the first page has no usable image, do not give up: follow a promising link deeper, try another result/site, or refine the search. Sequential hops are expected; keep going until you have the file or several genuinely different sources failed.',
+  '- Prefer Exa web_fetch_exa when available (markdown preserves image URLs). If fetch_url returns 403/Cloudflare, say that page is blocked and use search/other sources instead.',
+];
 
 function builderPrompt(state: AppState, agent: Agent): string {
   const { settings } = state;
@@ -154,7 +175,8 @@ function builderPrompt(state: AppState, agent: Agent): string {
     '- Organising: when an agent\'s folder is messy, move its files into `<id>/` subfolders with move_workspace_file. Root-level files are shared documents (profile.md, pantry.md) — leave them at the root unless the user asks otherwise.',
     '- `general/` is Senku\'s own desk folder (currently empty or holding general documents). Mention it when describing the folder layout even if it has no files yet.',
     '- Downloads: download_file saves an image, PDF or text file from a URL into the workspace and previews it in the chat.',
-    '- Web: for live/current info (weather, prices, news, availability) prefer search over guessing URLs: if web_search_exa is not connected, call list_mcp_servers, then add_mcp_server(preset exa) if absent, grant yourself if needed, then search. Use fetch_url only for a specific page the user linked or a search result worth opening. Never guess site URLs repeatedly (404 burns the turn). If fetch returns 403/Cloudflare/blocked, say that page is blocked and use search instead.',
+    ...IMAGE_HUNT_PLAYBOOK,
+    '- Web: for live/current info (weather, prices, news, availability) prefer search over guessing URLs: if web_search_exa is not connected, call list_mcp_servers, then add_mcp_server(preset exa) if absent, grant yourself if needed, then search. Use fetch_url for a specific page the user linked, a search result worth opening, or a page you need to inspect for links/images (it returns a Links/Images appendix). Do not repeatedly guess URLs that 404. If fetch returns 403/Cloudflare/blocked, say that page is blocked and use search/other sources instead.',
     '- MCP tool servers (one server per job — the capability plug socket): list_mcp_servers to inspect what is connected; add_mcp_server to connect a preset (exa = web search/fetch, figma = design files) or a custom URL the user named, discovering its tools yourself; set_mcp_access to grant a server to named agents; test_mcp_server to re-verify after the user adds a token; remove_mcp_server to disconnect. When the user asks you to set up a capability ("add web search", "connect my email server"), do it yourself in this turn: add -> grant -> test -> report the tool names. NEVER ask for a token/key in chat and never invent one: tokens are entered by the user in Settings > Tool servers (secure field); if a server fails auth, say exactly that and tell them where to add the token. Figma needs interactive OAuth in an approved client that SMAR is not yet part of — attempt it honestly and report the blocker, never claim Figma tools work. Effectful (non-read-only) MCP tools only run when writes are on and confirmation is off; read-only tools (search/fetch) run freely for granted agents.',
     '',
     'How you work, every turn:',
@@ -227,6 +249,8 @@ function systemPrompt(state: AppState, agent: Agent): string {
       ? '- Answer from this conversation only. You have no workspace access.'
             : `- Read the workspace files below, write to them with write_workspace_file, append dated history with append_workspace_log (never overwrites), organise them with move_workspace_file and copy_workspace_file, search them with search_workspace, save images from links with download_file, look at stored images with view_workspace_image — pass paths[] (up to 4) to compare several, e.g. dress A vs dress B (vision models only), and fetch page text with fetch_url. delete_workspace_file shows the user a confirmation card first. When the user corrects you or asks you to change how you work ('be more concise', 'always check my budget first'), record the lesson in your own memory files AND refine yourself with update_self (tone/role only, yourself only — it asks for approval when confirmation is on, and logs the change with its reason to your learning-log.md). Never try to edit another agent, your name, your model or your memory mode; Senku (Build tab) handles those.`,
     '',
+    ...IMAGE_HUNT_PLAYBOOK,
+    '',
     'Your folder:',
     agent.memoryMode === 'off'
       ? '- (Workspace access is off for you this conversation.)'
@@ -265,7 +289,11 @@ function systemPrompt(state: AppState, agent: Agent): string {
 
 function historyToApi(history: Message[]): ApiMessage[] {
   const messages: ApiMessage[] = [];
-  for (const message of history.slice(-24)) {
+  // History is NEVER hard-sliced here. Compaction (in ChatScreen.send via
+  // needsCompaction against settings.contextTokens) is the only mechanism
+  // that trims context, and it leaves a summary card behind — dropping the
+  // head silently (the old slice(-24)) lost early facts with no trace.
+  for (const message of history) {
     if (message.kind === 'card') {
       if (message.card?.type === 'draft') {
         messages.push({
@@ -542,14 +570,16 @@ export async function streamReply(params: {
   maxRounds?: number;
 }): Promise<string> {
   const { state, keys, agent, history, signal, onDelta, onToolSteps, onReset } = params;
-  const maxRounds = params.maxRounds ?? DEFAULT_MAX_ROUNDS;
   const { settings } = state;
+  const maxRounds = roundCapFor(params.maxRounds ?? settings.maxRounds);
   let tools = params.tools;
   const messages = initialMessages(state, agent, history);
   const steps: ToolStep[] = [];
   const effectiveModel =
     state.settings.agentModels[agent.id] || agent.model || settings.model;
   let text = '';
+  const seenCalls = new Map<string, number>();
+  let loopGuardHit = false;
 
   for (let round = 0; round < maxRounds; round += 1) {
     let toolDefinitions = tools?.definitions;
@@ -596,10 +626,20 @@ export async function streamReply(params: {
       return text;
     }
 
-    // Text emitted before a tool call was narration ("let me save that"), and
-    // keeping it glued to the final answer produced contradictory replies. Drop
-    // it from the bubble; the tool-activity card shows what actually happened.
-    if (result.text.trim() && onReset) onReset();
+    // Narration before a tool call ("let me check that page") is kept: it is
+    // pushed below as the assistant message the tools answer, so the model
+    // retains its reasoning trail across hops instead of restarting blind
+    // each round. The bubble UI still resets via onReset so intermediate
+    // text is not glued to the final answer shown to the user.
+    if (result.text.trim()) { text += result.text.trim() + '\n'; if (onReset) onReset(); }
+    // No-progress loop guard: the same tool+args three times means the model
+    // is stuck (e.g. re-fetching a page that never yields). Stop honestly.
+    for (const call of result.calls) {
+      const key = call.name + ':' + call.arguments;
+      seenCalls.set(key, (seenCalls.get(key) ?? 0) + 1);
+      if ((seenCalls.get(key) ?? 0) >= 3) loopGuardHit = true;
+    }
+    if (loopGuardHit) break;
 
     messages.push({
       role: 'assistant',
@@ -636,8 +676,12 @@ export async function streamReply(params: {
     }
   }
 
+  const progress = text.trim();
+  if (loopGuardHit) {
+    return (progress ? progress + '\n' : '') + 'I stopped because the same step kept repeating without progress. Tell me to continue a different way and I will pick up from the last result.';
+  }
   return (
-    text.trim() ||
+    progress ||
     `I stopped after ${maxRounds} tool steps this turn without finishing. Tell me to continue and I will pick up from the last result.`
   );
 }
@@ -744,14 +788,14 @@ export async function summarizeHistory(
         role: 'system',
         content: [
           'You compact a conversation for an agent that must keep working after context is trimmed.',
-          'Return plain text, max 120 words, no markdown headings.',
+          'Return plain text, max 1200 words, no markdown headings.',
           'Keep: decisions, facts the user stated, open tasks, the user\'s preferences and corrections.',
           'Drop: pleasantries, repeated phrasing, anything already stored in the workspace.',
         ].join('\n'),
       },
       { role: 'user', content: transcript },
     ],
-    400,
+    1600,
   ).catch(() => '');
   return raw.trim();
 }
