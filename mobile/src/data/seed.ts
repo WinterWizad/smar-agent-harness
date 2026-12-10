@@ -446,6 +446,7 @@ export function createSeedState(): AppState {
       fitness: 'sess-fitness-1',
     },
     dismissedCards: [],
+    mcpServers: [],
     settings: {
       theme: 'light',
       length: 'Balanced',

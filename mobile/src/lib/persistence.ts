@@ -77,3 +77,33 @@ export async function clearApiKeys(): Promise<void> {
     // ignore
   }
 }
+
+const MCP_SECRETS_KEY = 'smar.mcpSecrets.v1';
+
+/** MCP server tokens (serverId -> secret). Kept OUT of app state/chat on purpose. */
+export type McpSecretMap = Record<string, string>;
+
+export async function loadMcpSecrets(): Promise<McpSecretMap> {
+  try {
+    const raw = await SecureStore.getItemAsync(MCP_SECRETS_KEY);
+    return raw ? (JSON.parse(raw) as McpSecretMap) : {};
+  } catch {
+    return {};
+  }
+}
+
+export async function saveMcpSecrets(secrets: McpSecretMap): Promise<void> {
+  try {
+    await SecureStore.setItemAsync(MCP_SECRETS_KEY, JSON.stringify(secrets));
+  } catch {
+    // ignore
+  }
+}
+
+export async function clearMcpSecrets(): Promise<void> {
+  try {
+    await SecureStore.deleteItemAsync(MCP_SECRETS_KEY);
+  } catch {
+    // ignore
+  }
+}

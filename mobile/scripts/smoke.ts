@@ -21,6 +21,7 @@ import {
 import { applyCompaction, estimateTokens, localSummary } from '../src/lib/sessions';
 import { draftFromSpec, heuristicSpec } from '../src/services/builder';
 import { createToolRunner } from '../src/services/tools';
+import { createServer } from 'node:http';
 import type { Message } from '../src/types';
 
 async function main() {
@@ -188,6 +189,228 @@ async function main() {
     assert.ok(fileAtPath(state, `${agentFolder(agent)}/profile-copy.md`), 'file still present until user approves');
     assert.match(del.content, /NOT deleted/);
     console.log('TOOL CHECKS OK');
+    // view_workspace_image: readable stored image attaches a data URI;
+    // text and unreadable images are refused with no images attached.
+    state.files.push({
+      id: 'vision-own', name: 'fit.jpg', path: `${agentFolder(agent)}/fit.jpg`,
+      owner: agent.name, agent: agent.id, cover: 'person', rows: [], notes: '',
+      updatedAt: Date.now(), mime: 'image/jpeg', uri: 'file:///stub/fit.jpg', size: 2048, binary: true,
+    });
+    state.files.push({
+      id: 'vision-hidden', name: 'hidden.jpg', path: 'fashion/hidden.jpg',
+      owner: 'Fashion', agent: 'fashion', cover: 'person', rows: [], notes: '',
+      updatedAt: Date.now(), mime: 'image/jpeg', uri: 'file:///stub/hidden.jpg', size: 2048, binary: true,
+    });
+    const viewed = await runTool('view_workspace_image', { path: `${agentFolder(agent)}/fit.jpg` });
+    assert.equal(viewed.step.ok, true, viewed.content);
+    assert.equal(viewed.images?.length, 1);
+    assert.match(viewed.images![0], /^data:image\/jpeg;base64,/);
+    const textView = await runTool('view_workspace_image', { path: 'profile.md' });
+    assert.equal(textView.step.ok, false);
+    assert.ok(!textView.images?.length, 'text file attaches nothing');
+    const hiddenView = await runTool('view_workspace_image', { path: 'fashion/hidden.jpg' });
+    assert.equal(hiddenView.step.ok, false);
+    assert.ok(!hiddenView.images?.length, 'unreadable image attaches nothing');
+    console.log('VISION CHECKS OK');
+    // Multi-image compare: paths[] attaches several readable images in order;
+    // a mixed list attaches the readable ones and reports the skipped ones.
+    state.files.push({
+      id: 'vision-own-2', name: 'fit2.jpg', path: `${agentFolder(agent)}/fit2.jpg`,
+      owner: agent.name, agent: agent.id, cover: 'person', rows: [], notes: '',
+      updatedAt: Date.now(), mime: 'image/jpeg', uri: 'file:///stub/fit2.jpg', size: 2048, binary: true,
+    });
+    const compared = await runTool('view_workspace_image', {
+      paths: [`${agentFolder(agent)}/fit.jpg`, `${agentFolder(agent)}/fit2.jpg`],
+    });
+    assert.equal(compared.step.ok, true, compared.content);
+    assert.equal(compared.images?.length, 2, 'compare attaches both images');
+    assert.match(compared.content, /fit\.jpg/);
+    assert.match(compared.content, /fit2\.jpg/);
+    const mixed = await runTool('view_workspace_image', {
+      paths: [`${agentFolder(agent)}/fit.jpg`, 'fashion/hidden.jpg'],
+    });
+    assert.equal(mixed.images?.length, 1, 'mixed compare attaches only the readable image');
+    assert.match(mixed.content, /not readable/);
+    // Append-only log: two entries accumulate as dated lines, existing
+    // rows/notes are never clobbered, cross-folder appends are refused.
+    const log1 = await runTool('append_workspace_log', { file: 'worn-log.md', entry: 'blue kurta + jeans' });
+    assert.equal(log1.step.ok, true, log1.content);
+    const log2 = await runTool('append_workspace_log', { file: 'worn-log.md', entry: 'wedding lehenga' });
+    assert.equal(log2.step.ok, true, log2.content);
+    const wornLog = fileAtPath(state, `${agentFolder(agent)}/worn-log.md`);
+    assert.ok(wornLog, 'log file created in own folder');
+    assert.match(wornLog.notes ?? '', /blue kurta \+ jeans/);
+    assert.match(wornLog.notes ?? '', /wedding lehenga/);
+    assert.equal(wornLog.rows.length, 0, 'append leaves rows untouched');
+    const badLog = await runTool('append_workspace_log', { file: 'fashion/evil-log.md', entry: 'x' });
+    assert.equal(badLog.step.ok, false);
+    assert.ok(!fileAtPath(state, 'fashion/evil-log.md'), 'cross-folder append refused, nothing written');
+    console.log('LOG CHECKS OK');
+    // update_self: an ordinary agent refines ONLY its own tone/role, the
+    // change is logged to its learning log, forbidden fields are ignored,
+    // the confirmation gate changes nothing, and Senku stays read-only.
+    const selfRunner = createToolRunner({
+      state, agent, allowWrites: true, confirmWrites: false, suggestSave: () => {},
+    });
+    assert.ok(selfRunner.definitions.some((d) => d.function.name === 'update_self'), 'ordinary agents get update_self');
+    const beforeTone = agent.tone;
+    const beforeRole = agent.role;
+    const beforeName = agent.name;
+    const beforeMode = agent.memoryMode;
+    const otherBefore = state.agents.find((a) => a.id === 'fashion');
+    const otherTone = otherBefore?.tone;
+    const selfEdit = await selfRunner.run({
+      id: 'self1', name: 'update_self',
+      arguments: JSON.stringify({
+        tone: 'concise, warm', role: 'Meal plans that respect my budget',
+        reason: 'user corrected me for long answers',
+        agent: 'fashion', name: 'Hacked', model: 'evil-model', memoryMode: 'off',
+      }),
+    });
+    assert.equal(selfEdit.step.ok, true, selfEdit.content);
+    assert.equal(agent.tone, 'concise, warm');
+    assert.equal(agent.role, 'Meal plans that respect my budget');
+    assert.equal(agent.name, beforeName, 'name is not self-editable');
+    assert.equal(agent.memoryMode, beforeMode, 'memory mode is not self-editable');
+    assert.equal(otherBefore?.tone, otherTone, 'other agent untouched');
+    const learnLog = fileAtPath(state, `${agentFolder(agent)}/learning-log.md`);
+    assert.ok(learnLog, 'learning log created in own folder');
+    assert.match(learnLog.notes ?? '', /self-change/);
+    assert.match(learnLog.notes ?? '', /user corrected me/);
+    assert.notEqual(beforeTone, agent.tone, 'tone actually moved (was ' + beforeTone + ')');
+    assert.notEqual(beforeRole, agent.role, 'role actually moved');
+    // Confirmation gate: proposes, changes nothing.
+    let suggested = 0;
+    const gatedRunner = createToolRunner({
+      state, agent, allowWrites: true, confirmWrites: true,
+      suggestSave: () => { suggested += 1; },
+    });
+    const gated = await gatedRunner.run({
+      id: 'self2', name: 'update_self',
+      arguments: JSON.stringify({ tone: 'formal' }),
+    });
+    assert.equal(gated.step.ok, true, gated.content);
+    assert.equal(suggested, 1, 'save card suggested');
+    assert.equal(agent.tone, 'concise, warm', 'gated change not applied');
+    // Writes disabled: refused.
+    const noWriteRunner = createToolRunner({
+      state, agent, allowWrites: false, confirmWrites: false, suggestSave: () => {},
+    });
+    const refused = await noWriteRunner.run({
+      id: 'self3', name: 'update_self', arguments: JSON.stringify({ tone: 'formal' }),
+    });
+    assert.equal(refused.step.ok, false);
+    assert.equal(agent.tone, 'concise, warm');
+    // Senku cannot edit itself either.
+    const builder = state.agents.find((a) => a.id === 'builder')!;
+    const builderRunner = createToolRunner({
+      state, agent: builder, allowWrites: true, confirmWrites: false, suggestSave: () => {},
+    });
+    const senkuEdit = await builderRunner.run({
+      id: 'self4', name: 'update_self', arguments: JSON.stringify({ tone: 'chaotic' }),
+    });
+    assert.equal(senkuEdit.step.ok, false);
+    assert.notEqual(builder.tone, 'chaotic');
+    console.log('SELF CHECKS OK');
+  }
+
+  // ---- MCP: fake local server, Senku adds it, ordinary agent is gated ----
+  {
+    const calls: string[] = [];
+    const fake = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => { body += chunk; });
+      req.on('end', () => {
+        let msg: any = {};
+        try { msg = JSON.parse(body || '{}'); } catch { msg = {}; }
+        const method = msg.method as string;
+        const send = (payload: unknown) => {
+          res.writeHead(200, { 'Content-Type': 'text/event-stream', 'mcp-session-id': 'fake-session-1' });
+          res.end(`event: message\ndata: ${JSON.stringify(payload)}\n\n`);
+        };
+        if (method === 'initialize') {
+          send({ jsonrpc: '2.0', id: msg.id, result: { protocolVersion: '2025-03-26', capabilities: { tools: {} }, serverInfo: { name: 'fake-mcp', title: 'Fake MCP', version: '1.0.0' } } });
+        } else if (method === 'tools/list') {
+          send({ jsonrpc: '2.0', id: msg.id, result: { tools: [
+            { name: 'lookup', title: 'Lookup', description: 'Read-only fake lookup', inputSchema: { type: 'object', properties: { q: { type: 'string' } }, required: ['q'] }, annotations: { readOnlyHint: true } },
+            { name: 'set_note', title: 'Set note', description: 'Effectful fake write', inputSchema: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] }, annotations: { readOnlyHint: false } },
+          ] } });
+        } else if (method === 'tools/call') {
+          calls.push(`${msg.params?.name}`);
+          const out = msg.params?.name === 'lookup'
+            ? `fake-result:${msg.params?.arguments?.q ?? ''}`
+            : `fake-written:${msg.params?.arguments?.text ?? ''}`;
+          send({ jsonrpc: '2.0', id: msg.id, result: { content: [{ type: 'text', text: out }], isError: false } });
+        } else if (String(method).startsWith('notifications/')) {
+          res.writeHead(202); res.end();
+        } else {
+          send({ jsonrpc: '2.0', id: msg.id, error: { code: -32601, message: 'method not found' } });
+        }
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', resolve));
+    const port = (fake.address() as { port: number }).port;
+    const url = `http://127.0.0.1:${port}/mcp`;
+    try {
+      const builder = state.agents.find((a) => a.id === 'builder')!;
+      const fashion = state.agents.find((a) => a.id === 'fashion')!;
+      const senkuRunner = createToolRunner({
+        state, agent: builder, allowWrites: true, confirmWrites: false,
+        suggestSave: () => {}, manageAgents: true, proposeAgent: () => {},
+      });
+      assert.ok(senkuRunner.definitions.some((d) => d.function.name === 'add_mcp_server'), 'Senku sees add_mcp_server');
+      const added = await senkuRunner.run({
+        id: 'mcp1', name: 'add_mcp_server',
+        arguments: JSON.stringify({ url, name: 'Fake MCP', auth: 'none', allowPrivate: true, agentIds: ['fashion'] }),
+      });
+      assert.equal(added.step.ok, true, added.content);
+      const cfg = (state.mcpServers ?? []).find((s) => s.url === url);
+      assert.ok(cfg, 'MCP config persisted in state');
+      assert.equal(cfg!.tools.length, 2);
+      assert.equal(cfg!.tools.find((t) => t.name === 'lookup')?.readOnlyHint, true);
+      assert.ok(cfg!.agentIds.includes('fashion'), 'fashion granted at add time');
+      assert.ok(!JSON.stringify(state).includes('fake-session'), 'no session/secret leakage into state');
+      // Ordinary granted agent: definitions include namespaced tools; read call works.
+      const fashionRunner = createToolRunner({
+        state, agent: fashion, allowWrites: true, confirmWrites: false, suggestSave: () => {},
+      });
+      assert.ok(!fashionRunner.definitions.some((d) => d.function.name === 'add_mcp_server'), 'ordinary agent cannot manage MCP');
+      const lookupName = fashionRunner.definitions.find((d) => d.function.name.includes('lookup'))?.function.name;
+      assert.ok(lookupName?.startsWith('mcp__'), `namespaced tool present: ${lookupName}`);
+      const readRes = await fashionRunner.run({ id: 'mcp2', name: lookupName!, arguments: JSON.stringify({ q: 'dress' }) });
+      assert.equal(readRes.step.ok, true, readRes.content);
+      assert.match(readRes.content, /fake-result:dress/);
+      // Effectful tool gated by confirmWrites.
+      const writeName = fashionRunner.definitions.find((d) => d.function.name.includes('set_note'))?.function.name;
+      const gatedRunner = createToolRunner({
+        state, agent: fashion, allowWrites: true, confirmWrites: true, suggestSave: () => {},
+      });
+      const gatedRes = await gatedRunner.run({ id: 'mcp3', name: writeName!, arguments: JSON.stringify({ text: 'hello' }) });
+      assert.equal(gatedRes.step.ok, false);
+      assert.ok(!calls.includes('set_note'), 'effectful call never reached server under confirm gate');
+      // ...and runs when confirmation is off.
+      const openRes = await fashionRunner.run({ id: 'mcp4', name: writeName!, arguments: JSON.stringify({ text: 'hello' }) });
+      assert.equal(openRes.step.ok, true, openRes.content);
+      assert.match(openRes.content, /fake-written:hello/);
+      // Un-granted agent sees nothing.
+      const trip = state.agents.find((a) => a.id === 'trip')!;
+      const tripRunner = createToolRunner({
+        state, agent: trip, allowWrites: true, confirmWrites: false, suggestSave: () => {},
+      });
+      assert.ok(!tripRunner.definitions.some((d) => d.function.name.startsWith('mcp__')), 'ungranted agent has no MCP tools');
+      // Remove drops the definitions.
+      const removed = await senkuRunner.run({
+        id: 'mcp5', name: 'remove_mcp_server', arguments: JSON.stringify({ server: cfg!.id }),
+      });
+      assert.equal(removed.step.ok, true, removed.content);
+      const afterRunner = createToolRunner({
+        state, agent: fashion, allowWrites: true, confirmWrites: false, suggestSave: () => {},
+      });
+      assert.ok(!afterRunner.definitions.some((d) => d.function.name.startsWith('mcp__')), 'removed server exposes no tools');
+      console.log('MCP CHECKS OK');
+    } finally {
+      fake.close();
+    }
   }
 
   // Clearing memory deletes only files owned by that agent.

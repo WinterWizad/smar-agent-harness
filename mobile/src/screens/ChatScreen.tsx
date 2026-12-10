@@ -77,6 +77,7 @@ import {
   Spinner,
   Switch,
 } from '../components/ui';
+import { ImageViewer } from '../components/ImageViewer';
 
 type ChatRoute = RouteProp<RootStackParamList, 'Chat'>;
 type Nav = NativeStackNavigationProp<RootStackParamList>;
@@ -94,7 +95,7 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export default function ChatScreen() {
   const route = useRoute<ChatRoute>();
   const navigation = useNavigation<Nav>();
-  const { state, apiKeys, update, showToast } = useStore();
+  const { state, apiKeys, mcpSecrets, update, showToast } = useStore();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const agentId = route.params.agentId;
@@ -108,6 +109,7 @@ export default function ChatScreen() {
   const [sheet, setSheet] = useState<'agent' | 'sessions' | 'edit' | 'attach' | null>(null);
   const [editingDraft, setEditingDraft] = useState<Draft | null>(null);
   const [compactBusy, setCompactBusy] = useState(false);
+  const [viewer, setViewer] = useState<{ uri: string; title?: string } | null>(null);
   const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const abortRef = useRef<AbortController | null>(null);
   const toolStepsRef = useRef<ToolStep[]>([]);
@@ -180,10 +182,15 @@ export default function ChatScreen() {
     );
   }
 
-  const persistToolWrites = (workingFiles: typeof state.files, workingAgents: typeof state.agents) => {
+  const persistToolWrites = (
+    workingFiles: typeof state.files,
+    workingAgents: typeof state.agents,
+    workingMcp?: typeof state.mcpServers,
+  ) => {
     update((draft) => {
       draft.files = workingFiles;
       draft.agents = workingAgents;
+      if (workingMcp) draft.mcpServers = workingMcp;
     });
   };
 
@@ -267,6 +274,10 @@ export default function ChatScreen() {
           allowWrites: agent.id === 'builder' ? true : state.settings.writes,
           confirmWrites: state.settings.confirm,
           manageAgents: agent.id === 'builder',
+          mcpSecrets,
+          onMcpChanged: () => {
+            persistToolWrites(working.files, working.agents, working.mcpServers);
+          },
           proposeAgent: (spec) => {
             draftedThisTurn += 1;
             const draft = draftFromSpec(spec.description || text, {
@@ -380,7 +391,35 @@ export default function ChatScreen() {
           });
           showToast('No draft card was created this turn');
         }
-        persistToolWrites(working.files, working.agents);
+        // Guard: never let a reply claim a file was logged/saved when no write tool succeeded this turn.
+        {
+          const claim = (reply || streamed || '').match(/(?:logged|saved) to [`']?([\w./-]+\.md)/i);
+          if (claim) {
+            const base = claim[1].split('/').pop()?.toLowerCase() ?? '';
+            const wrote = toolStepsRef.current.some(
+              (s) => s.ok && (s.name === 'write_workspace_file' || s.name === 'append_workspace_log') && s.label.toLowerCase().includes(base),
+            );
+            if (!wrote) {
+              update((draft) => {
+                const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+                list.push({
+                  id: uid('msg'),
+                  from: 'agent',
+                  kind: 'card',
+                  at: Date.now() + 4,
+                  sessionId,
+                  card: {
+                    type: 'info',
+                    label: 'Not logged yet',
+                    text: 'Senku said this was logged/saved, but no write succeeded this turn. Ask him to log it again.',
+                  },
+                });
+              });
+              showToast('No file was written this turn');
+            }
+          }
+        }
+        persistToolWrites(working.files, working.agents, working.mcpServers);
 
         // Anything the agent downloaded becomes a preview card in the thread.
         const known = new Set(state.files.map((item) => item.id));
@@ -921,11 +960,13 @@ export default function ChatScreen() {
                     SAVED TO WORKSPACE
                   </Text>
                   {isImage ? (
+                    <Pressable onPress={() => setViewer({ uri: card.uri, title: card.path })} accessibilityRole="button" accessibilityLabel="Open full screen">
                     <Image
                       source={{ uri: card.uri }}
                       style={{ width: '100%', height: 190, borderRadius: 8, marginTop: 8 }}
                       resizeMode="cover"
                     />
+                    </Pressable>
                   ) : null}
                   <Text style={{ fontSize: 14, color: colors.text, marginTop: 8 }} numberOfLines={1}>
                     {card.path}
@@ -984,12 +1025,14 @@ export default function ChatScreen() {
               >
                 {message.attachments?.map((attachment) =>
                   attachment.kind === 'image' ? (
+                    <Pressable onPress={() => setViewer({ uri: attachment.dataUri ?? '', title: attachment.name })} accessibilityRole="button" accessibilityLabel="Open full screen">
                     <Image
                       key={attachment.id}
                       source={{ uri: attachment.dataUri }}
                       style={{ width: 190, height: 150, borderRadius: 8, marginBottom: 6 }}
                       resizeMode="cover"
                     />
+                    </Pressable>
                   ) : (
                     <View
                       key={attachment.id}
@@ -1470,6 +1513,7 @@ export default function ChatScreen() {
           </ScrollView>
         ) : null}
       </Sheet>
+      <ImageViewer uri={viewer?.uri ?? null} title={viewer?.title} onClose={() => setViewer(null)} />
     </KeyboardAvoidingView>
   );
 }

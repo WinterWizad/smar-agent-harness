@@ -13,11 +13,15 @@ import { createSeedState } from '../data/seed';
 import { setSoundEnabled } from '../services/sound';
 import {
   ApiKeyMap,
+  McpSecretMap,
   clearApiKeys,
+  clearMcpSecrets,
   clearSnapshot,
   loadApiKeys,
+  loadMcpSecrets,
   loadSnapshot,
   saveApiKeys,
+  saveMcpSecrets,
   saveSnapshot,
 } from '../lib/persistence';
 
@@ -25,6 +29,8 @@ interface StoreValue {
   state: AppState;
   ready: boolean;
   apiKeys: ApiKeyMap;
+  mcpSecrets: McpSecretMap;
+  setMcpSecret: (serverId: string, secret: string) => void;
   toastMessage: string | null;
   update: (recipe: (draft: AppState) => void) => void;
   setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
@@ -47,6 +53,7 @@ function normalize(state: AppState): AppState {
     ...state,
     settings: { ...seed.settings, ...state.settings },
     dismissedCards: state.dismissedCards ?? [],
+    mcpServers: state.mcpServers ?? [],
     agents: state.agents.map((agent) => ({
       ...agent,
       // Senku (the builder) is a general agent that runs tools, so it needs
@@ -124,6 +131,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   const [state, setState] = useState<AppState>(() => createSeedState());
   const [ready, setReady] = useState(false);
   const [apiKeys, setApiKeys] = useState<ApiKeyMap>({});
+  const [mcpSecrets, setMcpSecrets] = useState<McpSecretMap>({});
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -131,10 +139,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [snapshot, keys] = await Promise.all([loadSnapshot(), loadApiKeys()]);
+      const [snapshot, keys, mcpSecs] = await Promise.all([loadSnapshot(), loadApiKeys(), loadMcpSecrets()]);
       if (cancelled) return;
       if (snapshot) setState(normalize(snapshot));
       setApiKeys(keys);
+      setMcpSecrets(mcpSecs);
       setReady(true);
     })();
     return () => {
@@ -204,9 +213,24 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [showToast],
   );
 
+  const setMcpSecret = useCallback(
+    (serverId: string, secret: string) => {
+      setMcpSecrets((previous) => {
+        const next = { ...previous };
+        if (secret.trim()) next[serverId] = secret.trim();
+        else delete next[serverId];
+        void saveMcpSecrets(next);
+        return next;
+      });
+      showToast(secret.trim() ? 'Server token saved to this device' : 'Server token removed');
+    },
+    [showToast],
+  );
+
   const resetAll = useCallback(async () => {
-    await Promise.all([clearSnapshot(), clearApiKeys()]);
+    await Promise.all([clearSnapshot(), clearApiKeys(), clearMcpSecrets()]);
     setApiKeys({});
+    setMcpSecrets({});
     setState(createSeedState());
     showToast('Demo data restored');
   }, [showToast]);
@@ -216,6 +240,8 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       state,
       ready,
       apiKeys,
+      mcpSecrets,
+      setMcpSecret,
       toastMessage,
       update,
       setSetting,
@@ -223,7 +249,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       showToast,
       resetAll,
     }),
-    [state, ready, apiKeys, toastMessage, update, setSetting, setApiKey, showToast, resetAll],
+    [state, ready, apiKeys, mcpSecrets, toastMessage, update, setSetting, setApiKey, setMcpSecret, showToast, resetAll],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

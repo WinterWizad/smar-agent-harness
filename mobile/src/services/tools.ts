@@ -1,5 +1,14 @@
 import { Directory, File, Paths } from 'expo-file-system';
-import type { Agent, AppState, MemoryMode, WorkspaceFile } from '../types';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import type { Agent, AppState, McpServerConfig, MemoryMode, WorkspaceFile } from '../types';
+import {
+  MCP_PRESETS,
+  McpClient,
+  findCachedTool,
+  mcpToolName,
+  parseMcpToolName,
+  presetByKey,
+} from './mcp';
 import {
   agentFolder,
   canAgentReadFile,
@@ -36,11 +45,15 @@ export interface ToolCall {
 export interface ToolRunResult {
   content: string;
   step: ToolStep;
+  /** Downscaled image data URIs the harness must attach to the next model turn (vision). */
+  images?: string[];
 }
 
 export interface ToolRunner {
   definitions: ToolDef[];
   run: (call: ToolCall) => Promise<ToolRunResult>;
+  /** Rebuild definitions from current state (e.g. after MCP servers change mid-turn). */
+  refreshDefinitions?: () => ToolDef[];
 }
 
 interface ToolDef {
@@ -245,6 +258,61 @@ const BASE_TOOL_DEFINITIONS: ToolDef[] = [
   {
     type: 'function',
     function: {
+      name: 'view_workspace_image',
+      description:
+        'Look at stored workspace image(s) (photos/screenshots saved earlier). Images are downscaled and attached to your next turn, so use this only with a vision-capable model and only when the user asks what an image shows, or to compare several. Readable images only. Pass path for one, or paths[] to compare up to 4 (e.g. dress A vs dress B).',
+      parameters: {
+        type: 'object',
+        properties: {
+          path: { type: 'string', description: 'Workspace image path, e.g. fashion/outfit.jpg (use this OR paths)' },
+          paths: {
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: 4,
+            description: 'Up to 4 workspace image paths to compare in one call, e.g. ["fashion/dress-a.jpg", "fashion/dress-b.jpg"]',
+          },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'append_workspace_log',
+      description:
+        'Append a dated one-line entry to a log file in YOUR folder (e.g. fashion/worn-log.md, a budget log, a study score log). Existing rows and notes are NEVER overwritten — the entry is appended to the file notes as "<today>: <entry>". Use for journals, outfit logs, spending logs, scores, and any history that must accumulate instead of replace.',
+      parameters: {
+        type: 'object',
+        properties: {
+          file: { type: 'string', description: 'Log file name/path inside your folder, e.g. worn-log.md' },
+          entry: { type: 'string', description: 'The one-line log entry, no leading date needed' },
+        },
+        required: ['file', 'entry'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_self',
+      description:
+        "Refine YOUR OWN persona — only tone and role, only for yourself, only when the user asks you to change how you work (e.g. 'be more concise', 'focus more on budgets'). Sends a save card for approval when confirmation is on; never edits other agents (that is Senku's job via update_agent) and never changes your name, model, or memory mode. Only send the fields that change. Keep tone to 2-4 words and role to one short fragment.",
+      parameters: {
+        type: 'object',
+        properties: {
+          role: { type: 'string', description: 'One short sentence fragment refining your role' },
+          tone: { type: 'string', description: '2-4 words refining your tone/voice' },
+          reason: { type: 'string', description: 'Why this change, logged to your learning log (e.g. what the user corrected)' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
       name: 'download_file',
       description:
         'Download an image, PDF or text file from a public http(s) URL into the workspace, so it can be previewed in the chat and read later. Images render inline; larger than 5 MB is refused.',
@@ -344,6 +412,85 @@ const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
           summary: { type: 'string', description: 'One sentence on what it does' },
         },
         required: ['name', 'role', 'tone', 'access', 'memoryFiles'],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
+/** Senku-only MCP management: connect/discover/inspect/remove servers. */
+const MCP_MANAGE_DEFINITIONS: ToolDef[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'list_mcp_servers',
+      description:
+        'List connected MCP servers with their URL, preset, enabled state, granted agents, cached tools (read-only vs effectful) and whether a token is stored. Never returns secrets. Use before adding or changing a server.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'add_mcp_server',
+      description:
+        'Connect a NEW remote MCP server (Streamable HTTP) and discover its tools. Pass preset "exa" for web search or "figma" for design, OR url for a custom one-job server the user named. One server per job — do not add a second search server. After success, grant agents with set_mcp_access. Tokens are entered by the user in Settings (secure field) — never ask for one in chat and never pass one here.',
+      parameters: {
+        type: 'object',
+        properties: {
+          preset: { type: 'string', enum: MCP_PRESETS.map((p) => p.key), description: 'Catalog preset key (exa = web search, figma = design).' },
+          url: { type: 'string', description: 'Custom remote MCP URL, e.g. https://mcp.example.com/mcp (https only; private hosts need the user to allow them in Settings).' },
+          name: { type: 'string', description: 'Short display name for a custom server.' },
+          auth: { type: 'string', enum: ['bearer', 'x-api-key', 'none'], description: 'How the Settings token is sent. Default none; exa uses x-api-key.' },
+          allowPrivate: { type: 'boolean', description: 'ONLY when the user explicitly says this is their own LAN/VPN bridge. Default false.' },
+          agentIds: { type: 'array', items: { type: 'string' }, description: 'Agent ids/names to grant immediately (Senku always has access). Omit to grant Senku only.' },
+          grantSelf: { type: 'boolean', description: 'Grant these tools to Senku itself for this turn (keeps Senku access). Omit unless Senku needs them now.' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'set_mcp_access',
+      description:
+        'Grant or revoke which ordinary agents may use a connected MCP server\'s tools. server = id, name or preset from list_mcp_servers. agentIds replaces the grant list (Senku always keeps access).',
+      parameters: {
+        type: 'object',
+        properties: {
+          server: { type: 'string', description: 'MCP server id, name or preset' },
+          agentIds: { type: 'array', items: { type: 'string' }, description: 'Agent ids or exact names to grant' },
+        },
+        required: ['server', 'agentIds'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'test_mcp_server',
+      description:
+        'Re-connect to a configured MCP server, refresh its cached tool list and report reachability. Use after adding a token in Settings or when tools look stale.',
+      parameters: {
+        type: 'object',
+        properties: { server: { type: 'string', description: 'MCP server id, name or preset' } },
+        required: ['server'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'remove_mcp_server',
+      description:
+        'Remove a connected MCP server config. Its stored token is deleted by the app. Use only when the user asks to disconnect it.',
+      parameters: {
+        type: 'object',
+        properties: { server: { type: 'string', description: 'MCP server id, name or preset to remove' } },
+        required: ['server'],
         additionalProperties: false,
       },
     },
@@ -486,6 +633,34 @@ async function fetchUrl(url: string): Promise<string> {
   }
 }
 
+/** Normalize an MCP inputSchema into an OpenAI-safe function schema. */
+function sanitizeSchema(schema: Record<string, unknown> | undefined): Record<string, unknown> {
+  const fallback = { type: 'object', properties: {}, additionalProperties: true };
+  if (!schema || typeof schema !== 'object') return fallback;
+  const out: Record<string, unknown> = { ...schema };
+  delete out.$schema;
+  if (out.type !== 'object') out.type = 'object';
+  if (!out.properties || typeof out.properties !== 'object') out.properties = {};
+  if (out.required !== undefined && !Array.isArray(out.required)) delete out.required;
+  out.additionalProperties = false;
+  return out;
+}
+
+function findMcpServer(servers: McpServerConfig[], key: string): McpServerConfig | undefined {
+  const k = key.trim().toLowerCase();
+  return servers.find(
+    (s) => s.id.toLowerCase() === k || s.name.toLowerCase() === k || s.preset?.toLowerCase() === k,
+  );
+}
+
+function describeMcpServer(cfg: McpServerConfig, secrets?: Record<string, string>): string {
+  const tools = cfg.tools
+    .map((t) => `${t.name}${t.readOnlyHint ? ' (read-only)' : ' (effectful)'}`)
+    .join(', ');
+  const hasSecret = Boolean(secrets?.[cfg.id]?.trim());
+  return `${cfg.id} — ${cfg.name} <${cfg.url}> preset:${cfg.preset ?? 'custom'} enabled:${cfg.enabled} agents:${cfg.agentIds.join(',') || 'none'} auth:${cfg.auth}${hasSecret ? ' token:set' : ' token:none'}${cfg.serverInfo ? ` server:${cfg.serverInfo}` : ''}${cfg.lastError ? ` lastError:${cfg.lastError}` : ''}\n  tools: ${tools || 'none discovered yet'}`;
+}
+
 export function createToolRunner(params: {
   state: AppState;
   agent: Agent;
@@ -503,12 +678,47 @@ export function createToolRunner(params: {
   /** Builder only: expose the agent-management tools. */
   manageAgents?: boolean;
   proposeAgent?: (draft: AgentDraftInput) => void;
+  /** MCP server secrets (serverId -> token) from SecureStore. Never logged. */
+  mcpSecrets?: Record<string, string>;
+  /** Called after any MCP config change so the caller can persist state. */
+  onMcpChanged?: () => void;
 }): ToolRunner {
-  const { state, agent, allowWrites, confirmWrites, suggestSave, suggestDelete, deleteMode, manageAgents, proposeAgent } =
-    params;
-  const definitions = manageAgents
-    ? [...BASE_TOOL_DEFINITIONS, ...AGENT_TOOL_DEFINITIONS]
-    : BASE_TOOL_DEFINITIONS;
+  const {
+    state,
+    agent,
+    allowWrites,
+    confirmWrites,
+    suggestSave,
+    suggestDelete,
+    deleteMode,
+    manageAgents,
+    proposeAgent,
+    mcpSecrets,
+    onMcpChanged,
+  } = params;
+  const mcpServers: McpServerConfig[] = state.mcpServers ?? (state.mcpServers = []);
+  const canUseServer = (cfg: McpServerConfig) =>
+    cfg.enabled && (agent.id === GENERAL_AGENT_ID || cfg.agentIds.includes(agent.id));
+  let definitions: ToolDef[] = [];
+  const buildDefinitions = (): ToolDef[] => [
+    ...(manageAgents ? [...BASE_TOOL_DEFINITIONS, ...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS] : BASE_TOOL_DEFINITIONS),
+    ...mcpServers
+      .filter(canUseServer)
+      .flatMap((cfg) =>
+        cfg.tools.map((tool) => {
+          const schema = sanitizeSchema(tool.inputSchema);
+          return {
+            type: 'function' as const,
+            function: {
+              name: mcpToolName(cfg.id, tool.name),
+              description: `[${cfg.name}] ${tool.title ?? tool.name}${tool.description ? ` — ${tool.description.slice(0, 400)}` : ''}${tool.readOnlyHint ? '' : ' (effectful tool: needs writes enabled and confirmation off)'}`,
+              parameters: schema,
+            },
+          };
+        }),
+      ),
+  ];
+  definitions = buildDefinitions();
 
   const run = async (call: ToolCall): Promise<ToolRunResult> => {
     let args: any = {};
@@ -869,6 +1079,143 @@ export function createToolRunner(params: {
         };
       }
 
+      if (call.name === 'view_workspace_image') {
+        if (agent.memoryMode === 'off') {
+          return {
+            content: 'Workspace access is disabled for this agent.',
+            step: { name: call.name, label: 'Workspace blocked', ok: false },
+          };
+        }
+        const wanted: string[] = Array.isArray(args.paths) && args.paths.length
+          ? (args.paths as unknown[]).map((p) => String(p)).slice(0, 4)
+          : [String(args.path ?? '')];
+        if (!wanted.some((p) => p.trim())) {
+          return {
+            content: 'No image path given. Pass path (one image) or paths[] (up to 4 to compare).',
+            step: { name: call.name, label: 'Nothing to view', ok: false },
+          };
+        }
+        const images: string[] = [];
+        const labels: string[] = [];
+        const problems: string[] = [];
+        for (const raw of wanted) {
+          const target = fileAtPath(state, raw);
+          if (!target) { problems.push(`no entry at "${raw}"`); continue; }
+          if (!canAgentReadFile(state, agent.id, target)) { problems.push(`"${filePath(target)}" is not readable by this agent`); continue; }
+          if (!target.binary || !target.uri || !target.mime?.startsWith('image/')) { problems.push(`"${filePath(target)}" is not a stored image`); continue; }
+          try {
+            const resized = await manipulateAsync(target.uri, [{ resize: { width: 1024 } }], { compress: 0.7, format: SaveFormat.JPEG, base64: true });
+            if (!resized.base64) throw new Error('empty');
+            images.push(`data:image/jpeg;base64,${resized.base64}`);
+            labels.push(`${filePath(target)} (${resized.width}x${resized.height})`);
+          } catch { problems.push(`could not downscale "${filePath(target)}"`); }
+        }
+        if (!images.length) {
+          return {
+            content: `Nothing was attached: ${problems.join('; ') || 'no valid image paths'}. Images attach in the order given; describe only what is actually visible.`,
+            step: { name: call.name, label: 'Nothing to view', ok: false },
+          };
+        }
+        return {
+          content: `Attached ${labels.join(', ')} for you to look at this turn${problems.length ? `; skipped: ${problems.join('; ')}` : ''}. Images are in the order listed. Describe only what is actually visible; if you cannot see an image, say so plainly.`,
+          step: { name: call.name, label: images.length > 1 ? `Viewed ${images.length} images` : `Viewed ${labels[0]}`, ok: true },
+          images,
+        };
+      }
+
+      if (call.name === 'append_workspace_log') {
+        if (!allowWrites || agent.memoryMode === 'off') {
+          return {
+            content: 'Workspace writes are disabled. Tell the user you could not log that and ask them to enable "Agents can write" in Settings.',
+            step: { name: call.name, label: 'Write blocked', ok: false },
+          };
+        }
+        const entry = String(args.entry ?? '').trim().replace(/\s+/g, ' ').slice(0, 240);
+        if (!entry) {
+          return { content: 'No log entry was supplied; nothing was appended.', step: { name: call.name, label: 'Nothing to log', ok: false } };
+        }
+        const rawName = normalizePath(String(args.file ?? 'log.md')) || 'log.md';
+        const scoped = scopedWritePath(agent.id, rawName);
+        if (!scoped) {
+          return {
+            content: `Refused: "${rawName}" is outside your folder (${agentFolder(agent)}/). Logs must live inside your folder; Senku can log anywhere.`,
+            step: { name: call.name, label: 'Outside your folder', ok: false },
+          };
+        }
+        const safeName = /\.[a-z0-9]{1,6}$/i.test(pathName(scoped)) ? scoped : `${scoped}.md`;
+        const resolvedName = scopedWritePath(agent.id, safeName) ?? safeName;
+        const line = `${new Date().toISOString().slice(0, 10)}: ${entry}`;
+        if (confirmWrites) {
+          suggestSave({ fileName: resolvedName, rows: [['Log entry', line]] });
+          return {
+            content: `A save card for ${resolvedName} was shown for approval. Do not claim the entry is logged yet.`,
+            step: { name: call.name, label: `Asked to log to ${resolvedName}`, ok: true },
+          };
+        }
+        // Append-only: extend notes with the dated line; never overwrite rows/notes.
+        const file = ensureFile(state, resolvedName, agent);
+        file.notes = file.notes?.trim() ? `${file.notes.trim()}\n${line}` : line;
+        file.updatedAt = Date.now();
+        return {
+          content: `Appended to ${resolvedName}: ${line}`,
+          step: { name: call.name, label: `Logged to ${resolvedName}`, ok: true },
+        };
+      }
+
+      if (call.name === 'update_self') {
+        // Self-refinement: an ordinary agent may refine its OWN tone/role,
+        // never another agent's, and never its name/model/memory mode
+        // (those stay Senku/user territory via update_agent). Any `agent`,
+        // `name`, `model` or `memoryMode` args are simply not read.
+        if (agent.id === GENERAL_AGENT_ID) {
+          return {
+            content: 'REFUSED: Senku is the system general agent and cannot be edited, even by itself. Nothing changed. Tell the user plainly that their requested behaviour change was NOT applied and your persona/tone did not change. Do not promise to behave differently from now on. If helpful, offer (or, if they asked you to remember it, save) the preference as a memory fact clearly labelled as a preference, not a persona change.',
+            step: { name: call.name, label: 'Senku is read-only', ok: false },
+          };
+        }
+        if (!allowWrites || agent.memoryMode === 'off') {
+          return {
+            content: 'Workspace writes are disabled for this agent, so it cannot refine itself. Tell the user plainly.',
+            step: { name: call.name, label: 'Write blocked', ok: false },
+          };
+        }
+        const role = typeof args.role === 'string' ? args.role.trim().slice(0, 120) : '';
+        const tone = typeof args.tone === 'string' ? args.tone.trim().slice(0, 60) : '';
+        if (!role && !tone) {
+          return {
+            content: 'No role or tone change was supplied, so nothing changed. Send tone and/or role.',
+            step: { name: call.name, label: 'Nothing to change', ok: false },
+          };
+        }
+        const reason = typeof args.reason === 'string' ? args.reason.trim().replace(/\s+/g, ' ').slice(0, 240) : '';
+        const changes: string[] = [];
+        if (tone) changes.push(`tone: ${tone}`);
+        if (role) changes.push(`role: ${role}`);
+        if (confirmWrites) {
+          suggestSave({
+            fileName: `${agentFolder(agent)}/learning-log.md`,
+            rows: changes.map((c) => ['Self-change', c] as [string, string]),
+            notes: reason || undefined,
+          });
+          return {
+            content: `A save card proposing this change to yourself (${changes.join('; ')}) was shown to the user for approval. Nothing has changed yet — do not claim the new tone/role is live.`,
+            step: { name: call.name, label: 'Asked to refine self', ok: true },
+          };
+        }
+        if (tone) agent.tone = tone;
+        if (role) agent.role = role;
+        // Continuous-improvement trail: every self-change is dated in the
+        // agent's own learning log so the user can audit how it evolved.
+        const log = ensureFile(state, 'learning-log.md', agent);
+        const line = `${new Date().toISOString().slice(0, 10)}: self-change — ${changes.join('; ')}${reason ? `. Reason: ${reason}` : ''}`;
+        log.notes = log.notes?.trim() ? `${log.notes.trim()}\n${line}` : line;
+        log.updatedAt = Date.now();
+        return {
+          content: `You refined yourself (${changes.join('; ')}). Logged to ${filePath(log)}. The new persona applies from the next turn.`,
+          step: { name: call.name, label: 'Refined self', ok: true },
+        };
+      }
+
       if (call.name === 'download_file') {
         const url = String(args.url ?? '');
         const rawPath = String(args.path ?? '').trim();
@@ -1082,6 +1429,211 @@ export function createToolRunner(params: {
         };
       }
 
+      // ---- MCP: Senku management tools ----
+      if (call.name === 'list_mcp_servers' && manageAgents) {
+        const presets = MCP_PRESETS.map((p) => `${p.key} (${p.job}) <${p.url}>`).join('\n  ');
+        const content = mcpServers.length
+          ? mcpServers.map((cfg) => describeMcpServer(cfg, mcpSecrets)).join('\n')
+          : `No MCP servers connected yet.\nAvailable one-per-job presets:\n  ${presets}`;
+        return {
+          content,
+          step: { name: call.name, label: `Listed ${mcpServers.length} MCP servers`, ok: true },
+        };
+      }
+
+      if (call.name === 'add_mcp_server' && manageAgents) {
+        const presetKey = typeof args.preset === 'string' ? args.preset.trim().toLowerCase() : '';
+        const preset = presetKey ? presetByKey(presetKey) : undefined;
+        const url = String(args.url ?? preset?.url ?? '').trim();
+        if (!url) {
+          return {
+            content: `No MCP server URL or known preset given. Presets: ${MCP_PRESETS.map((p) => p.key).join(', ')}. Or pass a custom url.`,
+            step: { name: call.name, label: 'Nothing to add', ok: false },
+          };
+        }
+        const existing = mcpServers.find((s) => s.url.replace(/\/+$/, '') === url.replace(/\/+$/, ''));
+        if (existing) {
+          return {
+            content: `That server is already connected as "${existing.name}" (${existing.id}). Use test_mcp_server to refresh it, or set_mcp_access to change grants. One server per job — do not add a duplicate.`,
+            step: { name: call.name, label: 'Already connected', ok: false },
+          };
+        }
+        const auth: McpServerConfig['auth'] =
+          args.auth === 'bearer' || args.auth === 'x-api-key' ? args.auth : preset?.auth ?? 'none';
+        const id = preset
+          ? `mcp-${preset.key}`
+          : `mcp-${url.replace(/^https?:\/\//, '').split('/')[0].toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+        const cfg: McpServerConfig = {
+          id,
+          name: String(args.name ?? preset?.name ?? new URL(url).hostname).slice(0, 60),
+          url,
+          preset: preset?.key ?? null,
+          enabled: true,
+          agentIds: [],
+          auth,
+          allowPrivate: args.allowPrivate === true,
+          tools: [],
+          addedAt: Date.now(),
+        };
+        if (Array.isArray(args.agentIds)) {
+          for (const nameOrId of args.agentIds as unknown[]) {
+            const target = state.agents.find(
+              (a) => a.id.toLowerCase() === String(nameOrId).toLowerCase() || a.name.toLowerCase() === String(nameOrId).toLowerCase(),
+            );
+            if (target && target.id !== GENERAL_AGENT_ID && !cfg.agentIds.includes(target.id)) cfg.agentIds.push(target.id);
+          }
+        }
+        if (args.grantSelf === true && !cfg.agentIds.includes(GENERAL_AGENT_ID)) {
+          cfg.agentIds.push(GENERAL_AGENT_ID);
+        }
+        try {
+          const client = new McpClient(cfg, mcpSecrets?.[cfg.id]);
+          const discovered = await client.discover();
+          cfg.tools = discovered.tools;
+          cfg.serverInfo = discovered.serverInfo;
+          delete cfg.lastError;
+          mcpServers.push(cfg);
+          onMcpChanged?.();
+          const toolLines = cfg.tools
+            .map((t) => `${t.name}${t.readOnlyHint ? ' (read-only)' : ' (effectful)'}`)
+            .join(', ');
+          return {
+            content: `Connected ${cfg.name} (${cfg.url})${cfg.serverInfo ? ` — ${cfg.serverInfo}` : ''}. Tools: ${toolLines || 'none advertised'}. Granted agents: ${cfg.agentIds.join(', ') || 'Senku only (use set_mcp_access to grant others)'}. These tools are callable from your NEXT tool call in this same turn — do not re-add or re-list the server; just call one of them now (namespaced as shown in your tool list).${preset?.oauthOnly ? ' WARNING: this server needs interactive OAuth sign-in in an approved client; SMAR cannot complete that yet — tell the user plainly if tools fail auth.' : ''}${preset?.note ? ` Note: ${preset.note}` : ''}`,
+            step: { name: call.name, label: `Connected ${cfg.name}`, ok: true },
+          };
+        } catch (error) {
+          cfg.lastError = ((error as Error)?.message ?? 'connection failed').slice(0, 200);
+          mcpServers.push(cfg);
+          onMcpChanged?.();
+          return {
+            content: `Saved ${cfg.name} (${cfg.url}) but connecting failed: ${cfg.lastError}. It is kept so the user can add a token in Settings and retry with test_mcp_server. Do not claim its tools work.`,
+            step: { name: call.name, label: `Saved ${cfg.name} (unreachable)`, ok: false },
+          };
+        }
+      }
+
+      if (call.name === 'set_mcp_access' && manageAgents) {
+        const cfg = findMcpServer(mcpServers, String(args.server ?? ''));
+        if (!cfg) {
+          return {
+            content: `No MCP server matching "${args.server}". Use list_mcp_servers for ids.`,
+            step: { name: call.name, label: 'Server not found', ok: false },
+          };
+        }
+        const granted: string[] = [];
+        const unknown: string[] = [];
+        for (const nameOrId of (args.agentIds as unknown[]) ?? []) {
+          const target = state.agents.find(
+            (a) => a.id.toLowerCase() === String(nameOrId).toLowerCase() || a.name.toLowerCase() === String(nameOrId).toLowerCase(),
+          );
+          if (target) { if (!granted.includes(target.id)) granted.push(target.id); }
+          else unknown.push(String(nameOrId));
+        }
+        cfg.agentIds = granted.filter((id) => id !== GENERAL_AGENT_ID);
+        onMcpChanged?.();
+        return {
+          content: `${cfg.name} is now granted to: ${cfg.agentIds.join(', ') || 'no ordinary agents (Senku only)'}.${unknown.length ? ` Unknown agents ignored: ${unknown.join(', ')}.` : ''} Changes apply from the next turn.`,
+          step: { name: call.name, label: `MCP access set for ${cfg.name}`, ok: true },
+        };
+      }
+
+      if (call.name === 'test_mcp_server' && manageAgents) {
+        const cfg = findMcpServer(mcpServers, String(args.server ?? ''));
+        if (!cfg) {
+          return {
+            content: `No MCP server matching "${args.server}". Use list_mcp_servers for ids.`,
+            step: { name: call.name, label: 'Server not found', ok: false },
+          };
+        }
+        try {
+          const client = new McpClient(cfg, mcpSecrets?.[cfg.id]);
+          const discovered = await client.discover();
+          cfg.tools = discovered.tools;
+          cfg.serverInfo = discovered.serverInfo;
+          delete cfg.lastError;
+          onMcpChanged?.();
+          return {
+            content: `Reachable: ${describeMcpServer(cfg, mcpSecrets)}`,
+            step: { name: call.name, label: `${cfg.name} reachable`, ok: true },
+          };
+        } catch (error) {
+          cfg.lastError = ((error as Error)?.message ?? 'connection failed').slice(0, 200);
+          onMcpChanged?.();
+          return {
+            content: `${cfg.name} is NOT reachable right now: ${cfg.lastError}. Common fixes: add/replace its token in Settings > Tool servers, allow private access for a LAN bridge, or check the server is online.`,
+            step: { name: call.name, label: `${cfg.name} unreachable`, ok: false },
+          };
+        }
+      }
+
+      if (call.name === 'remove_mcp_server' && manageAgents) {
+        const cfg = findMcpServer(mcpServers, String(args.server ?? ''));
+        if (!cfg) {
+          return {
+            content: `No MCP server matching "${args.server}". Use list_mcp_servers for ids.`,
+            step: { name: call.name, label: 'Server not found', ok: false },
+          };
+        }
+        const idx = mcpServers.indexOf(cfg);
+        if (idx >= 0) mcpServers.splice(idx, 1);
+        // Token deletion happens in the UI/store layer via onMcpChanged consumers;
+        // here we only drop the config (secrets are keyed by id, orphan is harmless).
+        onMcpChanged?.();
+        return {
+          content: `Removed ${cfg.name} (${cfg.id}). Its tools are no longer available to any agent.`,
+          step: { name: call.name, label: `Removed ${cfg.name}`, ok: true },
+        };
+      }
+
+      // ---- MCP: dynamic tool calls ----
+      const mcpParsed = parseMcpToolName(call.name);
+      if (mcpParsed) {
+        const cfg = mcpServers.find((s) => s.id === mcpParsed.serverId);
+        if (!cfg || !canUseServer(cfg)) {
+          return {
+            content: `MCP server "${mcpParsed.serverId}" is not connected or not granted to this agent. Ask Senku to set it up (Build tab).`,
+            step: { name: call.name, label: 'MCP not granted', ok: false },
+          };
+        }
+        const cached = findCachedTool(cfg, mcpParsed.tool);
+        if (!cached) {
+          return {
+            content: `Unknown tool "${mcpParsed.tool}" on ${cfg.name}. Its known tools: ${cfg.tools.map((t) => t.name).join(', ') || 'none'}.`,
+            step: { name: call.name, label: 'Unknown MCP tool', ok: false },
+          };
+        }
+        const readOnly = cached.readOnlyHint === true;
+        if (!readOnly) {
+          if (!allowWrites) {
+            return {
+              content: `Refused: "${cached.name}" on ${cfg.name} can change things outside SMAR, and writes are disabled. Tell the user plainly and stop.`,
+              step: { name: call.name, label: 'MCP write blocked', ok: false },
+            };
+          }
+          if (confirmWrites) {
+            return {
+              content: `Refused: "${cached.name}" on ${cfg.name} can change things outside SMAR, and "Confirm before an agent saves" is on. There is no approval card for external tools yet, so the call was NOT made. Tell the user to turn that setting off only if they trust this server, or grant a read-only tool instead.`,
+              step: { name: call.name, label: 'MCP write needs confirm off', ok: false },
+            };
+          }
+        }
+        try {
+          const client = new McpClient(cfg, mcpSecrets?.[cfg.id]);
+          const result = await client.callTool(cached.name, args as Record<string, unknown>);
+          const text = result.text?.trim() ? result.text : result.isError ? 'The MCP server reported an error with no details.' : 'The MCP server returned nothing.';
+          return {
+            content: `${result.isError ? 'MCP error: ' : ''}${clip(text, 6000)}`,
+            step: { name: call.name, label: `${cfg.name}: ${cached.name}`, ok: !result.isError },
+            ...(result.images.length ? { images: result.images.slice(0, 4) } : {}),
+          };
+        } catch (error) {
+          return {
+            content: `Error calling ${cfg.name}.${cached.name}: ${(error as Error)?.message ?? 'failed'}`,
+            step: { name: call.name, label: `${cfg.name} call failed`, ok: false },
+          };
+        }
+      }
+
       return {
         content: `Unknown tool: ${call.name}`,
         step: { name: call.name, label: 'Unknown tool', ok: false },
@@ -1095,7 +1647,16 @@ export function createToolRunner(params: {
     }
   };
 
-  return { definitions, run };
+  return {
+    get definitions() {
+      return definitions;
+    },
+    run,
+    refreshDefinitions: () => {
+      definitions = buildDefinitions();
+      return definitions;
+    },
+  };
 }
 
 

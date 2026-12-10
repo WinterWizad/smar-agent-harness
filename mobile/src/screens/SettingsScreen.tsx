@@ -27,6 +27,8 @@ type SheetKind =
   | 'model'
   | 'keys'
   | 'key-edit'
+  | 'mcp'
+  | 'mcp-edit'
   | 'default'
   | 'agent-model'
   | 'endpoint'
@@ -43,7 +45,7 @@ const PARAM_META = {
 type ParamKey = keyof typeof PARAM_META;
 
 export default function SettingsScreen() {
-  const { state, apiKeys, update, setSetting, setApiKey, showToast, resetAll } = useStore();
+  const { state, apiKeys, mcpSecrets, setMcpSecret, update, setSetting, setApiKey, showToast, resetAll } = useStore();
   const { colors, mode, setMode } = useTheme();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -55,6 +57,8 @@ export default function SettingsScreen() {
   const [agentForModel, setAgentForModel] = useState<string>('');
   const [customModel, setCustomModel] = useState('');
   const [endpoint, setEndpoint] = useState('');
+  const [mcpEditId, setMcpEditId] = useState('');
+  const [mcpDraft, setMcpDraft] = useState('');
   const styles = makeStyles(colors);
 
   const provider = providerById(state.settings.provider);
@@ -305,6 +309,23 @@ export default function SettingsScreen() {
               </Pressable>
             </View>
           ))}
+        </View>
+
+        <SectionLabel>Tool servers (MCP)</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          <Pressable style={styles.row} onPress={() => setSheet('mcp')} accessibilityRole="button">
+            <Ionicons name="server-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Connected tool servers</Text>
+            <Text style={styles.rowValue}>
+              {(state.mcpServers ?? []).length
+                ? `${(state.mcpServers ?? []).length} connected`
+                : 'None yet'}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingVertical: 8, lineHeight: 17 }}>
+            Senku connects tool servers (one per job: search, email, files…) from chat. Tokens live only here, in the device secure store — never in chat.
+          </Text>
         </View>
 
         <SectionLabel>Preferences</SectionLabel>
@@ -592,6 +613,107 @@ export default function SettingsScreen() {
             Test sends one 8-token request using {pickModelForTest(keyProvider, state.settings.model)}.
           </Text>
         )}
+      </Sheet>
+
+      <Sheet visible={sheet === 'mcp'} onClose={() => setSheet(null)} title="Tool servers (MCP)">
+        <Text style={styles.sheetCopy}>
+          Remote tool servers Senku connected. One server per job. Tokens are stored in the device secure store and never shown to agents or included in chat.
+        </Text>
+        {(state.mcpServers ?? []).length === 0 ? (
+          <Text style={{ fontSize: 13, color: colors.muted, lineHeight: 19 }}>
+            None connected yet. Ask Senku, for example: "Set up web search for my agents" — he will connect the Exa search server himself. Custom servers: give Senku the URL in chat (never a token).
+          </Text>
+        ) : (
+          (state.mcpServers ?? []).map((cfg, index) => (
+            <View key={cfg.id}>
+              <Pressable
+                onPress={() => {
+                  setMcpEditId(cfg.id);
+                  setMcpDraft(mcpSecrets[cfg.id] ?? '');
+                  setSheet('mcp-edit');
+                }}
+                style={{
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 10,
+                  paddingVertical: 12,
+                  borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
+                  borderTopColor: colors.line,
+                }}
+              >
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 14, color: colors.text }}>{cfg.name}</Text>
+                  <Text style={{ fontSize: 12, color: colors.muted }}>
+                    {cfg.url.replace(/^https?:\/\//, '')} · {cfg.enabled ? 'on' : 'off'} · {cfg.tools.length} tool{cfg.tools.length === 1 ? '' : 's'}
+                    {mcpSecrets[cfg.id] ? ' · token set' : ''}
+                  </Text>
+                  {cfg.lastError ? (
+                    <Text style={{ fontSize: 12, color: colors.accent, marginTop: 3 }}>{cfg.lastError}</Text>
+                  ) : null}
+                </View>
+                <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+              </Pressable>
+            </View>
+          ))
+        )}
+      </Sheet>
+
+      <Sheet
+        visible={sheet === 'mcp-edit'}
+        onClose={() => setSheet('mcp')}
+        title="Tool server token"
+        footer={
+          <View style={{ gap: space.sm }}>
+            <View style={{ flexDirection: 'row', gap: space.sm }}>
+              <Button
+                label="Remove token"
+                variant="danger"
+                onPress={() => {
+                  setMcpSecret(mcpEditId, '');
+                  setMcpDraft('');
+                  setSheet('mcp');
+                }}
+                style={{ flex: 1 }}
+              />
+              <Button
+                label="Save token"
+                variant="primary"
+                onPress={() => {
+                  setMcpSecret(mcpEditId, mcpDraft);
+                  setSheet('mcp');
+                }}
+                style={{ flex: 1 }}
+              />
+            </View>
+            <Button
+              label="Disconnect server"
+              variant="ghost"
+              onPress={() => {
+                update((draft) => {
+                  draft.mcpServers = (draft.mcpServers ?? []).filter((s) => s.id !== mcpEditId);
+                });
+                setMcpSecret(mcpEditId, '');
+                setSheet('mcp');
+                showToast('Server disconnected');
+              }}
+            />
+          </View>
+        }
+      >
+        <Text style={styles.sheetCopy}>
+          Paste this server's API token/key if it needs one. Exa works keyless at a free rate limit; a key raises limits. Leave empty and save to clear. The token is stored only on this device and is never sent to the model or chat.
+        </Text>
+        <TextInput
+          value={mcpDraft}
+          onChangeText={setMcpDraft}
+          placeholder="Paste the server token (optional for many servers)"
+          placeholderTextColor={colors.muted}
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel="MCP server token"
+          style={styles.input}
+        />
       </Sheet>
 
       <Sheet visible={sheet === 'default'} onClose={() => setSheet(null)} title="Default agent">

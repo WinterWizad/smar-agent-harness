@@ -110,12 +110,20 @@ folder-filtered `list_workspace`, `search_workspace` over readable text, and
 `delete_workspace_file` behind a confirmation card (nothing deletes inline). Every write
 respects the existing write switches and the folder rule.
 
-### Phase 3 — binaries and previews (mostly done)
+### Phase 3 — binaries and previews (done)
 
 Done: `download_file` (≤ 5 MB, SSRF-guarded, mime allowlist), local storage via
 `expo-file-system`, inline preview card in chat, image view and move/rename on the file
-screen, persistence across restarts. Open: sending a stored image back to a vision model
-(read → downscale with `expo-image-manipulator` → data URI), and a full-screen viewer.
+screen, persistence across restarts, `view_workspace_image` (reads one stored image or up to
+4 via `paths[]` for comparisons, downscales each to a ≤1024px JPEG data URI via
+`expo-image-manipulator`, and attaches them in order as image parts on the next model turn —
+readable images only, vision models only), `append_workspace_log` (dated append-only log
+entries that never clobber rows/notes — outfit journals, spending and score logs),
+`update_self` (ordinary agents refine only their own tone/role, approval-gated, logged to
+their own `learning-log.md` — cross-agent edits, name/model/memory-mode changes and Senku
+self-edits stay refused), and the
+shared full-screen `ImageViewer` (tap an image in chat or on the file screen; tap/X to
+close, no pinch-zoom yet). Smoke coverage via a headless `expo-image-manipulator` stub.
 Known limit: only vision-capable models can look at images.
 
 ### Phase 4 — optional mini-shell
@@ -140,9 +148,19 @@ a different security model; they are not part of this app.
 
 ## Next steps
 
-1. Show stored images to vision models (downscale → data URI) and a full-screen viewer.
-2. Add device-level assertions for the new tools to `scripts/`, then icon/splash identity
+0. MCP client (single-purpose servers, Senku self-setup): `docs/MCP-PLAN.md` —
+   DONE 2026-12-10. Streamable-HTTP client; Exa set up live by Senku himself
+   (MCP1 9/10, Fashion search MCP2 9/10, Figma honestly OAuth-blocked MCP3
+   8/10 — `docs/MCP-LIVE-RESULTS.md`). Remote HTTP only; secrets in
+   SecureStore (Settings > Tool servers), never in chat/state. Next MCP work
+   when needed: OAuth browser flow, more one-job presets (mail/calendar).
+0b. Harness-parity plan (research-backed, phased): `docs/HARNESS-PARITY-PLAN.md` —
+   Track A (EAS dev build → device APIs → remote MCP → mini-shell 2.0 → modes/delegation)
+   is the ship-safe path; Track B (bundled PRoot/Shizuku/SSH backend, sideload only)
+   is an optional, separately-gated power mode. Decision gate after Phase 1.
+1. Add device-level assertions for the new tools to `scripts/`, then icon/splash identity
    and an encrypted workspace export.
-3. Phone live-chat pass for Senku (web live tests cover the model path; DEVICE-QA D is a
+2. Phone live-chat pass for Senku (web live tests cover the model path; DEVICE-QA D is a
    cosmetic legacy-owner string).
-4. On-device eyeball of the new read-folder toggles + delete card on real hardware.
+3. On-device eyeball of read-folder toggles + delete card + image viewer (`view_workspace_image`
+   needs a vision model + real stored image on hardware).

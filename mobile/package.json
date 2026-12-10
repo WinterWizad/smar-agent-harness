@@ -41,6 +41,10 @@
     "smoke": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/smoke.ts",
     "ui:test": "node scripts/ui-smoke.mjs",
     "live:test": "node scripts/live-test.mjs",
+    "live:stories": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-stories.ts",
+    "live:mcp": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-mcp.ts",
+    "live:20": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-continuous-20.ts",
+    "live:vinay20": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-vinay-20.ts",
     "compaction:test": "tsx scripts/compaction-check.mjs"
   },
   "private": true

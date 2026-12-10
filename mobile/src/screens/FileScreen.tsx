@@ -10,6 +10,7 @@ import { useTheme, radius, space } from '../theme';
 import { agentById, fileById, formatRelative, renameFile } from '../lib/actions';
 import { FileCover } from '../components/FileCover';
 import { Button, IconButton, Sheet } from '../components/ui';
+import { ImageViewer } from '../components/ImageViewer';
 import type { RootStackParamList } from '../navigation';
 
 type FileRoute = RouteProp<RootStackParamList, 'File'>;
@@ -45,6 +46,7 @@ export default function FileScreen() {
   const [nameDraft, setNameDraft] = useState('');
   const [notes, setNotes] = useState('');
   const [rowsText, setRowsText] = useState('');
+  const [viewerUri, setViewerUri] = useState<string | null>(null);
 
   if (!file) {
     return (
@@ -153,11 +155,14 @@ export default function FileScreen() {
         {file.binary && file.uri ? (
           <View style={{ marginTop: space.md }}>
             {file.mime?.startsWith('image/') ? (
+              <Pressable onPress={() => setViewerUri(file.uri ?? null)} accessibilityRole="button" accessibilityLabel="Open full screen">
               <Image
                 source={{ uri: file.uri }}
                 style={{ width: '100%', height: 260, borderRadius: radius, backgroundColor: colors.soft }}
                 resizeMode="contain"
               />
+              <Text style={{ fontSize: 12, color: colors.muted, marginTop: 6 }}>Tap to view full screen</Text>
+              </Pressable>
             ) : (
               <View style={[styles.emptyRows, { backgroundColor: colors.soft }]}>
                 <Text style={{ fontSize: 13, color: colors.text2 }}>
@@ -216,6 +221,8 @@ export default function FileScreen() {
         />
         <Button label="Delete file" variant="danger" onPress={remove} style={{ marginTop: space.sm }} />
       </ScrollView>
+
+      <ImageViewer uri={viewerUri} title={file.name} onClose={() => setViewerUri(null)} />
 
       <Sheet
         visible={renaming}

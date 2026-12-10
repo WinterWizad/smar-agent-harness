@@ -6,6 +6,7 @@
     "paths": {
       "expo-file-system": ["./expo-fs-stub.mjs"],
       "expo/fetch": ["./expo-fetch-stub.mjs"],
+      "expo-image-manipulator": ["./expo-image-manipulator-stub.mjs"],
       "react-native": ["./rn-stub.mjs"]
     }
   },

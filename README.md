@@ -2,6 +2,9 @@
 
 **A local-first mobile harness for agents that remember.** Every conversation is an agent. A general agent, **Senku**, turns a plain-language request into a reviewable spec. Every agent shares one workspace of markdown-like memory files. Chats, files, and settings stay on the phone; API keys live in the device secure store; model calls go straight from the phone to the provider you choose.
 
+[![verify](https://github.com/WinterWizad/smar-agent-harness/actions/workflows/verify.yml/badge.svg)](https://github.com/WinterWizad/smar-agent-harness/actions/workflows/verify.yml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 ![SMAR social preview](docs/social-preview.png)
 
 Built with Expo, React Native, and TypeScript. No backend, no accounts, no analytics.
@@ -11,7 +14,7 @@ Built with Expo, React Native, and TypeScript. No backend, no accounts, no analy
 Most mobile “AI” apps are a chat box pointed at an API. SMAR is an attempt at a real agent harness on a phone:
 
 - **Agents have identity and memory.** Each agent has a role, a tone, a folder, and a set of readable files.
-- **Tools are real and bounded.** Agents can read/write workspace files, move and delete them, fetch public URLs, and download media. Writes can be disabled or require approval.
+- **Tools are real and bounded.** Agents can read/write workspace files, move and delete them, fetch public URLs, download media, and (vision models) look at stored images. Writes can be disabled or require approval.
 - **The phone is the trust boundary.** Keys are stored in the OS keychain, never in the app snapshot. There is no SMAR server.
 - **The demo is honest.** Without a provider key, the app stays in a clearly labelled scripted demo mode.
 
@@ -23,7 +26,7 @@ Most mobile “AI” apps are a chat box pointed at an API. SMAR is an attempt a
 | **Senku** | general agent that drafts, edits, and creates agents through tools; deterministic offline fallback |
 | **Workspace** | path-addressed files, key/value rows, notes, images, rename/move/delete, size stats |
 | **Folders** | each agent is confined to its own folder; shared root docs stay readable; Senku can operate anywhere |
-| **Tools** | workspace read/write/move/delete/download, guarded `fetch_url`, agent management |
+| **Tools** | workspace read/write/move/copy/search/delete/download/view-image, guarded `fetch_url`, agent management |
 | **Agent loop** | up to 12 tool rounds per turn with live activity cards |
 | **Memory** | workspace / ask-first / off modes, approval cards, automatic extraction |
 | **Sessions** | per-agent history, new session, manual and automatic compaction |

@@ -162,6 +162,41 @@ export interface Settings {
   customModels: string[];
 }
 
+/** One cached tool advertised by an MCP server (tools/list). */
+export interface McpToolCache {
+  name: string;
+  title?: string;
+  description?: string;
+  inputSchema?: Record<string, unknown>;
+  readOnlyHint?: boolean;
+  destructiveHint?: boolean;
+}
+
+/**
+ * A remote MCP server the user (via Senku) connected by URL/preset.
+ * Secrets are NEVER stored here: tokens live in SecureStore keyed by id
+ * (see lib/persistence McpSecretMap), entered only via Settings.
+ */
+export interface McpServerConfig {
+  id: string;
+  name: string;
+  url: string;
+  /** Preset key when added from the catalog ("exa", "figma"), else null. */
+  preset: string | null;
+  enabled: boolean;
+  /** Agent ids allowed to use this server's tools. Senku (builder) always can. */
+  agentIds: string[];
+  /** How the stored secret (if any) is sent: "bearer" | "x-api-key" | "none". */
+  auth: 'bearer' | 'x-api-key' | 'none';
+  /** Allow LAN/localhost URLs (user's own home bridge). Default off. */
+  allowPrivate: boolean;
+  /** Cached tools/list from the last successful discovery. */
+  tools: McpToolCache[];
+  serverInfo?: string;
+  lastError?: string;
+  addedAt: number;
+}
+
 export interface AppState {
   version: number;
   agents: Agent[];
@@ -170,6 +205,8 @@ export interface AppState {
   sessions: Record<string, Session[]>;
   activeSessions: Record<string, string>;
   settings: Settings;
+  /** Remote MCP servers connected via Senku/Settings. Optional for old snapshots. */
+  mcpServers?: McpServerConfig[];
   /** Ids of message cards the user has dismissed, so they stay dismissed. */
   dismissedCards: string[];
 }
