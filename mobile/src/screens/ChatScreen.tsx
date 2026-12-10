@@ -1,0 +1,1742 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import {
+  Alert,
+  Image,
+  KeyboardAvoidingView,
+  Platform,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { RouteProp } from '@react-navigation/native';
+import { useNavigation, useRoute } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import * as ImagePicker from 'expo-image-picker';
+import * as DocumentPicker from 'expo-document-picker';
+import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
+import { useStore } from '../store/AppStore';
+import { useTheme, radius, space } from '../theme';
+import {
+  activeSessionId,
+  applyCompaction,
+  KEEP_RECENT,
+  localSummary,
+  needsCompaction,
+  sessionMessages,
+  sessionsFor,
+  startSession,
+  switchSession,
+  transcriptForSummary,
+} from '../lib/sessions';
+import {
+  agentById,
+  agentFolder,
+  filePath,
+  formatRelative,
+  recordMemory,
+  clearAgentMemory,
+  createAgentFromDraft,
+  deleteAgent,
+  markDraftCardApproved,
+  pathFolder,
+  pathTopFolder,
+  readableFiles,
+  removeWorkspaceFile,
+  scopedWritePath,
+} from '../lib/actions';
+import {
+  configHint,
+  extractMemory,
+  isConfigured,
+  streamReply,
+  summarizeHistory,
+} from '../services/llm';
+import { draftFromSpec, heuristicSpec } from '../services/builder';
+import { demoReply, demoSpecReply } from '../services/demo';
+import { createToolRunner, type ToolStep } from '../services/tools';
+import { File as FsFile } from 'expo-file-system';
+import { haptic, playSound } from '../services/sound';
+import { uid } from '../lib/id';
+import type { Attachment, Draft, Message } from '../types';
+import type { RootStackParamList } from '../navigation';
+import {
+  Avatar,
+  Button,
+  Chip,
+  IconButton,
+  KeyValue,
+  RichText,
+  SectionLabel,
+  Segmented,
+  Sheet,
+  Spinner,
+  Switch,
+} from '../components/ui';
+
+type ChatRoute = RouteProp<RootStackParamList, 'Chat'>;
+type Nav = NativeStackNavigationProp<RootStackParamList>;
+
+const QUICK: Record<string, string[]> = {
+  builder: ['What can you do?', 'Make it more casual', 'Fix my agents'],
+  fashion: ['Outfit for Friday', 'What did you save?', 'Check this photo'],
+  trip: ['What is pending?', 'Pack the bag', 'Change the dates'],
+  fitness: ['Log a session', 'Next week', 'Show the plan'],
+  mealprep: ['Plan the week', 'What is in the pantry?', 'Shopping list'],
+};
+
+const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
+export default function ChatScreen() {
+  const route = useRoute<ChatRoute>();
+  const navigation = useNavigation<Nav>();
+  const { state, apiKeys, update, showToast } = useStore();
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const agentId = route.params.agentId;
+  const agent = agentById(state, agentId);
+
+  const [input, setInput] = useState('');
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [toolSteps, setToolSteps] = useState<ToolStep[]>([]);
+  const [sheet, setSheet] = useState<'agent' | 'sessions' | 'edit' | 'attach' | null>(null);
+  const [editingDraft, setEditingDraft] = useState<Draft | null>(null);
+  const [compactBusy, setCompactBusy] = useState(false);
+  const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const abortRef = useRef<AbortController | null>(null);
+  const toolStepsRef = useRef<ToolStep[]>([]);
+
+  const sessionId = activeSessionId(state, agentId);
+  const messages = sessionMessages(state, agentId);
+  const sessions = sessionsFor(state, agentId);
+  const configured = isConfigured(state.settings, apiKeys);
+  const quick = QUICK[agentId] ?? [];
+
+  useEffect(() => {
+    if (agent && agent.unread) {
+      update((draft) => {
+        const target = draft.agents.find((item) => item.id === agentId);
+        if (target) target.unread = 0;
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agentId]);
+
+  useEffect(() => {
+    const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
+    return () => clearTimeout(timer);
+  }, [messages.length, sending, toolSteps.length]);
+
+  const scrollToEnd = () => {
+    setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
+  };
+
+  const compactSession = useCallback(
+    async (list: Message[]): Promise<Message[]> => {
+      if (!agent) return list;
+      if (list.length <= KEEP_RECENT + 2) return list;
+      setCompactBusy(true);
+      try {
+        let summary = '';
+        if (configured) {
+          summary = await summarizeHistory(
+            state,
+            apiKeys,
+            agent,
+            transcriptForSummary(list.slice(0, -KEEP_RECENT)),
+          ).catch(() => '');
+        }
+        const text = summary || localSummary(list.slice(0, -KEEP_RECENT));
+        const compacted = applyCompaction(list, text);
+        update((draft) => {
+          const all = draft.messages[agentId] ?? [];
+          const others = all.filter((message) => message.sessionId !== sessionId);
+          draft.messages[agentId] = [...others, ...compacted].sort((a, b) => a.at - b.at);
+          const session = draft.sessions[agentId]?.find((item) => item.id === sessionId);
+          if (session) session.updatedAt = Date.now();
+        });
+        return compacted;
+      } finally {
+        setCompactBusy(false);
+      }
+    },
+    [agent, agentId, apiKeys, configured, sessionId, state, update],
+  );
+
+  // Below every hook: an early return above useCallback would change hook
+  // order if the agent is deleted while this chat is open.
+  if (!agent) {
+    return (
+      <View style={{ flex: 1, backgroundColor: colors.canvas, alignItems: 'center', justifyContent: 'center' }}>
+        <Text style={{ color: colors.muted }}>That agent no longer exists.</Text>
+        <Button label="Back to chats" onPress={() => navigation.goBack()} style={{ marginTop: 12 }} />
+      </View>
+    );
+  }
+
+  const persistToolWrites = (workingFiles: typeof state.files, workingAgents: typeof state.agents) => {
+    update((draft) => {
+      draft.files = workingFiles;
+      draft.agents = workingAgents;
+    });
+  };
+
+  const send = async (preset?: string) => {
+    if (sending) return;
+    const text = (preset ?? input).trim();
+    if (!text && !attachments.length) return;
+    setInput('');
+    const outgoing = attachments;
+    setAttachments([]);
+    setError(null);
+    setToolSteps([]);
+    toolStepsRef.current = [];
+    setSending(true);
+    playSound('send');
+    haptic('select');
+
+    const userMessage: Message = {
+      id: uid('msg'),
+      from: 'me',
+      kind: 'text',
+      text,
+      attachments: outgoing.length ? outgoing : undefined,
+      at: Date.now(),
+      sessionId,
+    };
+
+    update((draft) => {
+      const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+      list.push(userMessage);
+      const session = draft.sessions[agentId]?.find((item) => item.id === sessionId);
+      if (session) {
+        session.updatedAt = Date.now();
+        if (/^Session \d+$/.test(session.title) && text) {
+          session.title = text.slice(0, 40);
+        }
+      }
+    });
+
+    const placeholderId = uid('msg');
+    const placeholderMessage: Message = {
+      id: placeholderId,
+      from: 'agent',
+      kind: 'text',
+      text: '',
+      at: Date.now() + 1,
+      sessionId,
+    };
+    update((draft) => {
+      const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+      list.push(placeholderMessage);
+    });
+    scrollToEnd();
+
+    const setPlaceholder = (patch: (message: Message) => void) => {
+      update((draft) => {
+        const message = (draft.messages[agentId] ?? []).find((item) => item.id === placeholderId);
+        if (message) patch(message);
+      });
+    };
+
+    // The placeholder is part of the history being compacted: compactSession
+    // replaces the session's stored messages, so anything not in this list
+    // (including the reply bubble) would be dropped from the store.
+    let history = [...messages, userMessage, placeholderMessage];
+    if (needsCompaction(history)) {
+      history = await compactSession(history);
+    }
+
+    try {
+      if (configured) {
+        const working = JSON.parse(JSON.stringify(state)) as typeof state;
+        const controller = new AbortController();
+        abortRef.current = controller;
+        let streamed = '';
+        let draftedThisTurn = 0;
+        const runner = createToolRunner({
+          state: working,
+          agent,
+          // The builder is the app's own operator: it may always write files.
+          allowWrites: agent.id === 'builder' ? true : state.settings.writes,
+          confirmWrites: state.settings.confirm,
+          manageAgents: agent.id === 'builder',
+          proposeAgent: (spec) => {
+            draftedThisTurn += 1;
+            const draft = draftFromSpec(spec.description || text, {
+              ...spec,
+              summary: spec.description,
+            });
+            update((store) => {
+              const list = store.messages[agentId] ?? (store.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now() + 2,
+                sessionId,
+                card: { type: 'draft', draft },
+              });
+            });
+            scrollToEnd();
+          },
+          suggestDelete: (suggestion) => {
+            update((draft) => {
+              const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now() + 4,
+                sessionId,
+                card: {
+                  type: 'delete',
+                  fileId: suggestion.fileId,
+                  path: suggestion.path,
+                  status: 'suggested',
+                },
+              });
+            });
+            scrollToEnd();
+          },
+          suggestSave: (suggestion) => {
+            const scopedName =
+              agent.id === 'builder'
+                ? suggestion.fileName
+                : scopedWritePath(agent.id, suggestion.fileName) ?? suggestion.fileName;
+            update((draft) => {
+              const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now(),
+                sessionId,
+                card: {
+                  type: 'memory',
+                  title: 'Approval needed',
+                  fileName: scopedName,
+                  rows: suggestion.rows,
+                  notes: suggestion.notes,
+                  status: 'suggested',
+                },
+              });
+            });
+          },
+        });
+
+        const reply = await streamReply({
+          state,
+          keys: apiKeys,
+          agent,
+          history,
+          signal: controller.signal,
+          tools: runner,
+          onToolSteps: (steps) => {
+            if (steps.length > toolStepsRef.current.length) playSound('tick');
+            toolStepsRef.current = steps;
+            setToolSteps(steps);
+          },
+          onReset: () => {
+            streamed = '';
+            setPlaceholder((message) => {
+              message.text = '';
+            });
+          },
+          onDelta: (delta) => {
+            streamed += delta;
+            setPlaceholder((message) => {
+              message.text = streamed;
+            });
+          },
+        });
+
+        setPlaceholder((message) => {
+          message.text = reply || streamed || 'No reply.';
+        });
+        playSound('ting');
+        // Guard: never let Senku narrate a draft card that was never created.
+        if (agent.id === 'builder' && !draftedThisTurn && /\bdraft\b|spec card/i.test(reply || streamed)) {
+          update((draft) => {
+            const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+            list.push({
+              id: uid('msg'),
+              from: 'agent',
+              kind: 'card',
+              at: Date.now() + 3,
+              sessionId,
+              card: {
+                type: 'info',
+                label: 'No draft card yet',
+                text: 'Senku described a spec but did not create the draft card. Ask him to draft it again.',
+              },
+            });
+          });
+          showToast('No draft card was created this turn');
+        }
+        persistToolWrites(working.files, working.agents);
+
+        // Anything the agent downloaded becomes a preview card in the thread.
+        const known = new Set(state.files.map((item) => item.id));
+        working.files
+          .filter((item) => item.binary && item.uri && !known.has(item.id))
+          .forEach((item) => {
+            update((draft) => {
+              const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now(),
+                sessionId,
+                card: {
+                  type: 'file',
+                  fileId: item.id,
+                  name: item.name,
+                  path: filePath(item),
+                  mime: item.mime ?? 'application/octet-stream',
+                  uri: item.uri as string,
+                },
+              });
+            });
+          });
+
+        const userText = text || 'Sent an attachment';
+        // The builder saves through tools and never gets an automatic memory card.
+        // If the agent already saved via its own write tool this turn, the
+        // automatic extractor must not save the same fact a second time.
+        const agentWroteFile = toolStepsRef.current.some(
+          (step) => step.ok && step.name === 'write_workspace_file',
+        );
+        const suggestion =
+          !agentWroteFile &&
+          agent.id !== 'builder' && state.settings.writes && agent.memoryMode !== 'off'
+            ? await extractMemory(state, apiKeys, agent, userText, reply).catch(() => null)
+            : null;
+        if (suggestion) {
+          if (agent.memoryMode === 'workspace' && !state.settings.confirm) {
+            const bake = JSON.parse(JSON.stringify(state)) as typeof state;
+            const workingAgent = bake.agents.find((item) => item.id === agentId);
+            if (workingAgent) {
+              const file = recordMemory(bake, workingAgent, suggestion);
+              update((draft) => {
+                draft.files = bake.files;
+                draft.agents = bake.agents;
+                const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+                list.push({
+                  id: uid('msg'),
+                  from: 'agent',
+                  kind: 'card',
+                  at: Date.now(),
+                  sessionId,
+                  card: {
+                    type: 'memory',
+                    title: 'Saved to workspace',
+                    fileId: file.id,
+                    fileName: file.name,
+                    rows: suggestion.rows,
+                    notes: suggestion.notes,
+                    status: 'saved',
+                  },
+                });
+              });
+              showToast(`Saved to ${file.name}`);
+              playSound('saved');
+            }
+          } else {
+            update((draft) => {
+              const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now(),
+                sessionId,
+                card: {
+                  type: 'memory',
+                  title: 'Approval needed',
+                  fileName: suggestion.fileName,
+                  rows: suggestion.rows,
+                  notes: suggestion.notes,
+                  status: 'suggested',
+                },
+              });
+            });
+          }
+        }
+      } else {
+        await sleep(650);
+        const reply = demoReply(agentId, text, history);
+        let visible = '';
+        const step = Math.max(12, Math.round(reply.length / 28));
+        for (let index = 0; index < reply.length; index += step) {
+          visible = reply.slice(0, index + step);
+          setPlaceholder((message) => {
+            message.text = visible;
+          });
+          await sleep(18);
+        }
+        setPlaceholder((message) => {
+          message.text = agentId === 'builder' ? demoSpecReply(text) : reply;
+        });
+        playSound('ting');
+        if (agentId === 'builder') {
+          // Offline only: show a draft card so the builder flow stays explorable.
+          const draft = draftFromSpec(text, heuristicSpec(text));
+          update((store) => {
+            const list = store.messages[agentId] ?? (store.messages[agentId] = []);
+            list.push({
+              id: uid('msg'),
+              from: 'agent',
+              kind: 'card',
+              at: Date.now() + 2,
+              sessionId,
+              card: { type: 'draft', draft },
+            });
+          });
+          setTimeout(scrollToEnd, 120);
+        }
+      }
+      if (toolStepsRef.current.length) {
+        const steps = toolStepsRef.current;
+        update((draft) => {
+          const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+          list.push({
+            id: uid('msg'),
+            from: 'agent',
+            kind: 'card',
+            at: Date.now(),
+            sessionId,
+            card: {
+              type: 'info',
+              label: 'Tool activity',
+              text: steps.map((item) => `${item.ok ? '·' : '×'} ${item.label}`).join('\n'),
+            },
+          });
+        });
+      }
+    } catch (caught) {
+      const message = (caught as Error)?.message ?? 'Something went wrong.';
+      if ((caught as Error)?.name === 'AbortError') {
+        setPlaceholder((item) => {
+          item.text = 'Stopped.';
+        });
+      } else {
+        setPlaceholder((item) => {
+          item.text = `I could not answer. ${message}`;
+        });
+        setError(message);
+        playSound('error');
+        haptic('error');
+      }
+    } finally {
+      abortRef.current = null;
+      setSending(false);
+      scrollToEnd();
+    }
+  };
+
+  const takePhoto = async () => {
+    const permission = await ImagePicker.requestCameraPermissionsAsync();
+    if (!permission.granted) {
+      showToast('Camera permission is needed for photos');
+      return;
+    }
+    const result = await ImagePicker.launchCameraAsync({ quality: 0.45, base64: true });
+    if (!result.canceled) void addPickedImages(result.assets);
+  };
+
+  const pickImages = async () => {
+    const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!permission.granted) {
+      showToast('Photo permission is needed');
+      return;
+    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ['images'],
+      quality: 0.45,
+      base64: true,
+      selectionLimit: 2,
+    });
+    if (!result.canceled) void addPickedImages(result.assets);
+  };
+
+  const addPickedImages = async (assets: ImagePicker.ImagePickerAsset[]) => {
+    // Resize before storing: a 12 MP photo would otherwise exceed the state
+    // snapshot budget and fail to persist.
+    const next: Attachment[] = await Promise.all(
+      assets.slice(0, 2).map(async (asset) => {
+        let dataUri = asset.base64
+          ? `data:${asset.mimeType ?? 'image/jpeg'};base64,${asset.base64}`
+          : asset.uri;
+        try {
+          const resized = await manipulateAsync(
+            asset.uri,
+            asset.width && asset.width > 1280 ? [{ resize: { width: 1280 } }] : [],
+            { compress: 0.6, format: SaveFormat.JPEG, base64: true },
+          );
+          if (resized.base64) dataUri = `data:image/jpeg;base64,${resized.base64}`;
+        } catch {
+          // Fall back to the picker output; the session still works.
+        }
+        return {
+          id: uid('att'),
+          kind: 'image' as const,
+          name: asset.fileName ?? 'photo.jpg',
+          type: 'image/jpeg',
+          dataUri,
+          size: asset.fileSize,
+        };
+      }),
+    );
+    setAttachments((current) => [...current, ...next].slice(0, 3));
+  };
+
+  const pickDocument = async () => {
+    const result = await DocumentPicker.getDocumentAsync({
+      copyToCacheDirectory: true,
+      multiple: false,
+    });
+    if (result.canceled || !result.assets?.length) return;
+    const asset = result.assets[0];
+    setAttachments((current) =>
+      [
+        ...current,
+        {
+          id: uid('att'),
+          kind: 'file' as const,
+          name: asset.name,
+          type: asset.mimeType ?? 'application/octet-stream',
+          size: asset.size,
+        },
+      ].slice(0, 3),
+    );
+  };
+
+  // A sheet, not Alert.alert: Android drops the fourth button, so the old menu
+  // lost its Cancel and could not be dismissed.
+  const attachMenu = () => setSheet('attach');
+
+  const approveDraft = (draft: Draft) => {
+    if (draft.status === 'approved' && draft.agentId) {
+      setSheet(null);
+      navigation.navigate('Chat', { agentId: draft.agentId });
+      return;
+    }
+    let created = '';
+    update((store) => {
+      const liveDraft: Draft = { ...draft };
+      const agentCopy = createAgentFromDraft(store, liveDraft);
+      created = agentCopy.id;
+      markDraftCardApproved(store, draft.id, agentCopy.id);
+    });
+    setSheet(null);
+    showToast(`${draft.name} created`);
+    playSound('created');
+    haptic('light');
+    if (created) navigation.navigate('Chat', { agentId: created });
+  };
+
+  const saveMemoryCard = (message: Message) => {
+    if (message.card?.type !== 'memory') return;
+    const suggestion = message.card;
+    update((draft) => {
+      const target = draft.agents.find((item) => item.id === agentId);
+      if (!target) return;
+      const file = recordMemory(draft, target, {
+        fileName: suggestion.fileName,
+        rows: suggestion.rows,
+        notes: suggestion.notes,
+      });
+      const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
+      if (live?.card?.type === 'memory') {
+        live.card.status = 'saved';
+        live.card.fileId = file.id;
+        live.card.title = 'Saved to workspace';
+      }
+    });
+    showToast(`Saved to ${message.card.fileName}`);
+    playSound('saved');
+  };
+
+  const confirmDeleteCard = (message: Message) => {
+    if (message.card?.type !== 'delete') return;
+    const card = message.card;
+    let uri: string | undefined;
+    let binary = false;
+    let donePath = '';
+    update((draft) => {
+      const target = draft.files.find((item) => item.id === card.fileId);
+      if (!target) return;
+      uri = target.uri;
+      binary = Boolean(target.binary);
+      donePath = filePath(target);
+      removeWorkspaceFile(draft, card.fileId);
+      const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
+      if (live?.card?.type === 'delete') live.card.status = 'deleted';
+    });
+    // Bytes cleanup outside the store transaction; metadata is already gone.
+    if (binary && uri) {
+      try {
+        const saved = new FsFile(uri);
+        if (saved.exists) saved.delete();
+      } catch {
+        // A stranded file is harmless; the entry is removed either way.
+      }
+    }
+    showToast(donePath ? `Deleted ${donePath}` : 'File deleted');
+    playSound('saved');
+  };
+
+  const dismissDeleteCard = (message: Message) => {
+    update((draft) => {
+      const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
+      if (live?.card?.type === 'delete') live.card.status = 'dismissed';
+    });
+  };
+
+  const dismissMemoryCard = (message: Message) => {
+    update((draft) => {
+      const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
+      if (live?.card?.type === 'memory') live.card.status = 'dismissed';
+    });
+  };
+
+  const openEdit = (draft: Draft) => {
+    setEditingDraft({ ...draft, memoryFiles: [...draft.memoryFiles], tools: [...draft.tools] });
+    setSheet('edit');
+  };
+
+  const saveDraftEdits = () => {
+    if (!editingDraft) return;
+    const draft = editingDraft;
+    update((store) => {
+      const list = store.messages[agentId] ?? [];
+      list.forEach((message) => {
+        if (message.card?.type === 'draft' && message.card.draft.id === draft.id) {
+          message.card.draft = { ...draft };
+        }
+      });
+    });
+    setSheet(null);
+    setEditingDraft(null);
+    showToast('Spec updated');
+    playSound('spec');
+  };
+
+  const compactNow = async () => {
+    if (compactBusy) return;
+    const list = sessionMessages(state, agentId);
+    if (list.length <= KEEP_RECENT + 2) {
+      showToast('Not enough turns to compact yet');
+      return;
+    }
+    await compactSession(list);
+    showToast('Earlier turns summarised');
+  };
+
+  const confirmClearMemory = () => {
+    Alert.alert(
+      'Clear this agent’s memory?',
+      'It deletes the workspace files this agent owns. A backup is not kept.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear memory',
+          style: 'destructive',
+          onPress: () => {
+            let removed = 0;
+            update((draft) => {
+              removed = clearAgentMemory(draft, agentId);
+            });
+            showToast(removed ? `Deleted ${removed} file${removed === 1 ? '' : 's'}` : 'Nothing to clear');
+          },
+        },
+      ],
+    );
+  };
+
+  const confirmDelete = () => {
+    Alert.alert('Delete this agent?', 'Its chat and workspace files are removed from this phone.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete agent',
+        style: 'destructive',
+        onPress: () => {
+          update((draft) => deleteAgent(draft, agentId));
+          showToast('Agent deleted');
+          navigation.popToTop();
+        },
+      },
+    ]);
+  };
+
+  const newSession = () => {
+    update((draft) => {
+      startSession(draft, agentId);
+    });
+    setSheet(null);
+    showToast('New session started');
+    setTimeout(scrollToEnd, 80);
+  };
+
+  const activeSession = sessions.find((item) => item.id === sessionId);
+
+  return (
+    <KeyboardAvoidingView
+      style={{ flex: 1, backgroundColor: colors.canvas }}
+      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      keyboardVerticalOffset={0}
+    >
+      <View style={{ paddingTop: insets.top, backgroundColor: colors.canvas }}>
+        <View style={styles.chatHeader}>
+          <IconButton icon="chevron-back" label="Back to chats" onPress={() => navigation.goBack()} />
+          <Avatar agent={agent} size={34} />
+          <Pressable
+            style={{ flex: 1 }}
+            onPress={() => setSheet('agent')}
+            accessibilityRole="button"
+            accessibilityLabel="Agent details"
+          >
+            <Text style={{ fontSize: 16, fontWeight: '600', color: colors.text }} numberOfLines={1}>
+              {agent.name}
+            </Text>
+            <Text style={{ fontSize: 12, color: colors.muted }} numberOfLines={1}>
+              {sending ? 'Replying…' : activeSession?.title ?? agent.role}
+            </Text>
+          </Pressable>
+          <IconButton icon="ellipsis-horizontal" label="Agent menu" onPress={() => setSheet('agent')} />
+        </View>
+        {!configured ? (
+          <Pressable
+            onPress={() => navigation.navigate('Tabs', { screen: 'Settings' })}
+            style={{ backgroundColor: colors.soft, paddingHorizontal: space.md, paddingVertical: 7 }}
+          >
+            <Text style={{ fontSize: 12, color: colors.text2 }}>
+              Demo mode · {configHint(state.settings, apiKeys)}
+            </Text>
+          </Pressable>
+        ) : null}
+      </View>
+
+      <ScrollView
+        ref={scrollRef}
+        style={{ flex: 1 }}
+        contentContainerStyle={{ padding: space.md, paddingBottom: space.lg }}
+        keyboardShouldPersistTaps="handled"
+        onContentSizeChange={scrollToEnd}
+      >
+        <Text style={[styles.daySep, { color: colors.muted }]}>{activeSession?.title ?? 'Today'}</Text>
+
+        {messages.length === 0 ? (
+          <View style={{ alignItems: 'center', paddingTop: space.xl, paddingHorizontal: space.lg }}>
+            <Avatar agent={agent} size={60} />
+            <Text style={{ fontSize: 18, fontWeight: '600', color: colors.text, marginTop: 12 }}>
+              New session
+            </Text>
+            <Text
+              style={{
+                fontSize: 14,
+                color: colors.muted,
+                textAlign: 'center',
+                marginTop: 6,
+                lineHeight: 20,
+              }}
+            >
+              Memory carries over. This conversation starts fresh.
+            </Text>
+          </View>
+        ) : null}
+
+        {messages.map((message) => {
+          const card = message.card;
+          if (message.kind === 'card' && card) {
+            if (card.type === 'draft') {
+              return (
+                <DraftCardView
+                  key={message.id}
+                  draft={card.draft}
+                  colors={colors}
+                  onEdit={() => openEdit(card.draft)}
+                  onApprove={() => approveDraft(card.draft)}
+                />
+              );
+            }
+            if (card.type === 'memory') {
+              return (
+                <MemoryCardView
+                  key={message.id}
+                  card={card}
+                  colors={colors}
+                  onSave={() => saveMemoryCard(message)}
+                  onDismiss={() => dismissMemoryCard(message)}
+                  onOpenFile={(fileId) => navigation.navigate('File', { fileId })}
+                />
+              );
+            }
+            if (card.type === 'summary') {
+              return (
+                <View
+                  key={message.id}
+                  style={[styles.summary, { backgroundColor: colors.soft, borderColor: colors.line }]}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
+                    EARLIER CONVERSATION
+                  </Text>
+                  <Text style={{ fontSize: 13, color: colors.text2, lineHeight: 19, marginTop: 6 }}>
+                    {card.text}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: colors.muted, marginTop: 6 }}>
+                    {card.archivedCount} earlier messages summarised
+                  </Text>
+                </View>
+              );
+            }
+            if (card.type === 'delete') {
+              return (
+                <DeleteCardView
+                  key={message.id}
+                  card={card}
+                  colors={colors}
+                  onConfirm={() => confirmDeleteCard(message)}
+                  onDismiss={() => dismissDeleteCard(message)}
+                />
+              );
+            }
+            if (card.type === 'file') {
+              const isImage = card.mime.startsWith('image/');
+              return (
+                <Pressable
+                  key={message.id}
+                  onPress={() => navigation.navigate('File', { fileId: card.fileId })}
+                  style={[styles.infoCard, { backgroundColor: colors.soft }]}
+                >
+                  <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
+                    SAVED TO WORKSPACE
+                  </Text>
+                  {isImage ? (
+                    <Image
+                      source={{ uri: card.uri }}
+                      style={{ width: '100%', height: 190, borderRadius: 8, marginTop: 8 }}
+                      resizeMode="cover"
+                    />
+                  ) : null}
+                  <Text style={{ fontSize: 14, color: colors.text, marginTop: 8 }} numberOfLines={1}>
+                    {card.path}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }}>
+                    {card.mime} · tap to open
+                  </Text>
+                </Pressable>
+              );
+            }
+            return (
+              <View
+                key={message.id}
+                style={[styles.infoCard, { backgroundColor: colors.soft }]}
+              >
+                <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
+                  {card.label.toUpperCase()}
+                </Text>
+                <Text style={{ fontSize: 14, color: colors.text, lineHeight: 21, marginTop: 4 }}>
+                  {card.text}
+                </Text>
+                {card.chips?.length ? (
+                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+                    {card.chips.map((chip) => (
+                      <Chip key={chip} label={chip} />
+                    ))}
+                  </View>
+                ) : null}
+              </View>
+            );
+          }
+
+          const mine = message.from === 'me';
+          if (!message.text && !message.attachments?.length) {
+            // streaming placeholder
+            return (
+              <View key={message.id} style={{ alignSelf: 'flex-start', marginVertical: 6 }}>
+                <Spinner label="Thinking" />
+              </View>
+            );
+          }
+          return (
+            <View
+              key={message.id}
+              style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '86%', marginVertical: 5 }}
+            >
+              <View
+                style={{
+                  backgroundColor: mine ? colors.bubbleMe : colors.bubbleAgent,
+                  paddingHorizontal: 13,
+                  paddingVertical: 10,
+                  borderRadius: 14,
+                  borderBottomRightRadius: mine ? 4 : 14,
+                  borderBottomLeftRadius: mine ? 14 : 4,
+                }}
+              >
+                {message.attachments?.map((attachment) =>
+                  attachment.kind === 'image' ? (
+                    <Image
+                      key={attachment.id}
+                      source={{ uri: attachment.dataUri }}
+                      style={{ width: 190, height: 150, borderRadius: 8, marginBottom: 6 }}
+                      resizeMode="cover"
+                    />
+                  ) : (
+                    <View
+                      key={attachment.id}
+                      style={{
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        gap: 6,
+                        backgroundColor: mine ? 'rgba(255,255,255,0.14)' : colors.soft2,
+                        borderRadius: 6,
+                        paddingHorizontal: 8,
+                        paddingVertical: 6,
+                        marginBottom: 6,
+                      }}
+                    >
+                      <Ionicons name="document-outline" size={14} color={mine ? colors.bubbleMeText : colors.text} />
+                      <Text style={{ fontSize: 12, color: mine ? colors.bubbleMeText : colors.text }} numberOfLines={1}>
+                        {attachment.name}
+                      </Text>
+                    </View>
+                  ),
+                )}
+                {message.text ? (
+                  <RichText
+                    text={message.text}
+                    style={{
+                      fontSize: 15,
+                      lineHeight: 22,
+                      color: mine ? colors.bubbleMeText : colors.bubbleAgentText,
+                    }}
+                  />
+                ) : null}
+              </View>
+              {mine ? null : (
+                <Text style={{ fontSize: 10, color: colors.muted, marginTop: 3, marginLeft: 4 }}>
+                  {formatRelative(message.at)}
+                </Text>
+              )}
+            </View>
+          );
+        })}
+
+        {sending && toolSteps.length ? (
+          <View style={[styles.toolCard, { backgroundColor: colors.soft }]}>
+            <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
+              WORKING
+            </Text>
+            {toolSteps.map((step, index) => (
+              <Text key={`${step.name}-${index}`} style={{ fontSize: 13, color: colors.text2, marginTop: 4 }}>
+                {step.ok ? '·' : '×'} {step.label}
+              </Text>
+            ))}
+          </View>
+        ) : null}
+
+        {error ? (
+          <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: space.md }}>
+            <Ionicons name="alert-circle-outline" size={16} color={colors.accent} />
+            <Text style={{ flex: 1, fontSize: 12, color: colors.text2, lineHeight: 17 }}>{error}</Text>
+            <Text
+              onPress={() => setError(null)}
+              style={{ fontSize: 12, color: colors.accent, fontWeight: '600' }}
+            >
+              Dismiss
+            </Text>
+          </View>
+        ) : null}
+
+        {sending ? (
+          <Pressable
+            onPress={() => abortRef.current?.abort()}
+            style={{ alignSelf: 'center', marginTop: space.md }}
+          >
+            <Text style={{ fontSize: 13, color: colors.muted }}>Stop</Text>
+          </Pressable>
+        ) : null}
+
+        {compactBusy ? (
+          <View style={{ marginTop: space.md }}>
+            <Spinner label="Compacting earlier turns" />
+          </View>
+        ) : null}
+      </ScrollView>
+
+      {quick.length && !sending && messages.length < 3 ? (
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          style={{ flexGrow: 0 }}
+          contentContainerStyle={{ paddingHorizontal: space.md, gap: 6, paddingBottom: 6 }}
+        >
+          {quick.map((item) => (
+            <Pressable
+              key={item}
+              onPress={() => void send(item)}
+              style={({ pressed }) => [
+                styles.quick,
+                { borderColor: colors.lineStrong, opacity: pressed ? 0.7 : 1 },
+              ]}
+            >
+              <Text style={{ fontSize: 13, color: colors.text2 }}>{item}</Text>
+            </Pressable>
+          ))}
+        </ScrollView>
+      ) : null}
+
+      {attachments.length ? (
+        <ScrollView
+          horizontal
+          style={{ flexGrow: 0 }}
+          contentContainerStyle={{ paddingHorizontal: space.md, gap: 8, paddingBottom: 6 }}
+        >
+          {attachments.map((attachment) => (
+            <View
+              key={attachment.id}
+              style={[styles.attachChip, { backgroundColor: colors.soft, borderColor: colors.line }]}
+            >
+              <Text style={{ fontSize: 12, color: colors.text, maxWidth: 140 }} numberOfLines={1}>
+                {attachment.name}
+              </Text>
+              <Pressable
+                accessibilityLabel={`Remove ${attachment.name}`}
+                onPress={() => setAttachments((current) => current.filter((item) => item.id !== attachment.id))}
+              >
+                <Ionicons name="close" size={14} color={colors.muted} />
+              </Pressable>
+            </View>
+          ))}
+        </ScrollView>
+      ) : null}
+
+      <View
+        style={[
+          styles.composer,
+          {
+            borderTopColor: colors.line,
+            paddingBottom: Math.max(insets.bottom, 8),
+            backgroundColor: colors.canvas,
+          },
+        ]}
+      >
+        <IconButton icon="camera-outline" label="Add photo" onPress={() => void pickImages()} color={colors.muted} />
+        <IconButton icon="attach-outline" label="Attach" onPress={attachMenu} color={colors.muted} />
+        <TextInput
+          value={input}
+          onChangeText={setInput}
+          placeholder={`Message ${agent.name}`}
+          placeholderTextColor={colors.muted}
+          style={[styles.input, { color: colors.text, backgroundColor: colors.soft }]}
+          multiline
+          maxLength={4000}
+          accessibilityLabel="Message"
+        />
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel="Send message"
+          onPress={() => void send()}
+          disabled={sending || (!input.trim() && !attachments.length)}
+          style={{
+            width: 38,
+            height: 38,
+            borderRadius: 19,
+            alignItems: 'center',
+            justifyContent: 'center',
+            backgroundColor: colors.accent,
+            opacity: sending || (!input.trim() && !attachments.length) ? 0.4 : 1,
+          }}
+        >
+          <Ionicons name="arrow-up" size={18} color={colors.onAccent} />
+        </Pressable>
+      </View>
+
+      <Sheet visible={sheet === 'attach'} onClose={() => setSheet(null)} title="Add to the message">
+        <Button
+          label="Photo from library"
+          icon="images-outline"
+          onPress={() => {
+            setSheet(null);
+            void pickImages();
+          }}
+        />
+        <Button
+          label="Take a photo"
+          icon="camera-outline"
+          onPress={() => {
+            setSheet(null);
+            void takePhoto();
+          }}
+          style={{ marginTop: space.sm }}
+        />
+        <Button
+          label="Document"
+          icon="document-outline"
+          onPress={() => {
+            setSheet(null);
+            void pickDocument();
+          }}
+          style={{ marginTop: space.sm }}
+        />
+        <Text style={{ fontSize: 12, color: colors.muted, marginTop: 8, lineHeight: 17 }}>
+          Documents go by name only — the agent cannot read their contents yet.
+        </Text>
+        <Button
+          label="Cancel"
+          onPress={() => setSheet(null)}
+          style={{ marginTop: space.md }}
+        />
+      </Sheet>
+
+      <Sheet visible={sheet === 'agent'} onClose={() => setSheet(null)} title={agent.name}>
+        <Text style={{ fontSize: 14, color: colors.text2, lineHeight: 20 }}>{agent.role}</Text>
+        <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
+          <Button label="New session" icon="add" onPress={newSession} style={{ flex: 1 }} />
+          <Button
+            label={`Sessions (${sessions.length})`}
+            icon="albums-outline"
+            onPress={() => setSheet('sessions')}
+            style={{ flex: 1 }}
+          />
+        </View>
+
+        <SectionLabel>Memory</SectionLabel>
+        <Text style={{ fontSize: 13, color: colors.muted, marginBottom: 8 }}>
+          {agent.memoryMode === 'off'
+            ? 'This agent cannot read or write the workspace.'
+            : agent.memoryMode === 'ask'
+              ? 'Reads its files automatically; saves wait for your approval.'
+              : 'Reads shared and owned files; saves after each turn when enabled.'}
+        </Text>
+        <PanelChoice
+          colors={colors}
+          options={[
+            { value: 'workspace', label: 'Workspace-backed', note: 'Keeps what it saves' },
+            { value: 'ask', label: 'Ask every time', note: 'Approval card before saving' },
+            { value: 'off', label: 'No memory', note: 'Do not read or write files' },
+          ]}
+          value={agent.memoryMode}
+          onChange={(value) => {
+            update((draft) => {
+              const target = draft.agents.find((item) => item.id === agentId);
+              if (target) target.memoryMode = value as typeof target.memoryMode;
+            });
+          }}
+        />
+
+        <SectionLabel>Files it loads</SectionLabel>
+        <Text style={{ fontSize: 13, color: colors.muted, marginBottom: 6 }}>
+          Files this agent owns are always loaded. Shared files are opt-in. Tapping a file here replaces the default shared reading; use the folders below to grant a whole folder instead.
+        </Text>
+        {(() => {
+          const ownFolder = agentFolder(agent).toLowerCase();
+          const folders = [...new Set(state.files.map((f) => pathTopFolder(filePath(f))).filter(Boolean))]
+            .filter((folder) => folder.toLowerCase() !== ownFolder)
+            .sort();
+          const granted = new Set((agent.readFolders ?? []).map((f) => f.toLowerCase()));
+          return folders.length ? (
+            <>
+              <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginTop: 4 }}>READ FOLDERS (read-only)</Text>
+              {folders.map((folder) => {
+                const on = granted.has(folder.toLowerCase());
+                return (
+                  <Pressable
+                    key={folder}
+                    accessibilityRole="checkbox"
+                    accessibilityState={{ checked: on }}
+                    onPress={() => {
+                      update((draft) => {
+                        const target = draft.agents.find((entry) => entry.id === agentId);
+                        if (!target) return;
+                        const current = new Set((target.readFolders ?? []).map((f) => f.toLowerCase()));
+                        if (current.has(folder.toLowerCase())) current.delete(folder.toLowerCase());
+                        else current.add(folder.toLowerCase());
+                        target.readFolders = [...current];
+                      });
+                    }}
+                    style={{
+                      flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8,
+                      borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line,
+                    }}
+                  >
+                    <Ionicons name={on ? 'checkbox' : 'square-outline'} size={18} color={on ? colors.accent : colors.muted} />
+                    <Text style={{ fontSize: 14, color: colors.text, flex: 1 }}>{folder}/</Text>
+                  </Pressable>
+                );
+              })}
+            </>
+          ) : null;
+        })()}
+        <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginTop: 8 }}>FILES BY NAME</Text>
+        {state.files.filter((item) => item.agent !== agentId).length === 0 ? (
+          <Text style={{ fontSize: 13, color: colors.muted }}>No other files in the workspace yet.</Text>
+        ) : (
+          state.files
+            .filter((item) => item.agent !== agentId)
+            .map((item) => {
+              const fallback = state.files.filter((file) => file.agent === null).map((file) => file.id);
+              const loaded = (agent.reads ?? fallback).includes(item.id);
+              const owner = item.agent ? agentById(state, item.agent)?.name : undefined;
+              return (
+                <Pressable
+                  key={item.id}
+                  accessibilityRole="checkbox"
+                  accessibilityState={{ checked: loaded }}
+                  onPress={() => {
+                    update((draft) => {
+                      const target = draft.agents.find((entry) => entry.id === agentId);
+                      if (!target) return;
+                      const current =
+                        target.reads ??
+                        draft.files.filter((file) => file.agent === null).map((file) => file.id);
+                      target.reads = current.includes(item.id)
+                        ? current.filter((id) => id !== item.id)
+                        : [...current, item.id];
+                    });
+                  }}
+                  style={{
+                    flexDirection: 'row',
+                    alignItems: 'center',
+                    gap: 8,
+                    paddingVertical: 8,
+                    borderTopWidth: StyleSheet.hairlineWidth,
+                    borderTopColor: colors.line,
+                  }}
+                >
+                  <Ionicons
+                    name={loaded ? 'checkbox' : 'square-outline'}
+                    size={18}
+                    color={loaded ? colors.accent : colors.muted}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <Text style={{ fontSize: 14, color: colors.text }}>{filePath(item)}</Text>
+                    <Text style={{ fontSize: 12, color: colors.muted }}>
+                      {owner ? `owned by ${owner}` : 'shared'}
+                    </Text>
+                  </View>
+                </Pressable>
+              );
+            })
+        )}
+
+        <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
+          <Button label="Compact context" icon="contract-outline" onPress={() => void compactNow()} style={{ flex: 1 }} />
+          <Button label="Clear memory" variant="danger" onPress={confirmClearMemory} style={{ flex: 1 }} />
+        </View>
+        <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.sm }}>
+          <Button
+            label="Open workspace"
+            icon="folder-open-outline"
+            onPress={() => navigation.navigate('Tabs', { screen: 'Workspace' })}
+            style={{ flex: 1 }}
+          />
+          {agent.type === 'system' ? null : (
+            <Button label="Delete agent" variant="danger" onPress={confirmDelete} style={{ flex: 1 }} />
+          )}
+        </View>
+      </Sheet>
+
+      <Sheet visible={sheet === 'sessions'} onClose={() => setSheet(null)} title="Sessions">
+        <Text style={{ fontSize: 13, color: colors.muted, lineHeight: 19 }}>
+          Memory carries across sessions. Conversation context does not.
+        </Text>
+        <Button label="Start a new session" icon="add" variant="primary" onPress={newSession} style={{ marginTop: space.md }} />
+        <View style={{ marginTop: space.md }}>
+          {sessions.map((session) => {
+            const active = session.id === sessionId;
+            return (
+              <Pressable
+                key={session.id}
+                onPress={() => {
+                  update((draft) => switchSession(draft, agentId, session.id));
+                  setSheet(null);
+                }}
+                style={{
+                  paddingVertical: 11,
+                  borderTopWidth: StyleSheet.hairlineWidth,
+                  borderTopColor: colors.line,
+                  flexDirection: 'row',
+                  alignItems: 'center',
+                  gap: 8,
+                }}
+              >
+                <Ionicons
+                  name={active ? 'radio-button-on' : 'radio-button-off'}
+                  size={16}
+                  color={active ? colors.accent : colors.muted}
+                />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 14, color: colors.text, fontWeight: active ? '600' : '400' }}>
+                    {session.title}
+                  </Text>
+                  <Text style={{ fontSize: 12, color: colors.muted, marginTop: 1 }}>
+                    {(state.messages[agentId] ?? []).filter((item) => item.sessionId === session.id).length} messages · updated{' '}
+                    {formatRelative(session.updatedAt)}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })}
+        </View>
+      </Sheet>
+
+      <Sheet visible={sheet === 'edit'} onClose={() => setSheet(null)} title="Edit spec">
+        {editingDraft ? (
+          <ScrollView style={{ maxHeight: 460 }} keyboardShouldPersistTaps="handled">
+            <EditField
+              label="Name"
+              value={editingDraft.name}
+              onChange={(value) => setEditingDraft({ ...editingDraft, name: value })}
+              colors={colors}
+            />
+            <EditField
+              label="Role"
+              value={editingDraft.role}
+              onChange={(value) => setEditingDraft({ ...editingDraft, role: value })}
+              colors={colors}
+            />
+            <EditField
+              label="Tone"
+              value={editingDraft.tone}
+              onChange={(value) => setEditingDraft({ ...editingDraft, tone: value })}
+              colors={colors}
+            />
+            <Text style={{ fontSize: 12, color: colors.muted, marginTop: 12 }}>Access</Text>
+            <View style={{ marginTop: 6 }}>
+              <Segmented
+                label="Access"
+                options={['Reads and writes', 'Reads only', 'No access']}
+                value={
+                  editingDraft.access.includes('No')
+                    ? 'No access'
+                    : editingDraft.access.includes('only')
+                      ? 'Reads only'
+                      : 'Reads and writes'
+                }
+                onChange={(value) =>
+                  setEditingDraft({
+                    ...editingDraft,
+                    access:
+                      value === 'No access'
+                        ? 'No workspace access'
+                        : value === 'Reads only'
+                          ? 'Reads workspace only'
+                          : 'Reads workspace · writes on request',
+                  })
+                }
+              />
+            </View>
+            <EditField
+              label="Memory files (comma separated)"
+              value={editingDraft.memoryFiles.join(', ')}
+              onChange={(value) =>
+                setEditingDraft({ ...editingDraft, memoryFiles: value.split(',').map((item) => item.trim()) })
+              }
+              colors={colors}
+            />
+            <View style={{ marginTop: 12, gap: 8 }}>
+              {['Workspace memory', 'Photo input'].map((tool) => (
+                <View key={tool} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <Text style={{ fontSize: 14, color: colors.text }}>{tool}</Text>
+                  <Switch
+                    label={tool}
+                    value={editingDraft.tools.includes(tool)}
+                    onChange={(enabled) =>
+                      setEditingDraft({
+                        ...editingDraft,
+                        tools: enabled
+                          ? [...editingDraft.tools, tool]
+                          : editingDraft.tools.filter((item) => item !== tool),
+                      })
+                    }
+                  />
+                </View>
+              ))}
+            </View>
+            <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.lg, marginBottom: space.sm }}>
+              <Button label="Cancel" onPress={() => setSheet(null)} style={{ flex: 1 }} />
+              <Button label="Save spec" variant="primary" onPress={saveDraftEdits} style={{ flex: 1 }} />
+            </View>
+          </ScrollView>
+        ) : null}
+      </Sheet>
+    </KeyboardAvoidingView>
+  );
+}
+
+function EditField({
+  label,
+  value,
+  onChange,
+  colors,
+}: {
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+  colors: ReturnType<typeof useTheme>['colors'];
+}) {
+  return (
+    <View style={{ marginTop: 10 }}>
+      <Text style={{ fontSize: 12, color: colors.muted }}>{label}</Text>
+      <TextInput
+        value={value}
+        onChangeText={onChange}
+        style={{
+          borderWidth: StyleSheet.hairlineWidth,
+          borderColor: colors.lineStrong,
+          borderRadius: radius,
+          paddingHorizontal: 10,
+          paddingVertical: 9,
+          fontSize: 14,
+          color: colors.text,
+          marginTop: 5,
+        }}
+      />
+    </View>
+  );
+}
+
+function PanelChoice({
+  options,
+  value,
+  onChange,
+  colors,
+}: {
+  options: { value: string; label: string; note: string }[];
+  value: string;
+  onChange: (value: string) => void;
+  colors: ReturnType<typeof useTheme>['colors'];
+}) {
+  return (
+    <View>
+      {options.map((option, index) => {
+        const active = option.value === value;
+        return (
+          <Pressable
+            key={option.value}
+            accessibilityRole="radio"
+            accessibilityState={{ selected: active }}
+            onPress={() => onChange(option.value)}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 10,
+              paddingVertical: 11,
+              borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
+              borderTopColor: colors.line,
+            }}
+          >
+            <Ionicons
+              name={active ? 'radio-button-on' : 'radio-button-off'}
+              size={17}
+              color={active ? colors.accent : colors.muted}
+            />
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 14, color: colors.text, fontWeight: active ? '600' : '400' }}>
+                {option.label}
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.muted }}>{option.note}</Text>
+            </View>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function DraftCardView({
+  draft,
+  colors,
+  onEdit,
+  onApprove,
+}: {
+  draft: Draft;
+  colors: ReturnType<typeof useTheme>['colors'];
+  onEdit: () => void;
+  onApprove: () => void;
+}) {
+  const approved = draft.status === 'approved';
+  return (
+    <View style={[styles.card, { backgroundColor: colors.soft }]}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
+          DRAFT SPEC
+        </Text>
+        <Text style={{ fontSize: 11, color: approved ? colors.success : colors.accent, fontWeight: '600' }}>
+          {approved ? 'Approved · live' : 'Draft'}
+        </Text>
+      </View>
+      <Text style={{ fontSize: 17, fontWeight: '600', color: colors.text, marginTop: 6 }}>{draft.name}</Text>
+      <View style={{ marginTop: 6 }}>
+        <KeyValue
+          colors={colors}
+          rows={[
+            ['Role', draft.role],
+            ['Tone', draft.tone],
+            ['Memory', draft.memoryFiles.join(', ') || 'None'],
+            ['Tools', draft.tools.join(', ') || 'Chat only'],
+            ['Access', draft.access],
+          ]}
+        />
+      </View>
+      {draft.description ? (
+        <Text style={{ fontSize: 12, color: colors.muted, marginTop: 8, lineHeight: 17 }}>
+          “{draft.description}”
+        </Text>
+      ) : null}
+      <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
+        <Button label="Edit spec" small onPress={onEdit} style={{ flex: 1 }} />
+        <Button
+          label={approved ? 'Open chat' : 'Approve & create'}
+          variant="primary"
+          small
+          onPress={onApprove}
+          style={{ flex: 1.3 }}
+        />
+      </View>
+    </View>
+  );
+}
+
+function DeleteCardView({
+  card,
+  colors,
+  onConfirm,
+  onDismiss,
+}: {
+  card: Extract<NonNullable<Message['card']>, { type: 'delete' }>;
+  colors: ReturnType<typeof useTheme>['colors'];
+  onConfirm: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <View style={[styles.card, { backgroundColor: colors.soft }]}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.accent }}>
+          DELETE FILE?
+        </Text>
+        <Text style={{ fontSize: 12, color: colors.muted }}>{card.path}</Text>
+      </View>
+      <Text style={{ fontSize: 14, color: colors.text2, lineHeight: 20, marginTop: 6 }}>
+        {card.status === 'deleted'
+          ? 'Deleted from the workspace.'
+          : card.status === 'dismissed'
+            ? 'Kept — nothing was deleted.'
+            : 'The agent wants to delete this file. This cannot be undone.'}
+      </Text>
+      {card.status === 'suggested' ? (
+        <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
+          <Button label="Keep file" small onPress={onDismiss} style={{ flex: 1 }} />
+          <Button label="Delete" small variant="danger" onPress={onConfirm} style={{ flex: 1.4 }} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function MemoryCardView({
+  card,
+  colors,
+  onSave,
+  onDismiss,
+  onOpenFile,
+}: {
+  card: Extract<NonNullable<Message['card']>, { type: 'memory' }>;
+  colors: ReturnType<typeof useTheme>['colors'];
+  onSave: () => void;
+  onDismiss: () => void;
+  onOpenFile: (fileId: string) => void;
+}) {
+  return (
+    <View style={[styles.card, { backgroundColor: colors.soft }]}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
+        <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
+          {card.title.toUpperCase()}
+        </Text>
+        <Text style={{ fontSize: 11, color: colors.muted }}>{card.fileName}</Text>
+      </View>
+      <View style={{ marginTop: 6 }}>
+        <KeyValue colors={colors} rows={card.rows} />
+      </View>
+      {card.chips?.length ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+          {card.chips.map((chip) => (
+            <Chip key={chip} label={chip} />
+          ))}
+        </View>
+      ) : null}
+      {card.status === 'suggested' ? (
+        <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
+          <Button label="Dismiss" small onPress={onDismiss} style={{ flex: 1 }} />
+          <Button label="Save to workspace" small variant="primary" onPress={onSave} style={{ flex: 1.4 }} />
+        </View>
+      ) : card.status === 'saved' && card.fileId ? (
+        <Button
+          label="Open file"
+          small
+          icon="open-outline"
+          onPress={() => onOpenFile(card.fileId!)}
+          style={{ marginTop: space.md }}
+        />
+      ) : null}
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  chatHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 8,
+    paddingHorizontal: space.sm,
+    paddingVertical: space.sm,
+  },
+  daySep: { fontSize: 11, textAlign: 'center', marginBottom: space.sm, letterSpacing: 0.4 },
+  card: { borderRadius: radius, padding: space.md, marginVertical: 8, alignSelf: 'stretch' },
+  infoCard: { borderRadius: radius, padding: space.md, marginVertical: 8, alignSelf: 'stretch' },
+  toolCard: { borderRadius: radius, padding: space.md, marginVertical: 8 },
+  summary: { borderRadius: radius, padding: space.md, marginVertical: 8, borderWidth: StyleSheet.hairlineWidth },
+  quick: {
+    borderWidth: StyleSheet.hairlineWidth,
+    borderRadius: 999,
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+  },
+  attachChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: radius,
+    borderWidth: StyleSheet.hairlineWidth,
+  },
+  composer: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    gap: 4,
+    paddingHorizontal: space.sm,
+    paddingTop: space.sm,
+    borderTopWidth: StyleSheet.hairlineWidth,
+  },
+  input: {
+    flex: 1,
+    minHeight: 38,
+    maxHeight: 110,
+    borderRadius: 19,
+    paddingHorizontal: 13,
+    paddingTop: 9,
+    paddingBottom: 9,
+    fontSize: 15,
+  },
+});

@@ -1,0 +1,151 @@
+import React from 'react';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { createBottomTabNavigator, type BottomTabBarProps } from '@react-navigation/bottom-tabs';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import type { NavigatorScreenParams } from '@react-navigation/native';
+import { useStore } from './store/AppStore';
+import { useTheme } from './theme';
+import ChatsScreen from './screens/ChatsScreen';
+import ChatScreen from './screens/ChatScreen';
+import BuildScreen from './screens/BuildScreen';
+import WorkspaceScreen from './screens/WorkspaceScreen';
+import FileScreen from './screens/FileScreen';
+import SettingsScreen from './screens/SettingsScreen';
+
+export type TabsParamList = {
+  Chats: undefined;
+  Build: undefined;
+  Workspace: undefined;
+  Settings: undefined;
+};
+
+export type RootStackParamList = {
+  Tabs: NavigatorScreenParams<TabsParamList> | undefined;
+  Chat: { agentId: string };
+  File: { fileId: string };
+};
+
+const Stack = createNativeStackNavigator<RootStackParamList>();
+const Tabs = createBottomTabNavigator<TabsParamList>();
+
+const TAB_META: Record<
+  keyof TabsParamList,
+  { label: string; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap }
+> = {
+  Chats: { label: 'Chats', icon: 'chatbubbles-outline', activeIcon: 'chatbubbles' },
+  Build: { label: 'Build', icon: 'add-circle-outline', activeIcon: 'add-circle' },
+  Workspace: { label: 'Workspace', icon: 'folder-outline', activeIcon: 'folder' },
+  Settings: { label: 'Settings', icon: 'settings-outline', activeIcon: 'settings' },
+};
+
+/** Explicit tab bar: the stock one squeezes labels on some web/native builds. */
+function TabBar({ state, navigation }: BottomTabBarProps) {
+  const { state: appState } = useStore();
+  const { colors } = useTheme();
+  const insets = useSafeAreaInsets();
+  const unread = appState.agents.reduce(
+    (total, agent) => total + (agent.id === 'builder' ? 0 : agent.unread),
+    0,
+  );
+
+  return (
+    <View
+      accessibilityRole="tablist"
+      style={{
+        flexDirection: 'row',
+        backgroundColor: colors.canvas,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: colors.line,
+        paddingTop: 6,
+        paddingBottom: Math.max(insets.bottom, 6),
+      }}
+    >
+      {state.routes.map((route, index) => {
+        const meta = TAB_META[route.name as keyof TabsParamList];
+        const focused = state.index === index;
+        const color = focused ? colors.text : colors.muted;
+        return (
+          <Pressable
+            key={route.key}
+            accessibilityRole="tab"
+            accessibilityState={{ selected: focused }}
+            accessibilityLabel={meta.label}
+            onPress={() => {
+              const event = navigation.emit({
+                type: 'tabPress',
+                target: route.key,
+                canPreventDefault: true,
+              });
+              if (!focused && !event.defaultPrevented) {
+                navigation.navigate(route.name);
+              }
+            }}
+            style={({ pressed }) => ({
+              flex: 1,
+              alignItems: 'center',
+              justifyContent: 'center',
+              paddingVertical: 4,
+              gap: 3,
+              opacity: pressed ? 0.6 : 1,
+            })}
+          >
+            <View>
+              <Ionicons name={focused ? meta.activeIcon : meta.icon} size={21} color={color} />
+              {route.name === 'Chats' && unread ? (
+                <View
+                  style={{
+                    position: 'absolute',
+                    top: -4,
+                    right: -8,
+                    minWidth: 15,
+                    height: 15,
+                    borderRadius: 8,
+                    paddingHorizontal: 3,
+                    backgroundColor: colors.accent,
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <Text style={{ color: '#fff', fontSize: 9, fontWeight: '700' }}>{unread}</Text>
+                </View>
+              ) : null}
+            </View>
+            <Text
+              style={{
+                fontSize: 11,
+                lineHeight: 14,
+                fontWeight: focused ? '600' : '500',
+                color,
+              }}
+            >
+              {meta.label}
+            </Text>
+          </Pressable>
+        );
+      })}
+    </View>
+  );
+}
+
+function TabsNavigator() {
+  return (
+    <Tabs.Navigator tabBar={(props) => <TabBar {...props} />} screenOptions={{ headerShown: false }}>
+      <Tabs.Screen name="Chats" component={ChatsScreen} />
+      <Tabs.Screen name="Build" component={BuildScreen} />
+      <Tabs.Screen name="Workspace" component={WorkspaceScreen} />
+      <Tabs.Screen name="Settings" component={SettingsScreen} />
+    </Tabs.Navigator>
+  );
+}
+
+export function RootNavigator() {
+  return (
+    <Stack.Navigator screenOptions={{ headerShown: false, animation: 'slide_from_right' }}>
+      <Stack.Screen name="Tabs" component={TabsNavigator} />
+      <Stack.Screen name="Chat" component={ChatScreen} />
+      <Stack.Screen name="File" component={FileScreen} />
+    </Stack.Navigator>
+  );
+}

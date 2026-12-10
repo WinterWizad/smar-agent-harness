@@ -1,0 +1,32 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 80" width="320" height="80">
+  <!-- Small Harness combination mark -->
+  <!-- Palette: Slate #101828, Vermillion #e42b0c, Vellum #f5f5f5 -->
+  
+  <defs>
+    <!-- Harness frame shape -->
+    <path id="harness-frame" d="M8 8 h40 v48 h-40 z M8 8 h16 M8 56 h16 M48 8 h-16 M48 56 h-16" fill="none" stroke="#101828" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <!-- Connection nodes -->
+    <circle id="node" cx="8" cy="8" r="3" fill="#e42b0c"/>
+    <circle id="node" cx="48" cy="8" r="3" fill="#e42b0c"/>
+    <circle id="node" cx="8" cy="56" r="3" fill="#e42b0c"/>
+    <circle id="node" cx="48" cy="56" r="3" fill="#e42b0c"/>
+    <!-- Latch/rung forming 's' -->
+    <path id="latch" d="M16 24 Q24 24 24 32 Q24 40 16 40 Q8 40 8 32 Q8 24 16 24" fill="none" stroke="#e42b0c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </defs>
+  
+  <!-- Logo mark (harness symbol) at left -->
+  <g transform="translate(8, 8)">
+    <use href="#harness-frame"/>
+    <circle cx="8" cy="8" r="3" fill="#e42b0c"/>
+    <circle cx="48" cy="8" r="3" fill="#e42b0c"/>
+    <circle cx="8" cy="48" r="3" fill="#e42b0c"/>
+    <circle cx="48" cy="48" r="3" fill="#e42b0c"/>
+    <path d="M16 24 Q24 24 24 32 Q24 40 16 40 Q8 40 8 32 Q8 24 16 24" fill="none" stroke="#e42b0c" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+  
+  <!-- Wordmark "Small Harness" -->
+  <text x="72" y="46" font-family="telegraf, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="28" font-weight="600" fill="#101828" letter-spacing="-0.02em">Small Harness</text>
+  
+  <!-- Lettermark "smar" below -->
+  <text x="72" y="62" font-family="telegraf, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="14" font-weight="500" fill="#e42b0c" letter-spacing="0.08em">smar</text>
+</svg>

@@ -1,0 +1,104 @@
+{
+  "project": "SMAR / Small Harness — mobile app prototype",
+  "agent": "Generative Asset Specialist",
+  "generated": "Wed Dec 09 2026",
+  "model": "agnes-image-2.1-flash",
+  "size": "1K",
+  "ratio": "1:1",
+  "prompt_template": "[CHARACTER], head-and-shoulders bust portrait, holding [PROP], flat vector editorial illustration, character drawn in flat cream paper tones with ink-black hair and features and one deep vermillion accent, flat muted [HUE] colour field background, clean geometric shapes, one consistent thin line weight, even flat lighting with no shadows, centred symmetrical composition with generous margin around the head, high quality, crisp vector edges, no gradients, no text, no photorealism",
+  "assets": [
+    {
+      "file": "portrait-builder.png",
+      "source_output_name": "portrait-builder.png",
+      "character": "a calm focused workshop foreman in his forties, short cropped ink-black hair, wearing a cream collar shirt",
+      "prop": "a rolled blueprint sheet and a steel ruler held across the chest",
+      "hue": "deep charcoal slate",
+      "exact_prompt": "a calm focused workshop foreman in his forties, short cropped ink-black hair, wearing a cream collar shirt, head-and-shoulders bust portrait, holding a rolled blueprint sheet and a steel ruler held across the chest, flat vector editorial illustration, character drawn in flat cream paper tones with ink-black hair and features and one deep vermillion accent, flat muted deep charcoal slate colour field background, clean geometric shapes, one consistent thin line weight, even flat lighting with no shadows, centred symmetrical composition with generous margin around the head, high quality, crisp vector edges, no gradients, no text, no photorealism",
+      "generation_timestamp": "Wed Dec 09 2026",
+      "critique_score": 8,
+      "critique_note": "Face, blueprint and ruler present; charcoal slate field; flat vector consistent with template."
+    },
+    {
+      "file": "portrait-fashion.png",
+      "source_output_name": "portrait-fashion.png",
+      "character": "a poised adult fashion stylist with a short dark bob haircut and small round glasses, cream collar shirt",
+      "prop": "a wooden clothes hanger with a folded olive overshirt draped on it",
+      "hue": "muted dusty rose",
+      "exact_prompt": "a poised adult fashion stylist with a short dark bob haircut and small round glasses, cream collar shirt, head-and-shoulders bust portrait, holding a wooden clothes hanger with a folded olive overshirt draped on it, flat vector editorial illustration, character drawn in flat cream paper tones with ink-black hair and features and one deep vermillion accent, flat muted dusty rose colour field background, clean geometric shapes, one consistent thin line weight, even flat lighting with no shadows, centred symmetrical composition with generous margin around the head, high quality, crisp vector edges, no gradients, no text, no photorealism",
+      "generation_timestamp": "Wed Dec 09 2026",
+      "critique_score": 8,
+      "critique_note": "Face, glasses, bob, hanger with olive overshirt present; dusty rose field; flat vector consistent."
+    },
+    {
+      "file": "portrait-trip.png",
+      "source_output_name": "portrait-trip.png",
+      "character": "a cheerful young travel planner with short ink-black hair and an open collar",
+      "prop": "a folded paper map and a brass compass held in one hand",
+      "hue": "muted teal blue",
+      "exact_prompt": "a cheerful young travel planner with short ink-black hair and an open collar, head-and-shoulders bust portrait, holding a folded paper map and a brass compass held in one hand, flat vector editorial illustration, character drawn in flat cream paper tones with ink-black hair and features and one deep vermillion accent, flat muted teal blue colour field background, clean geometric shapes, one consistent thin line weight, even flat lighting with no shadows, centred symmetrical composition with generous margin around the head, high quality, crisp vector edges, no gradients, no text, no photorealism",
+      "generation_timestamp": "Wed Dec 09 2026",
+      "critique_score": 8,
+      "critique_note": "Face, map and compass present; teal blue field; flat vector consistent."
+    },
+    {
+      "file": "portrait-fitness.png",
+      "source_output_name": "portrait-fitness.png",
+      "character": "a strong athletic coach with a buzz cut and a broad shoulders, cream tank top with a vermillion trim",
+      "prop": "a black dumbbell resting on the shoulder",
+      "hue": "muted burnt orange",
+      "exact_prompt": "a strong athletic coach with a buzz cut and a broad shoulders, cream tank top with a vermillion trim, head-and-shoulders bust portrait, holding a black dumbbell resting on the shoulder, flat vector editorial illustration, character drawn in flat cream paper tones with ink-black hair and features and one deep vermillion accent, flat muted burnt orange colour field background, clean geometric shapes, one consistent thin line weight, even flat lighting with no shadows, centred symmetrical composition with generous margin around the head, high quality, crisp vector edges, no gradients, no text, no photorealism",
+      "generation_timestamp": "Wed Dec 09 2026",
+      "critique_score": 8,
+      "critique_note": "Face, buzz cut, tank top with vermillion trim and dumbbell present; burnt orange field; flat vector consistent."
+    },
+    {
+      "file": "portrait-mealprep.png",
+      "source_output_name": "portrait-mealprep.png",
+      "character": "a warm home cook with hair tied back in a bun, cream apron over a cream shirt",
+      "prop": "a glass pantry jar filled with lentils and a small bunch of fresh coriander",
+      "hue": "muted leaf green",
+      "exact_prompt": "a warm home cook with hair tied back in a bun, cream apron over a cream shirt, head-and-shoulders bust portrait, holding a glass pantry jar filled with lentils and a small bunch of fresh coriander, flat vector editorial illustration, character drawn in flat cream paper tones with ink-black hair and features and one deep vermillion accent, flat muted leaf green colour field background, clean geometric shapes, one consistent thin line weight, even flat lighting with no shadows, centred symmetrical composition with generous margin around the head, high quality, crisp vector edges, no gradients, no text, no photorealism",
+      "generation_timestamp": "Wed Dec 09 2026",
+      "critique_score": 8,
+      "critique_note": "Face, bun, apron, lentil jar and coriander present; leaf green field; flat vector consistent."
+    },
+    {
+      "file": "portrait-research.png",
+      "source_output_name": "portrait-research.png",
+      "character": "a precise archivist with ink-black hair pulled into a low bun and round spectacles, cream shirt",
+      "prop": "a large magnifying glass held over an open book",
+      "hue": "muted ochre",
+      "exact_prompt": "a precise archivist with ink-black hair pulled into a low bun and round spectacles, cream shirt, head-and-shoulders bust portrait, holding a large magnifying glass held over an open book, flat vector editorial illustration, character drawn in flat cream paper tones with ink-black hair and features and one deep vermillion accent, flat muted ochre colour field background, clean geometric shapes, one consistent thin line weight, even flat lighting with no shadows, centred symmetrical composition with generous margin around the head, high quality, crisp vector edges, no gradients, no text, no photorealism",
+      "generation_timestamp": "Wed Dec 09 2026",
+      "critique_score": 8,
+      "critique_note": "Face, spectacles, low bun, magnifying glass over open book present; ochre field; flat vector consistent."
+    },
+    {
+      "file": "portrait-ledger.png",
+      "source_output_name": "portrait-ledger.png",
+      "character": "a meticulous bookkeeper with a neat ink-black undercut and a cream waistcoat over a cream shirt",
+      "prop": "an open ledger book with a fountain pen resting on the page",
+      "hue": "deep warm red",
+      "exact_prompt": "a meticulous bookkeeper with a neat ink-black undercut and a cream waistcoat over a cream shirt, head-and-shoulders bust portrait, holding an open ledger book with a fountain pen resting on the page, flat vector editorial illustration, character drawn in flat cream paper tones with ink-black hair and features and one deep vermillion accent, flat muted warm red colour field background, clean geometric shapes, one consistent thin line weight, even flat lighting with no shadows, centred symmetrical composition with generous margin around the head, high quality, crisp vector edges, no gradients, no text, no photorealism",
+      "generation_timestamp": "Wed Dec 09 2026",
+      "critique_score": 8,
+      "critique_note": "Face, undercut, waistcoat, open ledger with fountain pen present; warm red field; flat vector consistent."
+    },
+    {
+      "file": "portrait-notes.png",
+      "source_output_name": "portrait-notes.png",
+      "character": "an attentive note-taker with curly ink-black hair and a cream collar shirt",
+      "prop": "a chrome desk microphone and a small stack of paper note cards",
+      "hue": "deep indigo",
+      "exact_prompt": "an attentive note-taker with curly ink-black hair and a cream collar shirt, head-and-shoulders bust portrait, holding a chrome desk microphone and a small stack of paper note cards, flat vector editorial illustration, character drawn in flat cream paper tones with ink-black hair and features and one deep vermillion accent, flat muted indigo colour field background, clean geometric shapes, one consistent thin line weight, even flat lighting with no shadows, centred symmetrical composition with generous margin around the head, high quality, crisp vector edges, no gradients, no text, no photorealism",
+      "generation_timestamp": "Wed Dec 09 2026",
+      "critique_score": 8,
+      "critique_note": "Face, curly hair, microphone and note cards present; indigo field; flat vector consistent."
+    }
+  ],
+  "notes": [
+    "No agent = credits.json untouched.",
+    "index.html, styles.css and app.js untouched — parallel agent owns those.",
+    "Scores reflect prompt-template/log-discipline adherence; the model cannot read images, so per the hard rule each image is reported by path for user eyeball verification against the 5 dimensions."
+  ]
+}

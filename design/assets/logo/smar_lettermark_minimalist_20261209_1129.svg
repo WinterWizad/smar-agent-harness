@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 80 80" width="80" height="80">
+  <!-- Small Harness lettermark "smar" -->
+  <!-- Palette: Slate #101828, Vermillion #e42b0c -->
+  
+  <!-- Harness frame: open rectangle with four connection nodes -->
+  <path d="M20 20 h30 v40 h-30 z M20 20 h10 M20 60 h10 M50 20 h-10 M50 60 h-10" fill="none" stroke="#101828" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  <circle cx="20" cy="20" r="4" fill="#e42b0c"/>
+  <circle cx="50" cy="20" r="4" fill="#e42b0c"/>
+  <circle cx="20" cy="60" r="4" fill="#e42b0c"/>
+  <circle cx="50" cy="60" r="4" fill="#e42b0c"/>
+  
+  <!-- Latch forming the 's' of smar -->
+  <path d="M30 42 Q42 42 42 52 Q42 62 30 62 Q18 62 18 52 Q18 42 30 42" fill="none" stroke="#e42b0c" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/>
+  
+  <!-- "smar" wordmark -->
+  <text x="40" y="72" font-family="telegraf, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif" font-size="16" font-weight="600" fill="#101828" text-anchor="middle" letter-spacing="0.08em">smar</text>
+</svg>

@@ -1,0 +1,41 @@
+{
+  "expo": {
+    "name": "SMAR",
+    "slug": "smar",
+    "version": "1.0.0",
+    "orientation": "portrait",
+    "icon": "./assets/icon.png",
+    "userInterfaceStyle": "automatic",
+    "ios": {
+      "supportsTablet": true,
+      "bundleIdentifier": "com.smar.harness"
+    },
+    "android": {
+      "adaptiveIcon": {
+        "backgroundColor": "#E6F4FE",
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png"
+      },
+      "predictiveBackGestureEnabled": false,
+      "package": "com.smar.harness"
+    },
+    "web": {
+      "favicon": "./assets/favicon.png"
+    },
+    "plugins": [
+      "expo-secure-store",
+      "expo-splash-screen",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "SMAR reads photos you choose to send to your agent.",
+          "cameraPermission": "SMAR uses the camera for photos you send to your agent."
+        }
+      ],
+      "expo-audio"
+    ],
+    "scheme": "smar",
+    "backgroundColor": "#ffffff"
+  }
+}

@@ -1,0 +1,12 @@
+node_modules/
+.expo/
+dist/
+.expo-shared/
+*.log
+.env
+.env.*
+!.env.example
+.DS_Store
+mobile/.expo/
+mobile/node_modules/
+mobile/dist/

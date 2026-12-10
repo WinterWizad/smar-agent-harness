@@ -1,0 +1,112 @@
+﻿[
+    {
+        "size":  "1K",
+        "ratio":  "1:1",
+        "file":  "agent-bars.png",
+        "source":  "agent_bars_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "agent_bars",
+        "generated":  "2026-12-09T11:14:00"
+    },
+    {
+        "size":  "1K",
+        "ratio":  "1:1",
+        "file":  "agent-mic.png",
+        "source":  "agent_mic_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "agent_mic",
+        "generated":  "2026-12-09T11:14:00"
+    },
+    {
+        "size":  "1K",
+        "ratio":  "1:1",
+        "file":  "agent-person.png",
+        "source":  "agent_person_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "agent_person",
+        "generated":  "2026-12-09T11:14:00"
+    },
+    {
+        "size":  "2K",
+        "ratio":  "16:9",
+        "file":  "diagram-build-flow.png",
+        "source":  "diagram_build_flow_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "diagram_build_flow",
+        "generated":  "2026-12-09T11:14:00"
+    },
+    {
+        "size":  "1K",
+        "ratio":  "1:1",
+        "file":  "agent-leaf.png",
+        "source":  "agent_leaf_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "agent_leaf",
+        "generated":  "2026-12-09T11:14:00"
+    },
+    {
+        "size":  "1K",
+        "ratio":  "1:1",
+        "file":  "agent-ruler.png",
+        "source":  "agent_ruler_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "agent_ruler",
+        "generated":  "2026-12-09T11:14:00"
+    },
+    {
+        "size":  "1K",
+        "ratio":  "1:1",
+        "file":  "agent-compass.png",
+        "source":  "agent_compass_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "agent_compass",
+        "generated":  "2026-12-09T11:14:00"
+    },
+    {
+        "size":  "1K",
+        "ratio":  "1:1",
+        "file":  "agent-hanger.png",
+        "source":  "agent_hanger_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "agent_hanger",
+        "generated":  "2026-12-09T11:14:00"
+    },
+    {
+        "size":  "1K",
+        "ratio":  "1:1",
+        "file":  "agent-jar.png",
+        "source":  "agent_jar_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "agent_jar",
+        "generated":  "2026-12-09T11:14:00"
+    },
+    {
+        "size":  "1K",
+        "ratio":  "1:1",
+        "file":  "agent-ledger.png",
+        "source":  "agent_ledger_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "agent_ledger",
+        "generated":  "2026-12-09T11:14:00"
+    },
+    {
+        "size":  "1K",
+        "ratio":  "1:1",
+        "file":  "agent-magnifier.png",
+        "source":  "agent_magnifier_minimalist_20261209_1114.png",
+        "style":  "minimalist",
+        "model":  "agnes-image-2.1-flash",
+        "prompt_key":  "agent_magnifier",
+        "generated":  "2026-12-09T11:14:00"
+    }
+]

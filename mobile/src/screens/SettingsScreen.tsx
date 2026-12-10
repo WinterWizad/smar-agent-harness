@@ -1,0 +1,708 @@
+import React, { useState } from 'react';
+import {
+  Alert,
+  Linking,
+  Pressable,
+  ScrollView,
+  StyleSheet,
+  Text,
+  TextInput,
+  View,
+} from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { useStore } from '../store/AppStore';
+import { useTheme, radius, space } from '../theme';
+import { PROVIDERS, providerById } from '../lib/providers';
+import { pingProvider } from '../services/llm';
+import { haptic, playSound, setSoundEnabled } from '../services/sound';
+import type { ProviderId } from '../types';
+import { Avatar, Button, Divider, IconButton, SectionLabel, Segmented, Sheet, Switch } from '../components/ui';
+import type { RootStackParamList } from '../navigation';
+
+type SheetKind =
+  | 'provider'
+  | 'model'
+  | 'keys'
+  | 'key-edit'
+  | 'default'
+  | 'agent-model'
+  | 'endpoint'
+  | 'params'
+  | 'custom-model'
+  | null;
+
+const PARAM_META = {
+  temperature: { label: 'Temperature', min: 0, max: 2, step: 0.1, decimals: 1 },
+  topP: { label: 'Top P', min: 0, max: 1, step: 0.05, decimals: 2 },
+  maxTokens: { label: 'Max tokens', min: 128, max: 8192, step: 128, decimals: 0 },
+} as const;
+
+type ParamKey = keyof typeof PARAM_META;
+
+export default function SettingsScreen() {
+  const { state, apiKeys, update, setSetting, setApiKey, showToast, resetAll } = useStore();
+  const { colors, mode, setMode } = useTheme();
+  const insets = useSafeAreaInsets();
+  const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+  const [sheet, setSheet] = useState<SheetKind>(null);
+  const [keyProvider, setKeyProvider] = useState<ProviderId>('nvidia');
+  const [keyDraft, setKeyDraft] = useState('');
+  const [testing, setTesting] = useState(false);
+  const [testError, setTestError] = useState<string | null>(null);
+  const [agentForModel, setAgentForModel] = useState<string>('');
+  const [customModel, setCustomModel] = useState('');
+  const [endpoint, setEndpoint] = useState('');
+  const styles = makeStyles(colors);
+
+  const provider = providerById(state.settings.provider);
+  const agents = state.agents.filter((agent) => agent.type === 'agent');
+  const keyCount = PROVIDERS.filter((item) => Boolean(apiKeys[item.id])).length;
+
+  const openKey = (id: ProviderId) => {
+    setKeyProvider(id);
+    setKeyDraft(apiKeys[id] ?? '');
+    setTestError(null);
+    setSheet('key-edit');
+  };
+
+  const saveKey = () => {
+    if (!keyDraft.trim()) {
+      setApiKey(keyProvider, '');
+      showToast('Key removed');
+      setSheet('keys');
+      return;
+    }
+    setApiKey(keyProvider, keyDraft.trim());
+    setSheet('keys');
+  };
+
+  const testKey = async () => {
+    setTesting(true);
+    setTestError(null);
+    try {
+      await pingProvider(
+        { ...state.settings, provider: keyProvider, model: pickModelForTest(keyProvider, state.settings.model) },
+        { ...apiKeys, [keyProvider]: keyDraft.trim() },
+      );
+      showToast('Connection works');
+    } catch (error) {
+      setTestError((error as Error)?.message ?? 'Connection failed.');
+    } finally {
+      setTesting(false);
+    }
+  };
+
+  const changeProvider = (id: ProviderId) => {
+    const def = providerById(id);
+    update((draft) => {
+      draft.settings.provider = id;
+      draft.settings.baseUrl = def.baseUrl;
+      if (!def.models.includes(draft.settings.model)) {
+        draft.settings.model = def.models[0] ?? draft.settings.model;
+      }
+    });
+    setSheet(null);
+    showToast(`${def.name} selected`);
+  };
+
+  const changeModel = (model: string) => {
+    setSetting('model', model);
+    setSheet(null);
+    showToast(`Model set to ${model}`);
+  };
+
+  const addCustomModel = () => {
+    const value = customModel.trim();
+    if (!value) return;
+    update((draft) => {
+      if (!draft.settings.customModels.includes(value)) draft.settings.customModels.push(value);
+      draft.settings.model = value;
+    });
+    setCustomModel('');
+    setSheet(null);
+    showToast('Custom model selected');
+  };
+
+  const stepParam = (key: ParamKey, direction: 1 | -1) => {
+    const meta = PARAM_META[key];
+    const current = Number(state.settings[key]);
+    const next = Math.min(meta.max, Math.max(meta.min, current + direction * meta.step));
+    const rounded = Number(next.toFixed(meta.decimals));
+    setSetting(key, rounded);
+  };
+
+  const confirmReset = () => {
+    Alert.alert('Reset all app data?', 'Chats, agents, files and saved keys on this device are removed and the demo restored.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Reset',
+        style: 'destructive',
+        onPress: () => {
+          void resetAll();
+        },
+      },
+    ]);
+  };
+
+  const models = [...provider.models, ...state.settings.customModels.filter((model) => !provider.models.includes(model))];
+
+  return (
+    <View style={{ flex: 1, backgroundColor: colors.canvas, paddingTop: insets.top }}>
+      <View style={styles.header}>
+        <Text style={{ fontSize: 28, fontWeight: '600', letterSpacing: -0.6, color: colors.text }}>Settings</Text>
+      </View>
+      <ScrollView contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.xl }}>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.sm }}>
+          <View
+            style={{
+              width: 44,
+              height: 44,
+              borderRadius: radius,
+              backgroundColor: colors.text,
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+          >
+            <Ionicons name="scan-outline" size={22} color={colors.canvas} />
+          </View>
+          <View>
+            <Text style={{ fontSize: 16, fontWeight: '600', color: colors.text }}>SMAR</Text>
+            <Text style={{ fontSize: 12, color: colors.muted }}>Small Harness · local-first</Text>
+          </View>
+        </View>
+
+        <SectionLabel>Workspace</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          <Pressable
+            style={styles.row}
+            onPress={() => navigation.navigate('Tabs', { screen: 'Workspace' } as never)}
+            accessibilityRole="button"
+          >
+            <Ionicons name="folder-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Files and storage</Text>
+            <Text style={styles.rowValue}>{state.files.length} files</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="arrow-up-circle-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Agents can write to workspace</Text>
+            <Switch
+              label="Agents can write to workspace"
+              value={state.settings.writes}
+              onChange={(value) => {
+                setSetting('writes', value);
+                showToast(value ? 'Agents may write' : 'Agents can no longer write');
+              }}
+            />
+          </View>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="shield-checkmark-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Confirm before an agent saves</Text>
+            <Switch
+              label="Confirm before an agent saves"
+              value={state.settings.confirm}
+              onChange={(value) => setSetting('confirm', value)}
+            />
+          </View>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name={state.settings.soundEnabled ? 'volume-high-outline' : 'volume-mute-outline'} size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Sound effects & vibration</Text>
+            <Switch
+              label="Sound effects and vibration"
+              value={state.settings.soundEnabled}
+              onChange={(value) => {
+                setSetting('soundEnabled', value);
+                setSoundEnabled(value);
+                if (value) {
+                  playSound('spec');
+                  haptic('select');
+                }
+              }}
+            />
+          </View>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 2, paddingBottom: 4 }}>
+            Short UI sounds for sends, replies, saves and approvals. The device silent switch still silences them.
+          </Text>
+        </View>
+
+        <SectionLabel>Models & providers</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          <Pressable style={styles.row} onPress={() => setSheet('provider')} accessibilityRole="button">
+            <Ionicons name="git-network-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Provider</Text>
+            <Text style={styles.rowValue}>{provider.name}</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <Pressable
+            style={styles.row}
+            onPress={() => {
+              setEndpoint(state.settings.baseUrl);
+              setSheet('endpoint');
+            }}
+            accessibilityRole="button"
+          >
+            <Ionicons name="link-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Endpoint</Text>
+            <Text style={styles.rowValue} numberOfLines={2}>
+              {state.settings.baseUrl.replace(/^https?:\/\//, '')}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <Pressable style={styles.row} onPress={() => setSheet('model')} accessibilityRole="button">
+            <Ionicons name="cube-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Model</Text>
+            <Text style={styles.rowValue} numberOfLines={2}>
+              {state.settings.model}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <Pressable style={styles.row} onPress={() => setSheet('params')} accessibilityRole="button">
+            <Ionicons name="options-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Parameters</Text>
+            <Text style={styles.rowValue}>
+              temp {state.settings.temperature.toFixed(1)} · {state.settings.maxTokens} tok
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <Pressable style={styles.row} onPress={() => setSheet('keys')} accessibilityRole="button">
+            <Ionicons name="key-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>API keys</Text>
+            <Text style={styles.rowValue}>{keyCount ? `${keyCount} set` : 'None set'}</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+        </View>
+
+        <SectionLabel>Agent models</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          {agents.map((agent, index) => (
+            <View key={agent.id}>
+              {index > 0 ? <Divider /> : null}
+              <Pressable
+                style={styles.row}
+                onPress={() => {
+                  setAgentForModel(agent.id);
+                  setSheet('agent-model');
+                }}
+                accessibilityRole="button"
+                accessibilityLabel={`Model for ${agent.name}`}
+              >
+                <Avatar agent={agent} size={28} />
+                <Text style={styles.rowLabel}>{agent.name}</Text>
+                <Text style={styles.rowValue} numberOfLines={2}>
+                  {state.settings.agentModels[agent.id] ?? state.settings.model}
+                </Text>
+                <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+              </Pressable>
+            </View>
+          ))}
+        </View>
+
+        <SectionLabel>Preferences</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          <Pressable style={styles.row} onPress={() => setSheet('default')} accessibilityRole="button">
+            <Ionicons name="person-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Default agent</Text>
+            <Text style={styles.rowValue}>
+              {state.agents.find((agent) => agent.id === state.settings.defaultAgent)?.name ?? 'Builder'}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <View style={{ paddingVertical: 12, gap: 8 }}>
+            <Text style={styles.rowLabel}>Response length</Text>
+            <Segmented
+              label="Response length"
+              options={['Short', 'Balanced', 'Detailed']}
+              value={state.settings.length}
+              onChange={(value) => setSetting('length', value)}
+            />
+          </View>
+          <Divider />
+          <View style={{ paddingVertical: 12, gap: 8 }}>
+            <Text style={styles.rowLabel}>Appearance</Text>
+            <Segmented
+              label="Appearance"
+              options={['system', 'light', 'dark']}
+              value={mode}
+              onChange={(value) => {
+                setMode(value);
+                setSetting('theme', value);
+              }}
+            />
+          </View>
+        </View>
+
+        <SectionLabel>About</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          <View style={styles.row}>
+            <Ionicons name="information-circle-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Version</Text>
+            <Text style={styles.rowValue}>1.0 · native</Text>
+          </View>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="lock-closed-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Keys & chats</Text>
+            <Text style={styles.rowValue}>Stay on this phone</Text>
+          </View>
+          <Divider />
+          <Pressable style={styles.row} onPress={confirmReset} accessibilityRole="button">
+            <Ionicons name="refresh-outline" size={18} color={colors.accent} />
+            <Text style={[styles.rowLabel, { color: colors.accent }]}>Reset all app data</Text>
+          </Pressable>
+        </View>
+
+        <Text style={{ fontSize: 11, color: colors.muted, lineHeight: 17, marginTop: space.md }}>
+          Chat requests go directly from this phone to the provider you choose. There is no SMAR server in
+          between. API keys are kept in the device secure store.
+        </Text>
+      </ScrollView>
+
+      <Sheet visible={sheet === 'provider'} onClose={() => setSheet(null)} title="Provider">
+        <Text style={styles.sheetCopy}>Which OpenAI-compatible endpoint agents talk to.</Text>
+        {PROVIDERS.map((item, index) => {
+          const active = item.id === state.settings.provider;
+          return (
+            <Pressable
+              key={item.id}
+              onPress={() => changeProvider(item.id)}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                paddingVertical: 12,
+                borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
+                borderTopColor: colors.line,
+              }}
+              accessibilityRole="radio"
+              accessibilityState={{ selected: active }}
+            >
+              <Ionicons name={active ? 'radio-button-on' : 'radio-button-off'} size={17} color={active ? colors.accent : colors.muted} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 15, color: colors.text, fontWeight: active ? '600' : '400' }}>{item.name}</Text>
+                <Text style={{ fontSize: 12, color: colors.muted }}>{item.models[0] ?? 'Set a model id'}</Text>
+              </View>
+              {apiKeys[item.id] ? <Text style={{ fontSize: 11, color: colors.success }}>key set</Text> : null}
+            </Pressable>
+          );
+        })}
+      </Sheet>
+
+      <Sheet visible={sheet === 'model'} onClose={() => setSheet(null)} title="Model">
+        <Text style={styles.sheetCopy}>Used by new conversations and agents without an override.</Text>
+        <ScrollView style={{ maxHeight: 360 }}>
+          {models.map((model) => {
+            const active = model === state.settings.model;
+            return (
+              <Pressable
+                key={model}
+                onPress={() => changeModel(model)}
+                style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11 }}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: active }}
+              >
+                <Ionicons name={active ? 'radio-button-on' : 'radio-button-off'} size={17} color={active ? colors.accent : colors.muted} />
+                <Text style={{ fontSize: 14, color: colors.text }}>{model}</Text>
+              </Pressable>
+            );
+          })}
+        </ScrollView>
+        <Button label="Add a custom model id" icon="add" onPress={() => setSheet('custom-model')} style={{ marginTop: space.sm }} />
+        <Button
+          label="Model documentation"
+          variant="ghost"
+          icon="open-outline"
+          onPress={() => {
+            if (provider.docsUrl) void Linking.openURL(provider.docsUrl);
+          }}
+          style={{ marginTop: 4 }}
+        />
+      </Sheet>
+
+      <Sheet
+        visible={sheet === 'custom-model'}
+        onClose={() => setSheet('model')}
+        title="Custom model"
+        footer={
+          <View style={{ flexDirection: 'row', gap: space.sm }}>
+            <Button label="Back" onPress={() => setSheet('model')} style={{ flex: 1 }} />
+            <Button label="Use model" variant="primary" onPress={addCustomModel} style={{ flex: 1 }} />
+          </View>
+        }
+      >
+        <Text style={styles.sheetCopy}>
+          Paste the exact model id from the provider. This is how future NVIDIA models are added without an app update.
+        </Text>
+        <TextInput
+          value={customModel}
+          onChangeText={setCustomModel}
+          placeholder="e.g. nvidia/new-model-id"
+          placeholderTextColor={colors.muted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          style={styles.input}
+        />
+      </Sheet>
+
+      <Sheet
+        visible={sheet === 'endpoint'}
+        onClose={() => setSheet(null)}
+        title="Endpoint"
+        footer={
+          <Button
+            label="Save endpoint"
+            variant="primary"
+            onPress={() => {
+              const value = endpoint.trim().replace(/\/+$/, '');
+              if (!/^https?:\/\//.test(value)) {
+                showToast('Endpoint must start with http:// or https://');
+                return;
+              }
+              setSetting('baseUrl', value);
+              setSheet(null);
+              showToast('Endpoint updated');
+            }}
+          />
+        }
+      >
+        <Text style={styles.sheetCopy}>
+          Must expose an OpenAI-compatible `/chat/completions`. For Ollama on a computer, use its LAN address.
+        </Text>
+        <TextInput
+          value={endpoint}
+          onChangeText={setEndpoint}
+          placeholder="https://integrate.api.nvidia.com/v1"
+          placeholderTextColor={colors.muted}
+          autoCapitalize="none"
+          autoCorrect={false}
+          keyboardType="url"
+          style={styles.input}
+        />
+      </Sheet>
+
+      <Sheet visible={sheet === 'params'} onClose={() => setSheet(null)} title="Parameters">
+        <Text style={styles.sheetCopy}>Defaults for every request. Per-agent models override the model only.</Text>
+        {(Object.keys(PARAM_META) as ParamKey[]).map((key) => {
+          const meta = PARAM_META[key];
+          const value = state.settings[key];
+          return (
+            <View key={key} style={[styles.row, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line }]}>
+              <Text style={{ flex: 1, fontSize: 14, color: colors.text }}>{meta.label}</Text>
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+                <Pressable onPress={() => stepParam(key, -1)} accessibilityLabel={`Decrease ${meta.label}`} hitSlop={8}>
+                  <Ionicons name="remove-circle-outline" size={24} color={colors.muted} />
+                </Pressable>
+                <Text style={{ fontSize: 14, color: colors.text, minWidth: 58, textAlign: 'center' }}>
+                  {key === 'maxTokens' ? value : Number(value).toFixed(meta.decimals)}
+                </Text>
+                <Pressable onPress={() => stepParam(key, 1)} accessibilityLabel={`Increase ${meta.label}`} hitSlop={8}>
+                  <Ionicons name="add-circle-outline" size={24} color={colors.muted} />
+                </Pressable>
+              </View>
+            </View>
+          );
+        })}
+      </Sheet>
+
+      <Sheet visible={sheet === 'keys'} onClose={() => setSheet(null)} title="API keys">
+        <Text style={styles.sheetCopy}>
+          Stored in the device secure store and sent only to that provider. Keys are never included in chat text.
+        </Text>
+        {PROVIDERS.map((item, index) => (
+          <Pressable
+            key={item.id}
+            onPress={() => openKey(item.id)}
+            style={{
+              flexDirection: 'row',
+              alignItems: 'center',
+              gap: 10,
+              paddingVertical: 12,
+              borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
+              borderTopColor: colors.line,
+            }}
+          >
+            <View style={{ flex: 1 }}>
+              <Text style={{ fontSize: 14, color: colors.text }}>{item.name}</Text>
+              <Text style={{ fontSize: 12, color: colors.muted }}>
+                {apiKeys[item.id]
+                  ? `Saved · ends in ${apiKeys[item.id]?.slice(-4)}`
+                  : item.requiresKey
+                    ? 'Not set'
+                    : 'Not required'}
+              </Text>
+            </View>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+        ))}
+      </Sheet>
+
+      <Sheet
+        visible={sheet === 'key-edit'}
+        onClose={() => setSheet('keys')}
+        title={`${providerById(keyProvider).name} key`}
+        footer={
+          <View style={{ gap: space.sm }}>
+            <Button
+              label={testing ? 'Testing…' : 'Test connection'}
+              icon="pulse-outline"
+              onPress={() => void testKey()}
+              disabled={testing}
+            />
+            <View style={{ flexDirection: 'row', gap: space.sm }}>
+              <Button
+                label="Remove key"
+                variant="danger"
+                onPress={() => {
+                  setApiKey(keyProvider, '');
+                  setKeyDraft('');
+                  setSheet('keys');
+                }}
+                style={{ flex: 1 }}
+              />
+              <Button label="Save key" variant="primary" onPress={saveKey} style={{ flex: 1 }} />
+            </View>
+          </View>
+        }
+      >
+        <TextInput
+          value={keyDraft}
+          onChangeText={setKeyDraft}
+          placeholder="Paste the API key"
+          placeholderTextColor={colors.muted}
+          secureTextEntry
+          autoCapitalize="none"
+          autoCorrect={false}
+          accessibilityLabel="API key"
+          style={styles.input}
+        />
+        {testError ? (
+          <Text style={{ fontSize: 12, color: colors.accent, marginTop: 8, lineHeight: 17 }}>{testError}</Text>
+        ) : (
+          <Text style={{ fontSize: 12, color: colors.muted, marginTop: 8, lineHeight: 17 }}>
+            Test sends one 8-token request using {pickModelForTest(keyProvider, state.settings.model)}.
+          </Text>
+        )}
+      </Sheet>
+
+      <Sheet visible={sheet === 'default'} onClose={() => setSheet(null)} title="Default agent">
+        <Text style={styles.sheetCopy}>Which agent a fresh launch should surface first.</Text>
+        {agents.map((agent, index) => {
+          const active = state.settings.defaultAgent === agent.id;
+          return (
+            <Pressable
+              key={agent.id}
+              onPress={() => {
+                setSetting('defaultAgent', agent.id);
+                setSheet(null);
+                showToast('Default agent updated');
+              }}
+              style={{
+                flexDirection: 'row',
+                alignItems: 'center',
+                gap: 10,
+                paddingVertical: 11,
+                borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
+                borderTopColor: colors.line,
+              }}
+            >
+              <Avatar agent={agent} size={30} />
+              <View style={{ flex: 1 }}>
+                <Text style={{ fontSize: 14, color: colors.text }}>{agent.name}</Text>
+                <Text style={{ fontSize: 12, color: colors.muted }}>{agent.role}</Text>
+              </View>
+              <Ionicons name={active ? 'radio-button-on' : 'radio-button-off'} size={17} color={active ? colors.accent : colors.muted} />
+            </Pressable>
+          );
+        })}
+      </Sheet>
+
+      <Sheet
+        visible={sheet === 'agent-model'}
+        onClose={() => setSheet(null)}
+        title={`${state.agents.find((agent) => agent.id === agentForModel)?.name ?? 'Agent'} model`}
+      >
+        <Text style={styles.sheetCopy}>Override the default model for this agent only.</Text>
+        <Pressable
+          onPress={() => {
+            update((draft) => {
+              delete draft.settings.agentModels[agentForModel];
+            });
+            setSheet(null);
+            showToast('Using the default model');
+          }}
+          style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 11 }}
+        >
+          <Ionicons
+            name={state.settings.agentModels[agentForModel] ? 'radio-button-off' : 'radio-button-on'}
+            size={17}
+            color={state.settings.agentModels[agentForModel] ? colors.muted : colors.accent}
+          />
+          <Text style={{ fontSize: 14, color: colors.text }}>Use default ({state.settings.model})</Text>
+        </Pressable>
+        {models
+          .filter((model) => model !== state.settings.model)
+          .map((model) => {
+          const active = state.settings.agentModels[agentForModel] === model;
+          return (
+            <Pressable
+              key={model}
+              onPress={() => {
+                update((draft) => {
+                  draft.settings.agentModels[agentForModel] = model;
+                });
+                setSheet(null);
+                showToast('Agent model updated');
+              }}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 10 }}
+            >
+              <Ionicons name={active ? 'radio-button-on' : 'radio-button-off'} size={17} color={active ? colors.accent : colors.muted} />
+              <Text style={{ fontSize: 14, color: colors.text }}>{model}</Text>
+            </Pressable>
+          );
+        })}
+      </Sheet>
+    </View>
+  );
+}
+
+function pickModelForTest(provider: ProviderId, current: string): string {
+  const def = providerById(provider);
+  if (def.models.includes(current)) return current;
+  return def.models[0] ?? current;
+}
+
+function makeStyles(colors: ReturnType<typeof useTheme>['colors']) {
+  return StyleSheet.create({
+    header: { paddingHorizontal: space.md, paddingVertical: space.sm },
+    panel: { borderRadius: radius, paddingHorizontal: space.md },
+    row: {
+      flexDirection: 'row',
+      alignItems: 'center',
+      gap: 10,
+      paddingVertical: 12,
+    },
+    rowLabel: { flex: 1, fontSize: 14, color: colors.text },
+    rowValue: { fontSize: 13, color: colors.muted, maxWidth: 160 },
+    sheetCopy: { fontSize: 13, color: colors.muted, lineHeight: 19, marginBottom: space.sm },
+    input: {
+      borderWidth: StyleSheet.hairlineWidth,
+      borderColor: colors.lineStrong,
+      borderRadius: radius,
+      paddingHorizontal: 12,
+      paddingVertical: 11,
+      fontSize: 15,
+      color: colors.text,
+      marginTop: space.sm,
+    },
+  });
+}

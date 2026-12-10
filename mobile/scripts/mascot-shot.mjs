@@ -1,0 +1,13 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { chromium } from 'playwright';
+const out = path.join(os.tmpdir(), 'senku-v2-web.png');
+const browser = await chromium.launch();
+const page = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+await page.goto('http://localhost:8081', { waitUntil: 'domcontentloaded' });
+await page.getByText('SMAR', { exact: true }).first().waitFor({ timeout: 30000 });
+await page.waitForTimeout(1500);
+await page.screenshot({ path: out, clip: { x: 0, y: 60, width: 390, height: 280 } });
+console.log('wrote', out, fs.existsSync(out));
+await browser.close();
