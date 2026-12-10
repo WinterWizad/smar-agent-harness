@@ -152,7 +152,16 @@ export interface Settings {
   model: string;
   baseUrl: string;
   temperature: number;
+  /** Per-reply output cap sent as max_tokens. Default 2048; may be raised (provider permitting). */
   maxTokens: number;
+  /**
+   * Context budget in estimated tokens: history is sent in full until this
+   * is exceeded, then compacted (never hard-sliced). Default 600_000, max
+   * 1_000_000 (Nemotron VL 120B context). Optional for older snapshots.
+   */
+  contextTokens?: number;
+  /** Tool rounds per turn (sequential model→tool hops). Default 25, max 40. Optional for older snapshots. */
+  maxRounds?: number;
   topP: number;
   writes: boolean;
   confirm: boolean;

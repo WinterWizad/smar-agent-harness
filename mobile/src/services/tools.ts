@@ -180,7 +180,7 @@ const BASE_TOOL_DEFINITIONS: ToolDef[] = [
     function: {
       name: 'fetch_url',
       description:
-        'Fetch a public web page or text file over http(s) and return its readable text. Use for links the user shares or facts you need to verify.',
+        'Fetch a public web page or text file over http(s) and return its readable text PLUS a Links/Images appendix with the page\'s URLs (so you can follow deeper pages or download images with download_file). Use for links the user shares, facts to verify, or hunting an image/file on a site.',
       parameters: {
         type: 'object',
         properties: {
@@ -514,6 +514,51 @@ function isBlockedHost(hostname: string): boolean {
   return false;
 }
 
+const MAX_FETCH_LINKS = 30;
+const MAX_FETCH_IMAGES = 20;
+
+/**
+ * Extract link/image URLs from fetched HTML so the model can act on them
+ * (follow deeper pages, download images). htmlToText strips every tag, so
+ * without this appendix the model receives prose containing zero URLs and
+ * tasks like "show me a photo from this page" are impossible by construction.
+ * URLs are resolved against the page URL, deduped, and capped.
+ */
+function htmlLinksAndImages(html: string, base: string): string {
+  const resolve = (raw: string): string | null => {
+    const clean = raw.trim().replace(/&amp;/g, '&');
+    if (!clean || clean.startsWith('#') || /^(javascript|mailto|tel|data):/i.test(clean)) return null;
+    try {
+      const u = new URL(clean, base);
+      return /^https?:$/.test(u.protocol) ? u.toString() : null;
+    } catch {
+      return null;
+    }
+  };
+  const collect = (re: RegExp, cap: number): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) && out.length < cap) {
+      const urls = (m[1] ?? '').split(',').map((s) => s.trim().split(/\s+/)[0]);
+      for (const part of urls) {
+        const u = resolve(part);
+        if (u && !seen.has(u)) { seen.add(u); out.push(u); }
+        if (out.length >= cap) break;
+      }
+    }
+    return out;
+  };
+  const images = collect(/<img[^>]+(?:src|data-src)\s*=\s*["']([^"']+)["'][^>]*>/gi, MAX_FETCH_IMAGES);
+  const srcsetImages = collect(/<img[^>]+srcset\s*=\s*["']([^"']+)["'][^>]*>/gi, MAX_FETCH_IMAGES);
+  for (const u of srcsetImages) if (!images.includes(u) && images.length < MAX_FETCH_IMAGES) images.push(u);
+  const links = collect(/<a[^>]+href\s*=\s*["']([^"']+)["'][^>]*>/gi, MAX_FETCH_LINKS);
+  const parts: string[] = [];
+  if (images.length) parts.push(`Images:\n${images.join('\n')}`);
+  if (links.length) parts.push(`Links:\n${links.join('\n')}`);
+  return parts.length ? `\n\n---\n${parts.join('\n\n')}` : '';
+}
+
 function htmlToText(html: string): string {
   return html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -623,8 +668,12 @@ async function fetchUrl(url: string): Promise<string> {
       throw new Error(`Unsupported content type: ${contentType || 'unknown'}.`);
     }
     const raw = await response.text();
-    const text = /html/i.test(contentType) ? htmlToText(raw) : raw;
-    return clip(text, MAX_FETCH_CHARS) || 'The page had no readable text.';
+    const isHtml = /html/i.test(contentType);
+    const text = isHtml ? htmlToText(raw) : raw;
+    const appendix = isHtml ? htmlLinksAndImages(raw, response.url || parsed.toString()) : '';
+    // Reserve room for the Links/Images appendix so it is never clipped away.
+    const bodyRoom = Math.max(2000, MAX_FETCH_CHARS - appendix.length);
+    return (clip(text, bodyRoom) + appendix) || 'The page had no readable text.';
   } catch (error) {
     if ((error as Error)?.name === 'AbortError') throw new Error('The request timed out.');
     throw error;

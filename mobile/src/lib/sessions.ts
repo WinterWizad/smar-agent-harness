@@ -52,19 +52,48 @@ export function estimateTokens(messages: Message[]): number {
   }, 0);
 }
 
-export const CONTEXT_BUDGET = 5200;
+/**
+ * Context budget (estimated tokens) before compaction kicks in. Default for
+ * settings.contextTokens; Nemotron VL 120B supports ~1M, so the ceiling is
+ * 1M and the default leaves headroom for the reply + system prompt.
+ */
+export const DEFAULT_CONTEXT_TOKENS = 600_000;
+export const MAX_CONTEXT_TOKENS = 1_000_000;
 export const KEEP_RECENT = 6;
 
-export function needsCompaction(messages: Message[]): boolean {
-  return estimateTokens(messages) > CONTEXT_BUDGET && messages.length > KEEP_RECENT + 2;
+/** Normalise any stored/user context budget into a safe range. */
+export function contextBudgetFor(value: number | undefined): number {
+  if (!Number.isFinite(value)) return DEFAULT_CONTEXT_TOKENS;
+  return Math.min(MAX_CONTEXT_TOKENS, Math.max(1024, Math.floor(value!)));
 }
 
-export function transcriptForSummary(messages: Message[]): string {
-  return messages
+/**
+ * Compaction is the ONLY way old history leaves context: history is never
+ * hard-sliced. Fires when the estimated token count exceeds the budget
+ * (default 600k) and there are more than KEEP_RECENT+2 messages. Pass the
+ * user's configured budget from settings.contextTokens.
+ */
+export function needsCompaction(messages: Message[], contextTokens?: number): boolean {
+  return (
+    estimateTokens(messages) > contextBudgetFor(contextTokens) &&
+    messages.length > KEEP_RECENT + 2
+  );
+}
+
+/**
+ * Transcript fed to the summariser. Now that the context budget is large,
+ * the archived span can be long: keep head + tail (rarely-important middle
+ * is the lossy part, same as any summary) instead of a flat 8k-char head cut.
+ */
+export function transcriptForSummary(messages: Message[], limit = 120_000): string {
+  const lines = messages
     .filter((message) => message.kind === 'text')
-    .map((message) => `${message.from === 'me' ? 'User' : 'Agent'}: ${message.text}`)
-    .join('\n')
-    .slice(0, 8000);
+    .map((message) => `${message.from === 'me' ? 'User' : 'Agent'}: ${message.text}`);
+  const full = lines.join('\n');
+  if (full.length <= limit) return full;
+  const head = Math.floor(limit * 0.6);
+  const tail = limit - head;
+  return `${full.slice(0, head)}\n[… middle omitted in transcript …]\n${full.slice(-tail)}`;
 }
 
 /** Replaces older turns with one summary card and keeps the recent tail. */

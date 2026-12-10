@@ -45,6 +45,7 @@
     "live:mcp": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-mcp.ts",
     "live:20": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-continuous-20.ts",
     "live:vinay20": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-vinay-20.ts",
+    "live:gaps": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-deep-gaps.ts",
     "compaction:test": "tsx scripts/compaction-check.mjs"
   },
   "private": true
