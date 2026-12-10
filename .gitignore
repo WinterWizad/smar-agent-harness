@@ -10,3 +10,4 @@ dist/
 mobile/.expo/
 mobile/node_modules/
 mobile/dist/
+*.stackdump
