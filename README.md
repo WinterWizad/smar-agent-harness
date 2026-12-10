@@ -38,6 +38,8 @@ Most mobile “AI” apps are a chat box pointed at an API. SMAR is an attempt a
 
 Captured by the web harness at 390 × 844; native rendering differs slightly.
 
+![Demo: opening Senku and asking for a research agent, which drafts a spec](docs/screenshots/07-demo.gif)
+
 | Chats | Dark mode | Live chat |
 | --- | --- | --- |
 | ![Chats](docs/screenshots/chats-light.png) | ![Dark mode](docs/screenshots/chats-dark.png) | ![Live chat](docs/screenshots/chat-live.png) |
