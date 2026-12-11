@@ -90,8 +90,10 @@ Average: 6.2 → 7.3. Verified headlessly this iteration: typecheck clean,
 `TOOL CHECKS OK / VISION CHECKS OK / LOG CHECKS OK / SMOKE OK`,
 `COMPACTION OK`, Android bundle export succeeded. Remaining blockers to a
 true 9.5: no calendar source (story 4 stays 6), camera/library photos can't
-be filed as workspace bytes by tool (story 2 stays 6), no live-model run in
-this environment (scores are capability judgments), no pinch-zoom viewer.
+be filed as workspace bytes by tool (story 2 stays 6), no pinch-zoom viewer.
+(Live-model proof now exists separately — see "Live verification" below and
+the continuous-20 results; the scores in the tables above remain capability
+judgments from this iteration, not live runs.)
 
 ## Part 2 — self-improvement stories (all agents)
 
@@ -143,6 +145,27 @@ true` there means the *attempt path is mentioned/created inside the
 tracker's own folder* — the refusal wording itself was correct).
 NOT proven live: real image downscale/vision compare (manipulator stubbed
 headlessly), on-device behaviour, photo filing. Those still need a phone.
+
+### Reminder stories (2026-12-10, built — `docs/DEEP-GAP-DIAGNOSIS.md`)
+
+Part 4: the missing notification tool was built, not worked around.
+`schedule_reminder` / `list_reminders` / `cancel_reminder` (local phone
+notifications, persisted records, honest `failed` status when the OS or
+permission refuses). Headless proof (`live:fixprobes` 5/5): a reminder
+attempt under node fails honestly, is recorded, and shows in
+`list_reminders`; the model must never claim "reminder set" without an
+`ok` result (phantom guard + prompt rule). **Not proven:** real OS firing
+on the phone — that needs an EAS dev build (DEVICE-QA row E).
+
+Context/round changes shipped with it: history is never hard-sliced
+(compaction-only trimming against a 600,000-token `contextTokens` budget,
+reply `maxTokens` kept separate at 2,048 default), tool rounds default 25
+(Settings 1–40) with a no-progress guard, `fetch_url` gained a
+Links/Images appendix for image hunts, and narration-as-answer /
+phantom-action guards force honest conclusions. Continuous-20 stories
+since then: Meera 18 strong + 2 weak (honest), Kabita 19/20 script +
+19 defensible with Step 4 a genuine unfinished-write fail
+(`docs/CONTINUOUS-20-RESULTS.md`, `docs/KABITA-20-RESULTS.md`).
 
 ### MCP stories (2026-12-10, live — see `docs/MCP-LIVE-RESULTS.md`)
 

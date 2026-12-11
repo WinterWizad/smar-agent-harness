@@ -152,7 +152,17 @@ export interface Settings {
   model: string;
   baseUrl: string;
   temperature: number;
+  /** Reply output-token cap sent to the model (not the context window). */
   maxTokens: number;
+  /**
+   * Context budget in tokens: full history is sent until this is exceeded,
+   * at which point compaction (summary card) trims older turns. History is
+   * never hard-sliced. Default 600,000 (Nemotron VL 120B supports ~1M).
+   * Optional for older snapshots.
+   */
+  contextTokens?: number;
+  /** Tool rounds per turn (sequential model->tool hops). Default 25, max 40. Optional for older snapshots. */
+  maxRounds?: number;
   topP: number;
   writes: boolean;
   confirm: boolean;
@@ -197,6 +207,21 @@ export interface McpServerConfig {
   addedAt: number;
 }
 
+/** A user-visible local notification the agent scheduled (reminder). */
+export interface ScheduledReminder {
+  id: string;
+  /** expo-notifications identifier, when the OS accepted the schedule. */
+  notificationId?: string;
+  title: string;
+  body: string;
+  /** Fire time, epoch ms. */
+  at: number;
+  agentId: string;
+  createdAt: number;
+  status: 'scheduled' | 'cancelled' | 'fired' | 'failed';
+  error?: string;
+}
+
 export interface AppState {
   version: number;
   agents: Agent[];
@@ -209,4 +234,6 @@ export interface AppState {
   mcpServers?: McpServerConfig[];
   /** Ids of message cards the user has dismissed, so they stay dismissed. */
   dismissedCards: string[];
+  /** Local reminders scheduled by agents. Optional for old snapshots. */
+  reminders?: ScheduledReminder[];
 }

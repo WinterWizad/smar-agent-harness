@@ -27,8 +27,12 @@ const longText = 'lorem ipsum dolor sit amet '.repeat(120); // ~3.2k chars each
 const long = Array.from({ length: 12 }, (_, i) =>
   text(`m${i}`, i % 2 ? 'agent' : 'me', `${longText} turn ${i}`, 100 + i, 's1'),
 );
-assert.ok(estimateTokens(long) > 5200, 'fixture must exceed the 5200-token budget');
-assert.equal(needsCompaction(long), true, 'oversized history must trigger compaction');
+// Default budget is now 600,000 tokens: 12 long turns (~9.6k tokens) fit
+// verbatim and must NOT compact. Compaction triggers only when the explicit
+// budget is exceeded (checked with a small budget below).
+assert.equal(needsCompaction(long), false, '12 long turns fit the 600k default verbatim');
+assert.equal(needsCompaction(long, 1024), true, 'history over an explicit small budget must compact');
+assert.equal(needsCompaction(long, 600_000), false, 'history under 600k must not compact');
 
 // exactly at budget: no compaction (strict >)
 const near = Array.from({ length: 10 }, (_, i) =>

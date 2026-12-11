@@ -52,19 +52,33 @@ export function estimateTokens(messages: Message[]): number {
   }, 0);
 }
 
-export const CONTEXT_BUDGET = 5200;
+export const DEFAULT_CONTEXT_TOKENS = 600_000;
+export const MAX_CONTEXT_TOKENS = 1_000_000;
 export const KEEP_RECENT = 6;
 
-export function needsCompaction(messages: Message[]): boolean {
-  return estimateTokens(messages) > CONTEXT_BUDGET && messages.length > KEEP_RECENT + 2;
+/** Normalise any stored context budget into a sane range. */
+export function contextBudgetFor(value: number | undefined): number {
+  if (!Number.isFinite(value)) return DEFAULT_CONTEXT_TOKENS;
+  return Math.min(MAX_CONTEXT_TOKENS, Math.max(1024, Math.floor(value!)));
+}
+
+export function needsCompaction(messages: Message[], contextTokens?: number): boolean {
+  return (
+    estimateTokens(messages) > contextBudgetFor(contextTokens) &&
+    messages.length > KEEP_RECENT + 2
+  );
 }
 
 export function transcriptForSummary(messages: Message[]): string {
-  return messages
+  const joined = messages
     .filter((message) => message.kind === 'text')
     .map((message) => `${message.from === 'me' ? 'User' : 'Agent'}: ${message.text}`)
-    .join('\n')
-    .slice(0, 8000);
+    .join('\n');
+  // Over 120k chars, keep head+tail: the summariser then sees both the
+  // originating facts and the most recent turns, instead of a flat head cut.
+  if (joined.length <= 120_000) return joined;
+  const half = 60_000;
+  return joined.slice(0, half) + '\n...[middle omitted for summary]...\n' + joined.slice(-half);
 }
 
 /** Replaces older turns with one summary card and keeps the recent tail. */

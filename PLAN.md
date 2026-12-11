@@ -40,15 +40,24 @@ general working agent, workspace memory, tool execution, sessions and context co
 7. Memory: agent memory modes, approval cards, clear memory, automatic extraction after
    replies, write permissions.
 8. Tools: list/read/write/move/copy/search workspace, guarded URL fetch (text), downloads,
-   agent tools for the builder, agentic loop of up to 12 rounds, graceful provider
+   agent tools for the builder, agentic loop of up to 25 rounds by default
+   (Settings `maxRounds`, 1–40) with a no-progress guard, narration/phantom
+   guards, guarded fetch with a Links/Images appendix, local reminders
+   (`schedule_reminder`/`list_reminders`/`cancel_reminder`), remote MCP
+   tools (`mcp__<server>__<tool>`), graceful provider
    fallback. Deletes always show a confirmation card first.
 9. Sessions: per-agent session list, new session, switch; compaction (auto + manual) with
-   summary cards.
+   summary cards. History is never hard-sliced: the full session goes to the model
+   and compaction against `settings.contextTokens` (default 600,000, max 1,000,000)
+   is the only trimming. Reply length stays separate (`maxTokens`, default 2,048).
 10. Settings: NVIDIA/OpenAI/Anthropic/Gemini/Ollama/custom, endpoint, model + custom ids,
-   key vault with connection test, sampling parameters, default agent, response length,
-   theme, reset.
+   key vault with connection test, sampling parameters (incl. Context tokens and
+   Tool rounds), default agent, response length, theme, reset, Tool servers
+   (MCP secrets, SecureStore only).
 11. Persistence with versioned snapshot, migration guards, foreground flush, key vault.
-12. Docs: README, architecture, device QA log, limitations, this plan.
+12. Docs: README, architecture, device QA log, limitations, this plan, MCP plan +
+   live/phone results, continuous-20 test + results (Meera, Vinay, Kabita),
+   deep-gap diagnosis, harness-parity plan, use cases, sound effects.
 
 ## Verification
 
@@ -149,17 +158,24 @@ a different security model; they are not part of this app.
 ## Next steps
 
 0. MCP client (single-purpose servers, Senku self-setup): `docs/MCP-PLAN.md` —
-   DONE 2026-12-10. Streamable-HTTP client; Exa set up live by Senku himself
-   (MCP1 9/10, Fashion search MCP2 9/10, Figma honestly OAuth-blocked MCP3
-   8/10 — `docs/MCP-LIVE-RESULTS.md`). Remote HTTP only; secrets in
-   SecureStore (Settings > Tool servers), never in chat/state. Next MCP work
-   when needed: OAuth browser flow, more one-job presets (mail/calendar).
+   DONE 2026-12-10, verified live headless and on the phone (Exa set up by
+   Senku himself: MCP1 9/10, Fashion search MCP2 9/10, Figma honestly
+   OAuth-blocked MCP3 8/10 — `docs/MCP-LIVE-RESULTS.md`,
+   `docs/MCP-PHONE-RESULTS.md`). Remote HTTP only; secrets in SecureStore
+   (Settings > Tool servers), never in chat/state. Next MCP work when
+   needed: OAuth browser flow, more one-job presets (mail/calendar).
 0b. Harness-parity plan (research-backed, phased): `docs/HARNESS-PARITY-PLAN.md` —
    Track A (EAS dev build → device APIs → remote MCP → mini-shell 2.0 → modes/delegation)
    is the ship-safe path; Track B (bundled PRoot/Shizuku/SSH backend, sideload only)
    is an optional, separately-gated power mode. Decision gate after Phase 1.
-1. Add device-level assertions for the new tools to `scripts/`, then icon/splash identity
-   and an encrypted workspace export.
+   Status update: MCP (its Phase 2) was built first, ahead of the dev build,
+   per the user's sequencing; local reminders (part of Phase 1) are also
+   built. The EAS dev build itself, calendar/photo-filing, mini-shell 2.0
+   and modes/delegation are still NOT done — do not read the plan as shipped.
+1. Verify on a real dev build: reminder OS firing end-to-end, Parameters UI
+   (Context 600,000 / Tool rounds 25), red-panda image hunt on device.
+   Then device-level assertions for the new tools in `scripts/`, icon/splash
+   identity and an encrypted workspace export.
 2. Phone live-chat pass for Senku (web live tests cover the model path; DEVICE-QA D is a
    cosmetic legacy-owner string).
 3. On-device eyeball of read-folder toggles + delete card + image viewer (`view_workspace_image`

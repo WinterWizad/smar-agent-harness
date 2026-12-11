@@ -23,10 +23,9 @@ haptic), agent approval (`created` + light impact, creation branch only), both s
 paths (`saved`), spec save (`spec`). Assets are self-synthesized WAVs in
 `mobile/assets/sounds/` — regenerate with `py -3 mobile/scripts/synthesize-sounds.py`
 (stdlib only; no licensing risk, no attribution). Verified after landing: typecheck,
-smoke, compaction, Android export, `ui:test` (web correctly silent). **Not yet
-verified: actual audibility on the phone** — a 30-second manual listen (silent switch
-on = silence; off = quiet, no clipping) is the one remaining check. Tier 2 below is
-still mapped-only.
+smoke, compaction, Android export, `ui:test` (web correctly silent). **Device-verified playback (logcat) at the new gains** (DEVICE-QA row 16); the final
+30-second human listen (silent switch on = silence; off = quiet, no clipping) is
+still owed. Tier 2 below is still mapped-only.
 
 ## Principles
 
