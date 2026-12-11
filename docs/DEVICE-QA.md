@@ -40,6 +40,7 @@ build alone.
 | B | Android back from a chat logs `The action 'GO_BACK' was not handled by any navigator` in the dev LogBox. | Dev-only warning; back navigation itself works. Re-check in a release build. |
 | C | Created agents fall back to an initials avatar rather than an illustration. | By design: illustrations are per-template. Not a bug unless templates should own art. |
 | D | Legacy file `photos/test.jpg` on the test phone still shows owner "Agent Builder" in Workspace. | Cosmetic only: the file predates the Senku rename and migration does not rewrite owner strings. The `general/` desk and all agent files are unaffected. | Open — cosmetic; fix later by normalizing owner labels for legacy files if desired. |
+| E | Reminder OS firing unverified on device; Parameters UI (Context 600,000 / Tool rounds 25) and the red-panda image hunt not yet phone-checked. | `schedule_reminder`/`list_reminders`/`cancel_reminder` are built and headless-verified (honest failure recorded, `npm run live:fixprobes` 5/5), but Expo Go cannot prove local-notification firing; the 600k/25-round settings and on-device image hunt need a Metro rebuild to eyeball. | Open — needs an EAS dev build for real firing proof, then a phone pass. Do not claim reminders fire until tested there. |
 
 ## Notes
 

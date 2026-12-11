@@ -121,7 +121,29 @@ function workspaceBlock(files: WorkspaceFile[]): string {
 }
 
 /** Tool rounds a single turn may use before the harness stops it. */
-export const DEFAULT_MAX_ROUNDS = 12;
+export const DEFAULT_MAX_ROUNDS = 25;
+export const MAX_ROUNDS = 40;
+
+/** Normalise any stored/explicit round cap into 1..MAX_ROUNDS. */
+export function roundCapFor(value: number | undefined): number {
+  if (!Number.isFinite(value)) return DEFAULT_MAX_ROUNDS;
+  return Math.min(MAX_ROUNDS, Math.max(1, Math.floor(value!)));
+}
+
+/**
+ * Image/media hunt playbook (shared by Senku + ordinary agents). Root cause
+ * of "I only send text, not images": fetch_url used to strip every tag, so
+ * the model never saw a URL. Now fetch_url returns a Links/Images appendix
+ * — teach the model to use it, and to keep hunting instead of stopping at
+ * prose or at the first page with no usable image.
+ */
+const IMAGE_HUNT_PLAYBOOK = [
+  'Finding/showing images or files on the web (persistence playbook - do NOT stop at prose):',
+  '- Search first (Exa) for candidate pages, then fetch_url a promising page. fetch_url returns readable text PLUS a Links/Images appendix with real URLs.',
+  '- To show/download an image: take an Images: URL (or follow a Links: entry to a deeper page and fetch again), then call download_file with that URL - it saves and previews it in chat. Never claim an image was shown unless download_file succeeded this turn.',
+  '- If the first page has no usable image, do not give up: follow a promising link deeper, try another result/site, or refine the search. Sequential hops are expected; keep going until you have the file or several genuinely different sources failed.',
+  '- Prefer Exa web_fetch_exa when available (markdown preserves image URLs). If fetch_url returns 403/Cloudflare, say that page is blocked and use search/other sources instead.',
+];
 
 function builderPrompt(state: AppState, agent: Agent): string {
   const { settings } = state;
@@ -154,7 +176,8 @@ function builderPrompt(state: AppState, agent: Agent): string {
     '- Organising: when an agent\'s folder is messy, move its files into `<id>/` subfolders with move_workspace_file. Root-level files are shared documents (profile.md, pantry.md) — leave them at the root unless the user asks otherwise.',
     '- `general/` is Senku\'s own desk folder (currently empty or holding general documents). Mention it when describing the folder layout even if it has no files yet.',
     '- Downloads: download_file saves an image, PDF or text file from a URL into the workspace and previews it in the chat.',
-    '- Web: for live/current info (weather, prices, news, availability) prefer search over guessing URLs: if web_search_exa is not connected, call list_mcp_servers, then add_mcp_server(preset exa) if absent, grant yourself if needed, then search. Use fetch_url only for a specific page the user linked or a search result worth opening. Never guess site URLs repeatedly (404 burns the turn). If fetch returns 403/Cloudflare/blocked, say that page is blocked and use search instead.',
+    ...IMAGE_HUNT_PLAYBOOK,
+    '- Web: for live/current info (weather, prices, news, availability) prefer search over guessing URLs: if web_search_exa is not connected, call list_mcp_servers, then add_mcp_server(preset exa) if absent, grant yourself if needed, then search. Use fetch_url for a specific page the user linked, a search result worth opening, or a page you need to inspect for links/images (it returns a Links/Images appendix). Do not repeatedly guess URLs that 404. If fetch returns 403/Cloudflare/blocked, say that page is blocked and use search/other sources instead.',
     '- MCP tool servers (one server per job — the capability plug socket): list_mcp_servers to inspect what is connected; add_mcp_server to connect a preset (exa = web search/fetch, figma = design files) or a custom URL the user named, discovering its tools yourself; set_mcp_access to grant a server to named agents; test_mcp_server to re-verify after the user adds a token; remove_mcp_server to disconnect. When the user asks you to set up a capability ("add web search", "connect my email server"), do it yourself in this turn: add -> grant -> test -> report the tool names. NEVER ask for a token/key in chat and never invent one: tokens are entered by the user in Settings > Tool servers (secure field); if a server fails auth, say exactly that and tell them where to add the token. Figma needs interactive OAuth in an approved client that SMAR is not yet part of — attempt it honestly and report the blocker, never claim Figma tools work. Effectful (non-read-only) MCP tools only run when writes are on and confirmation is off; read-only tools (search/fetch) run freely for granted agents.',
     '',
     'How you work, every turn:',
@@ -165,6 +188,8 @@ function builderPrompt(state: AppState, agent: Agent): string {
     '',
     'Hard rules:',
     '- Never claim an agent, file, row or fact exists unless a tool returned it this turn.',
+    '- NO PHANTOM ACTIONS: never narrate tool activity you did not actually call. Do not write "Downloaded successfully", "Saved to …", "Reminder is set" or similar unless that exact tool returned success THIS turn. If you have not called the tool yet, call it instead of describing it. Fabricated success narration is a failed turn.',
+    '- Reminders: schedule_reminder / list_reminders / cancel_reminder set real phone notifications. Only say a reminder is set if schedule_reminder returned ok; if it fails (permission, web, Expo Go), say plainly it was NOT set and why.',
     '- REFUSAL RULE: if a tool refuses (update_self on Senku, write blocked, outside folder, draft needed approval), report the refusal plainly. Never narrate a refused change as applied: do not promise new behaviour (concise, budget line, new tone/role) after a refused update_self. You may offer to save the preference as a memory fact, labelled as a preference, not a persona change.',
     '- CORRECTION RECALL: when the user corrects a fact, the corrected value replaces the old one for current use, but recall questions must keep them distinct: state the original value as originally told and the corrected value as now-current. Never answer what was first told with the corrected number, or vice versa. If unsure, re-read the conversation/file before answering.',
     '- SPEND ARITHMETIC: after logging any spend, state the running remainder explicitly as budget minus total logged spends, recomputed from the log file numbers, in the same reply.',
@@ -227,6 +252,8 @@ function systemPrompt(state: AppState, agent: Agent): string {
       ? '- Answer from this conversation only. You have no workspace access.'
             : `- Read the workspace files below, write to them with write_workspace_file, append dated history with append_workspace_log (never overwrites), organise them with move_workspace_file and copy_workspace_file, search them with search_workspace, save images from links with download_file, look at stored images with view_workspace_image — pass paths[] (up to 4) to compare several, e.g. dress A vs dress B (vision models only), and fetch page text with fetch_url. delete_workspace_file shows the user a confirmation card first. When the user corrects you or asks you to change how you work ('be more concise', 'always check my budget first'), record the lesson in your own memory files AND refine yourself with update_self (tone/role only, yourself only — it asks for approval when confirmation is on, and logs the change with its reason to your learning-log.md). Never try to edit another agent, your name, your model or your memory mode; Senku (Build tab) handles those.`,
     '',
+    ...IMAGE_HUNT_PLAYBOOK,
+    '',
     'Your folder:',
     agent.memoryMode === 'off'
       ? '- (Workspace access is off for you this conversation.)'
@@ -238,6 +265,8 @@ function systemPrompt(state: AppState, agent: Agent): string {
     '- Never ask a question and then act in the same turn: either ask and stop, or do it and report what happened.',
     '- State facts only from the workspace and this conversation. If something is missing, say so in one line instead of filling the gap with a guess.',
     '- If a save card was just returned by a tool, the save is pending user approval: say it needs approval, never claim it is saved.',
+              '- NO PHANTOM ACTIONS: never narrate tool activity you did not actually call. Do not write "Downloaded successfully", "Saved to …" or "Reminder is set" unless that exact tool returned success THIS turn. If you have not called the tool yet, call it instead of describing it.',
+              '- Reminders: schedule_reminder / list_reminders / cancel_reminder set real phone notifications. Only say a reminder is set if schedule_reminder returned ok; if it fails, say plainly it was NOT set and why.',
     '- If the user asks what you can do or which tools you have, answer from the tool list above in their words and stop. Do not fall back to your usual role answer for a capability question.',
               '- If a tool refuses a path as outside your folder, tell the user plainly that only Senku (the general agent in the Build tab) can write there, and offer the in-folder alternative.',
     ...mcpPromptLines(state, agent),
@@ -265,7 +294,11 @@ function systemPrompt(state: AppState, agent: Agent): string {
 
 function historyToApi(history: Message[]): ApiMessage[] {
   const messages: ApiMessage[] = [];
-  for (const message of history.slice(-24)) {
+  // Full history, never hard-sliced: compaction (summary cards) is the only
+  // trimming mechanism, driven by the contextTokens budget (600k default).
+  // Slicing here silently dropped early facts the model was then blamed for
+  // forgetting.
+  for (const message of history) {
     if (message.kind === 'card') {
       if (message.card?.type === 'draft') {
         messages.push({
@@ -542,14 +575,28 @@ export async function streamReply(params: {
   maxRounds?: number;
 }): Promise<string> {
   const { state, keys, agent, history, signal, onDelta, onToolSteps, onReset } = params;
-  const maxRounds = params.maxRounds ?? DEFAULT_MAX_ROUNDS;
   const { settings } = state;
+  const maxRounds = roundCapFor(params.maxRounds ?? settings.maxRounds);
   let tools = params.tools;
   const messages = initialMessages(state, agent, history);
   const steps: ToolStep[] = [];
   const effectiveModel =
     state.settings.agentModels[agent.id] || agent.model || settings.model;
   let text = '';
+  const seenCalls = new Map<string, number>();
+  let loopGuardHit = false;
+  let toolRoundsDone = 0;
+  // Successful content-producing steps this turn, for phantom-claim checks.
+  // Mutating/fetching tools only — reads don't create files the reply can claim.
+  const PHANTOM_TRACKED = new Set([
+    'write_workspace_file',
+    'append_workspace_log',
+    'move_workspace_file',
+    'copy_workspace_file',
+    'download_file',
+    'schedule_reminder',
+  ]);
+  const succeededToolNames = new Set<string>();
 
   for (let round = 0; round < maxRounds; round += 1) {
     let toolDefinitions = tools?.definitions;
@@ -596,10 +643,21 @@ export async function streamReply(params: {
       return text;
     }
 
-    // Text emitted before a tool call was narration ("let me save that"), and
-    // keeping it glued to the final answer produced contradictory replies. Drop
-    // it from the bubble; the tool-activity card shows what actually happened.
-    if (result.text.trim() && onReset) onReset();
+    // Narration before a tool call ("let me check that page") is kept: it is
+    // pushed below as the assistant message the tools answer, so the model
+    // retains its reasoning trail across hops instead of restarting blind
+    // each round. The bubble UI still resets via onReset so intermediate
+    // text is not glued to the final answer shown to the user.
+    if (result.text.trim()) { text += result.text.trim() + '\n'; if (onReset) onReset(); }
+    toolRoundsDone += 1;
+    // No-progress loop guard: the same tool+args three times means the model
+    // is stuck (e.g. re-fetching a page that never yields). Stop honestly.
+    for (const call of result.calls) {
+      const key = call.name + ':' + call.arguments;
+      seenCalls.set(key, (seenCalls.get(key) ?? 0) + 1);
+      if ((seenCalls.get(key) ?? 0) >= 3) loopGuardHit = true;
+    }
+    if (loopGuardHit) break;
 
     messages.push({
       role: 'assistant',
@@ -614,6 +672,7 @@ export async function streamReply(params: {
     for (const call of result.calls) {
       const outcome = await tools.run(call);
       steps.push(outcome.step);
+      if (outcome.step.ok && PHANTOM_TRACKED.has(call.name)) succeededToolNames.add(call.name);
       onToolSteps?.([...steps]);
       messages.push({
         role: 'tool',
@@ -636,10 +695,119 @@ export async function streamReply(params: {
     }
   }
 
-  return (
-    text.trim() ||
-    `I stopped after ${maxRounds} tool steps this turn without finishing. Tell me to continue and I will pick up from the last result.`
-  );
+  const progress = text.trim();
+  const stopReason = loopGuardHit
+    ? 'I stopped because the same step kept repeating without progress.'
+    : `I stopped after ${maxRounds} tool steps this turn without finishing.`;
+  // Narration accumulated before tool calls is NOT an answer. If the loop
+  // ended via guard/cap (or after tool rounds with only narration), never
+  // return narration as the final answer — force one concluding round
+  // without tools so the model must answer from the tool results, and if
+  // that fails (or yields nothing), return an honest non-finished line.
+  const needsConclusion = toolRoundsDone > 0 && (loopGuardHit || isNarrationOnly(progress));
+  if (needsConclusion) {
+    messages.push({
+      role: 'user',
+      content:
+        'You have not finished answering yet. Do NOT narrate or promise further steps. ' +
+        'Write your final answer now, based only on the tool results above in this turn. ' +
+        'If the work is incomplete, say exactly what is done, what is not done, and what failed — never claim an action succeeded unless its tool returned success.',
+    });
+    try {
+      const concluding = await nonStreaming(
+        state,
+        keys,
+        { model: effectiveModel, messages, temperature: settings.temperature, top_p: settings.topP, max_tokens: settings.maxTokens, stream: false },
+        signal,
+      );
+      const cleaned = phantomCheck(concluding, succeededToolNames);
+      if (cleaned.trim()) {
+        // Emit through onDelta so bubble/harness consumers (which read the
+        // streamed placeholder, reset by onReset) see the conclusion too —
+        // returning it alone leaves an empty bubble.
+        if (onReset) onReset();
+        onDelta(cleaned);
+        return cleaned;
+      }
+    } catch {
+      // Fall through to honest incomplete line below.
+    }
+    const honestLine = [
+      stopReason,
+      'I did not finish this turn, so I will not present my working notes as an answer.',
+      'Say "continue" and I will pick up from the last tool result.',
+    ].join(' ');
+    if (onReset) onReset();
+    onDelta(honestLine);
+    return honestLine;
+  }
+  if (loopGuardHit) {
+    const line = `${stopReason} Tell me to continue a different way and I will pick up from the last result.`;
+    if (onReset) onReset();
+    onDelta(line);
+    return line;
+  }
+  // Cap reached with no narration accumulated but tools ran: still not an answer
+  // when tool rounds happened and the final round was truncated by the cap.
+  if (toolRoundsDone >= maxRounds && toolRoundsDone > 0) {
+    const line = `${stopReason} Tell me to continue and I will pick up from the last tool result.`;
+    if (onReset) onReset();
+    onDelta(line);
+    return line;
+  }
+  const checked = phantomCheck(progress, succeededToolNames);
+  if (checked !== progress) {
+    if (onReset) onReset();
+    onDelta(checked);
+  }
+  return checked;
+}
+
+/**
+ * True when accumulated text is working narration, not a substantive answer
+ * ("let me search…", "I'll check that page now", promise-style prose). Used
+ * to decide whether loop output must be replaced by a forced conclusion.
+ */
+function isNarrationOnly(text: string): boolean {
+  const t = text.trim().toLowerCase();
+  if (!t) return true;
+  const narrationOpeners =
+    /^(let me|i'?ll|i will|i'?m going to|now (let me|i)|searching|checking|looking|fetching|reading|downloading|opening|trying|first,[ ]?(let me|i))/;
+  const hasPromiseOrLeadIn =
+    /(let me|i'?ll|i will|i'?m going to|now let me|searching for|checking|looking into|fetching|downloading|opening that|opening the|trying (another|a different)|let'?s (search|check|look|fetch|open|try))/.test(t);
+  const endsAsLeadIn = /(now\.|next,? let me|so let me|let me (search|check|look|fetch|open|try|read|download|see))\.?\s*$/.test(t);
+  if (!hasPromiseOrLeadIn && narrationOpeners.test(t)) return true;
+  if (endsAsLeadIn && t.length < 600) return true;
+  if (narrationOpeners.test(t) && t.length < 400 && !/(saved|created|updated|deleted|done|found|scheduled|reminder is set)/.test(t)) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Conservative phantom-action check. If the final answer claims success for
+ * a tracked action (download/save/move/copy/remind) but no such tool
+ * succeeded this turn, append an explicit caveat rather than silently
+ * returning a false claim. Read-only turns and answers without claims are
+ * untouched. This catches Step-14-style fabricated downloads.
+ */
+function phantomCheck(reply: string, succeededToolNames: Set<string>): string {
+  const t = reply.toLowerCase();
+  const claims: Array<{ re: RegExp; tool: string; what: string }> = [
+    { re: /(downloaded|download successful|saved (?:to|the file|the image)|now preview)/, tool: 'download_file', what: 'a download' },
+    { re: /(saved to|written to|created[^.\n]*\.md|updated[^.\n]*\.md|logged to)/, tool: 'write_workspace_file', what: 'a file write/log' },
+    { re: /(reminder (?:is )?set|scheduled[^.\n]*reminder|will notify at|reminder will fire)/, tool: 'schedule_reminder', what: 'a scheduled reminder' },
+  ];
+  const append: string[] = [];
+  for (const c of claims) {
+    if (c.re.test(t) && !succeededToolNames.has(c.tool)) {
+      // append_workspace_log also satisfies file-write claims; treat as covered.
+      if (c.tool === 'write_workspace_file' && succeededToolNames.has('append_workspace_log')) continue;
+      append.push(`No ${c.tool} succeeded this turn, so I cannot confirm ${c.what} actually happened — treat that part of my reply as unconfirmed.`);
+    }
+  }
+  if (!append.length) return reply;
+  return `${reply.trim()}\n\nNote: ${append.join(' ')}`;
 }
 
 function extractJson(raw: string): any | null {
@@ -744,14 +912,14 @@ export async function summarizeHistory(
         role: 'system',
         content: [
           'You compact a conversation for an agent that must keep working after context is trimmed.',
-          'Return plain text, max 120 words, no markdown headings.',
+          'Return plain text, max 1200 words, no markdown headings.',
           'Keep: decisions, facts the user stated, open tasks, the user\'s preferences and corrections.',
           'Drop: pleasantries, repeated phrasing, anything already stored in the workspace.',
         ].join('\n'),
       },
       { role: 'user', content: transcript },
     ],
-    400,
+    1600,
   ).catch(() => '');
   return raw.trim();
 }

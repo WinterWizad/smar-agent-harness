@@ -1,6 +1,18 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
-import type { Agent, AppState, McpServerConfig, MemoryMode, WorkspaceFile } from '../types';
+import type {
+  Agent,
+  AppState,
+  McpServerConfig,
+  MemoryMode,
+  ScheduledReminder,
+  WorkspaceFile,
+} from '../types';
+import {
+  cancelLocalReminder,
+  notificationPermissionStatus,
+  scheduleLocalReminder,
+} from './notifications';
 import {
   MCP_PRESETS,
   McpClient,
@@ -330,6 +342,52 @@ const BASE_TOOL_DEFINITIONS: ToolDef[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_reminder',
+      description:
+        'Schedule a real local phone notification (reminder) for a future time. Use when the user asks to be reminded, notified, or alerted later. Pass an ISO datetime in the future (e.g. 2026-12-20T08:00:00) — the app timezone is used. Only claim it is set if this tool returns ok. If it fails (permission denied, web build, Expo Go limits), say so plainly and do not promise the reminder.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short notification title, e.g. "Gauri picnic"' },
+          body: { type: 'string', description: 'Notification body text shown to the user' },
+          at: {
+            type: 'string',
+            description: 'Future ISO datetime, e.g. 2026-12-20T08:00:00 (local time)',
+          },
+        },
+        required: ['title', 'body', 'at'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_reminders',
+      description:
+        'List reminders scheduled through SMAR (pending and recent) with their times and status. Use to answer "what reminders do I have?" or before cancelling one.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cancel_reminder',
+      description:
+        'Cancel a scheduled reminder by its id (from list_reminders) or by matching title text. Cancels the OS notification too.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Reminder id from list_reminders' },
+          title: { type: 'string', description: 'Title text to match if no id is given' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
 ];
 
 /** Only the builder gets these: it is the agent that manages other agents. */
@@ -514,6 +572,51 @@ function isBlockedHost(hostname: string): boolean {
   return false;
 }
 
+const MAX_FETCH_LINKS = 30;
+const MAX_FETCH_IMAGES = 20;
+
+/**
+ * Extract link/image URLs from fetched HTML so the model can act on them
+ * (follow deeper pages, download images). htmlToText strips every tag, so
+ * without this appendix the model receives prose containing zero URLs and
+ * tasks like "show me a photo from this page" are impossible by construction.
+ * URLs are resolved against the page URL, deduped, and capped.
+ */
+function htmlLinksAndImages(html: string, base: string): string {
+  const resolve = (raw: string): string | null => {
+    const clean = raw.trim().replace(/&amp;/g, '&');
+    if (!clean || clean.startsWith('#') || /^(javascript|mailto|tel|data):/i.test(clean)) return null;
+    try {
+      const u = new URL(clean, base);
+      return /^https?:$/.test(u.protocol) ? u.toString() : null;
+    } catch {
+      return null;
+    }
+  };
+  const collect = (re: RegExp, cap: number): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    let m: RegExpExecArray | null;
+    while ((m = re.exec(html)) && out.length < cap) {
+      const urls = (m[1] ?? '').split(',').map((part) => part.trim().split(/\s+/)[0]);
+      for (const part of urls) {
+        const u = resolve(part);
+        if (u && !seen.has(u)) { seen.add(u); out.push(u); }
+        if (out.length >= cap) break;
+      }
+    }
+    return out;
+  };
+  const images = collect(/<img[^>]+(?:src|data-src)\s*=\s*["']([^"']+)["'][^>]*>/gi, MAX_FETCH_IMAGES);
+  const srcsetImages = collect(/<img[^>]+srcset\s*=\s*["']([^"']+)["'][^>]*>/gi, MAX_FETCH_IMAGES);
+  for (const u of srcsetImages) if (!images.includes(u) && images.length < MAX_FETCH_IMAGES) images.push(u);
+  const links = collect(/<a[^>]+href\s*=\s*["']([^"']+)["'][^>]*>/gi, MAX_FETCH_LINKS);
+  const parts: string[] = [];
+  if (images.length) parts.push('Images:\n' + images.join('\n'));
+  if (links.length) parts.push('Links:\n' + links.join('\n'));
+  return parts.length ? '\n\n---\n' + parts.join('\n\n') : '';
+}
+
 function htmlToText(html: string): string {
   return html
     .replace(/<script[\s\S]*?<\/script>/gi, ' ')
@@ -623,8 +726,12 @@ async function fetchUrl(url: string): Promise<string> {
       throw new Error(`Unsupported content type: ${contentType || 'unknown'}.`);
     }
     const raw = await response.text();
-    const text = /html/i.test(contentType) ? htmlToText(raw) : raw;
-    return clip(text, MAX_FETCH_CHARS) || 'The page had no readable text.';
+    const isHtml = /html/i.test(contentType);
+    const text = isHtml ? htmlToText(raw) : raw;
+    const appendix = isHtml ? htmlLinksAndImages(raw, response.url || parsed.toString()) : '';
+    // Reserve room for the Links/Images appendix so it is never clipped away.
+    const bodyRoom = Math.max(2000, MAX_FETCH_CHARS - appendix.length);
+    return (clip(text, bodyRoom) + appendix) || 'The page had no readable text.';
   } catch (error) {
     if ((error as Error)?.name === 'AbortError') throw new Error('The request timed out.');
     throw error;
@@ -1267,6 +1374,116 @@ export function createToolRunner(params: {
         return {
           content: clip(text, MAX_FETCH_CHARS),
           step: { name: call.name, label: `Fetched ${host}`, ok: true },
+        };
+      }
+
+if (call.name === 'schedule_reminder') {
+        if (!allowWrites || agent.memoryMode === 'off') {
+          return {
+            content: 'Reminders are disabled for this agent (writes off or workspace access off). Tell the user plainly that no reminder was set.',
+            step: { name: call.name, label: 'Reminder blocked', ok: false },
+          };
+        }
+        const title = String(args.title ?? '').trim();
+        const body = String(args.body ?? '').trim();
+        const atRaw = String(args.at ?? '').trim();
+        if (!title || !body || !atRaw) {
+          return {
+            content: 'schedule_reminder needs title, body and a future ISO datetime `at`. Nothing was scheduled.',
+            step: { name: call.name, label: 'Reminder incomplete', ok: false },
+          };
+        }
+        const at = Date.parse(atRaw);
+        if (!Number.isFinite(at)) {
+          return {
+            content: `"${atRaw}" is not a parseable date-time. Use ISO format like 2026-12-20T08:00:00. Nothing was scheduled.`,
+            step: { name: call.name, label: 'Bad reminder time', ok: false },
+          };
+        }
+        if (at <= Date.now()) {
+          return {
+            content: `That time (${new Date(at).toISOString()}) is already past. Nothing was scheduled — ask for a future time.`,
+            step: { name: call.name, label: 'Reminder in the past', ok: false },
+          };
+        }
+        const result = await scheduleLocalReminder({ title, body, at });
+        const reminders: ScheduledReminder[] = state.reminders ?? (state.reminders = []);
+        const entry: ScheduledReminder = {
+          id: `rem-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          notificationId: result.notificationId,
+          title,
+          body,
+          at,
+          agentId: agent.id,
+          createdAt: Date.now(),
+          status: result.ok ? 'scheduled' : 'failed',
+          ...(result.error ? { error: result.error } : {}),
+        };
+        reminders.push(entry);
+        const when = new Date(at).toLocaleString();
+        if (!result.ok) {
+          return {
+            content: `NOT scheduled: ${result.error ?? 'notification scheduling failed'}. Do not tell the user a reminder is set. Recorded locally as a failed attempt (id ${entry.id}); the notification will NOT fire.`,
+            step: { name: call.name, label: 'Reminder failed', ok: false },
+          };
+        }
+        return {
+          content: `Scheduled. Reminder "${title}" will notify at ${when} (${new Date(at).toISOString()}). Reminder id: ${entry.id}. You may tell the user it is set.`,
+          step: { name: call.name, label: `Reminder set: ${title}`, ok: true },
+        };
+      }
+
+      if (call.name === 'list_reminders') {
+        const reminders = state.reminders ?? [];
+        const visible = agent.id === GENERAL_AGENT_ID
+          ? reminders
+          : reminders.filter((r) => r.agentId === agent.id);
+        const permission = await notificationPermissionStatus();
+        if (!visible.length) {
+          return {
+            content: `No reminders recorded. Notification permission: ${permission}.`,
+            step: { name: call.name, label: 'No reminders', ok: true },
+          };
+        }
+        const lines = visible
+          .slice(-20)
+          .map((r) => `- ${r.id} | ${r.status} | ${new Date(r.at).toLocaleString()} | ${r.title} — ${r.body}${r.error ? ` | error: ${r.error}` : ''}`);
+        return {
+          content: `Reminders (permission: ${permission}):\n${lines.join('\n')}`,
+          step: { name: call.name, label: `Listed ${visible.length} reminders`, ok: true },
+        };
+      }
+
+      if (call.name === 'cancel_reminder') {
+        const reminders: ScheduledReminder[] = state.reminders ?? (state.reminders = []);
+        const wantedId = String(args.id ?? '').trim();
+        const wantedTitle = String(args.title ?? '').trim().toLowerCase();
+        const target =
+          reminders.find((r) => wantedId && r.id === wantedId) ??
+          reminders.find(
+            (r) =>
+              !wantedTitle ||
+              r.title.toLowerCase().includes(wantedTitle) ||
+              r.body.toLowerCase().includes(wantedTitle),
+          );
+        if (!target) {
+          return {
+            content: 'No matching reminder found. Use list_reminders to see ids. Nothing was cancelled.',
+            step: { name: call.name, label: 'Reminder not found', ok: false },
+          };
+        }
+        if (agent.id !== GENERAL_AGENT_ID && target.agentId !== agent.id) {
+          return {
+            content: `Reminder ${target.id} belongs to another agent; only Senku can cancel it.`,
+            step: { name: call.name, label: 'Not your reminder', ok: false },
+          };
+        }
+        let cancelledOs = false;
+        if (target.notificationId) cancelledOs = await cancelLocalReminder(target.notificationId);
+        target.status = 'cancelled';
+        return {
+          content: `Cancelled reminder ${target.id} ("${target.title}", was ${new Date(target.at).toLocaleString()}). OS notification cancelled: ${cancelledOs}.`,
+          step: { name: call.name, label: `Cancelled reminder ${target.id}`, ok: true },
         };
       }
 

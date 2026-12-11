@@ -16,6 +16,7 @@
     "expo-haptics": "~58.0.8",
     "expo-image-manipulator": "~58.0.16",
     "expo-image-picker": "~58.0.10",
+    "expo-notifications": "~58.1.11",
     "expo-secure-store": "~58.0.4",
     "expo-splash-screen": "~58.0.15",
     "expo-status-bar": "~58.0.6",
@@ -45,7 +46,10 @@
     "live:mcp": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-mcp.ts",
     "live:20": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-continuous-20.ts",
     "live:vinay20": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-vinay-20.ts",
-    "compaction:test": "tsx scripts/compaction-check.mjs"
+    "compaction:test": "tsx scripts/compaction-check.mjs",
+    "live:kabita20": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-kabita-20.ts",
+    "live:gaps": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-deep-gaps.ts",
+    "live:fixprobes": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-fix-probes.ts"
   },
   "private": true
 }

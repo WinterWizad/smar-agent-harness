@@ -26,12 +26,14 @@ Most mobile “AI” apps are a chat box pointed at an API. SMAR is an attempt a
 | **Senku** | general agent that drafts, edits, and creates agents through tools; deterministic offline fallback |
 | **Workspace** | path-addressed files, key/value rows, notes, images, rename/move/delete, size stats |
 | **Folders** | each agent is confined to its own folder; shared root docs stay readable; Senku can operate anywhere |
-| **Tools** | workspace read/write/move/copy/search/delete/download/view-image, guarded `fetch_url`, agent management |
-| **Agent loop** | up to 12 tool rounds per turn with live activity cards |
+| **Tools** | workspace read/write/move/copy/search/delete/download/view-image, guarded `fetch_url`, agent management, local reminders, remote MCP tools (`mcp__<server>__<tool>`) |
+| **Agent loop** | up to 25 tool rounds per turn by default (Settings → Tool rounds, 1–40) with live activity cards; a no-progress guard stops repeated identical calls and forces an honest conclusion |
 | **Memory** | workspace / ask-first / off modes, approval cards, automatic extraction |
-| **Sessions** | per-agent history, new session, manual and automatic compaction |
+| **Sessions** | per-agent history, new session, manual and automatic compaction — history is never hard-sliced; compaction against a 600,000-token context budget (Settings → Context tokens, up to 1,000,000) is the only trimming |
 | **Providers** | NVIDIA NIM, OpenAI, Anthropic, Gemini, Ollama, and custom OpenAI-compatible endpoints |
-| **Security** | SecureStore key vault, SSRF guard, no shell execution, write permissions |
+| **MCP servers** | remote Streamable HTTP only; one preset per job (Exa web search, Figma design); Senku sets them up, per-server agent grants, secrets in SecureStore via Settings → Tool servers only |
+| **Reminders** | `schedule_reminder` / `list_reminders` / `cancel_reminder` via local phone notifications; recorded honestly as `scheduled` / `failed` / `cancelled` (see Limitations for on-device status) |
+| **Security** | SecureStore key vault, SSRF guard, no shell execution, write permissions, narration/phantom-action guards |
 | **Experience** | light/dark/system themes, synthesized sound and haptics, optional vision input |
 
 ## Screens
@@ -76,6 +78,8 @@ With the web dev server running (`npx expo start --web --port 8081`):
 npm run ui:test     # headless Chromium click-through + screenshots
 npm run live:test   # real NVIDIA NIM calls through the app UI
 ```
+
+Headless live harnesses (real model + real tool runner, keys in git-ignored `.env.testing`, never logged): `npm run live:stories`, `npm run live:mcp`, `npm run live:20` (Meera), `npm run live:vinay20`, `npm run live:kabita20`, `npm run live:gaps`, `npm run live:fixprobes`. Results and honest re-grades live in `docs/*-RESULTS.md` — read the re-grade, not just the script score.
 
 ## Connect a model
 
@@ -128,12 +132,12 @@ The deeper write-up lives in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md): sta
 - Demo replies are scripted and clearly labelled.
 - Auto-compaction and memory extraction are model calls, so metered providers see extra requests.
 - Tool support depends on the provider/model; if tool definitions are rejected, the app retries once without them.
-- No push notifications or background tasks.
+- Local reminders are implemented (`expo-notifications`, tools above), but real OS firing is **not yet verified on the phone** — Expo Go cannot reliably prove it; an EAS dev build is needed. Headless runs fail honestly and record failed attempts instead of claiming success. There are still no background tasks or autonomous runs.
 - The UI has been exercised through the web harness and on a physical Android device, but native gestures still need a broader device pass.
 
 ## Roadmap
 
-1. Web search tool and document text extraction.
+1. Document text extraction (web search already exists via the Exa MCP preset — deliberately not a built-in tool, so the user chooses and grants the server).
 2. Per-agent tool permissions UI and a write audit log.
 3. Session export/import and encrypted workspace backup.
 4. Streaming tool-call rendering with cancellable individual calls.

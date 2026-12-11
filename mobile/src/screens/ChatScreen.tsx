@@ -256,7 +256,7 @@ export default function ChatScreen() {
     // replaces the session's stored messages, so anything not in this list
     // (including the reply bubble) would be dropped from the store.
     let history = [...messages, userMessage, placeholderMessage];
-    if (needsCompaction(history)) {
+    if (needsCompaction(history, state.settings.contextTokens)) {
       history = await compactSession(history);
     }
 
@@ -349,6 +349,7 @@ export default function ChatScreen() {
           history,
           signal: controller.signal,
           tools: runner,
+          maxRounds: state.settings.maxRounds,
           onToolSteps: (steps) => {
             if (steps.length > toolStepsRef.current.length) playSound('tick');
             toolStepsRef.current = steps;

@@ -1,6 +1,14 @@
 # Closing the gap to OpenCode / Hermes-class harnesses — realistic plan
 
-Status: plan only. No code in this document is implemented yet.
+> **Status update (2026-12-10):** two pieces below are now built — the
+> MCP client (done first, ahead of the dev build: `docs/MCP-PLAN.md`,
+> verified live headless + on phone) and local reminders via
+> `expo-notifications` (tools built; OS firing not yet verified on device,
+> needs an EAS dev build). Everything else in this plan (dev build,
+> calendar/photo-filing, mini-shell 2.0, modes/delegation, Track B) is
+> still plan only. The text below is kept as the original plan.
+
+Status: plan only, except as noted above. No other code in this document is implemented yet.
 Grounded in current SMAR state (Expo SDK 58, CNG — no `android/`/`ios/` dirs, no
 `eas.json`, Expo Go today) and in open-source Android harnesses checked
 2026-12-10. Effort figures are order-of-magnitude for one developer.
@@ -83,7 +91,10 @@ without any code execution:
 - **Calendar read (permission-gated):** `expo-calendar` — "what should I wear
   today" gains real plans/weather-context hooks; events stay read-only.
 - **Reminders/notifications:** `expo-notifications` + stored schedules
-  (e.g. "Saturday wedding" prep nudges from the fashion agent's own files).
+  — **built** (`schedule_reminder`/`list_reminders`/`cancel_reminder`,
+  persisted `ScheduledReminder`, honest failure recording). Still open:
+  verifying real OS firing on a phone (needs the dev build) and
+  fashion-style prep nudges from agent files.
 - **Deferred background tasks:** `expo-background-task` for nightly memory
   consolidation *suggestions* — documented as best-effort (WorkManager may
   delay hours; battery/network conditions apply). No daemon promises.
@@ -94,7 +105,12 @@ without any code execution:
 Gate: stories 2 and 4 re-scored on device; calendar permission revocation
 tested (agent must degrade honestly, as S4 already does for missing context).
 
-### Phase 2 — MCP client, remote only (~2–3 weeks)
+### Phase 2 — MCP client, remote only (~2–3 weeks) — DONE (built first, 2026-12-10)
+
+Implemented ahead of Phase 0/1 by user decision; see `docs/MCP-PLAN.md`.
+What shipped differs from the sketch below in one deliberate way: instead of
+any server, exactly **one preset per job** (Exa search, Figma design) plus
+custom URLs Senku adds on request — no search-server pile-ups.
 
 - SMAR connects to **user-configured remote MCP servers over Streamable HTTP**
   (HTTPS; loopback/LAN allowed only with the same SSRF guard as `fetch_url`).

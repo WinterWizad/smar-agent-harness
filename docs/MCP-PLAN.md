@@ -1,7 +1,9 @@
 # MCP in SMAR — plan (single-purpose servers, Senku sets them up)
 
-Status: implementing now (2026-12-10). Supersedes the MCP part of
-`docs/HARNESS-PARITY-PLAN.md` Phase 2 timing: MCP is built before device APIs.
+Status: implemented and verified live (2026-12-10) — see
+`docs/MCP-LIVE-RESULTS.md` (headless, 3/3) and `docs/MCP-PHONE-RESULTS.md`
+(on device, 3/3). Supersedes the MCP part of `docs/HARNESS-PARITY-PLAN.md`
+Phase 2 timing: MCP was built before device APIs, deliberately.
 
 ## Problem
 
@@ -16,7 +18,7 @@ No pile-ups. SMAR ships exactly **one preset per job**:
 
 | Job | Preset server | URL | Auth |
 |---|---|---|---|
-| Web search + page fetch | **Exa** | `https://mcp.exa.ai/mcp` | Keyless trial; optional API key |
+| Web search + page fetch | **Exa** | `https://mcp.exa.ai/mcp` | `x-api-key` header if a key is set; keyless trial otherwise |
 | Design files (Figma) | **Figma** | `https://mcp.figma.com/mcp` | OAuth sign-in only (Figma restricts this to approved clients — SMAR will report the blocker honestly, never fake it) |
 
 Everything else (email, calendar, files, maps, home automation, a bridge to
@@ -86,6 +88,10 @@ Senku never asks for a token in chat and never sees stored secrets.
 - Figma's remote MCP requires Figma-approved OAuth clients; until/unless
   SMAR is approved, Figma setup will connect config but fail auth, and
   Senku must say so.
-- MCP OAuth browser flows are not implemented in this pass; API-key headers
-  are. Servers needing interactive OAuth may not connect yet.
+- MCP OAuth browser flows are not implemented; API-key headers are
+  (`Authorization: Bearer` / `x-api-key`). Servers needing interactive
+  OAuth (Figma) will not connect yet and Senku must say so.
+- This work is uncommitted locally (with the context/compaction, round-cap,
+  narration/phantom-guard and reminder changes). Nothing here has been
+  pushed; see `git status` before citing it as shipped.
 - A server must be online and reachable (https, or user-approved LAN/VPN).
