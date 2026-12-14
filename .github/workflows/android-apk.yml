@@ -63,6 +63,9 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: node scripts/ci-sign-android.mjs android
 
+      - name: Keep reflective constructors (WorkManager/Room)
+        run: node scripts/ci-patch-proguard.mjs android
+
       - name: Tune Gradle memory for the runner
         run: sed -i 's/^org.gradle.jvmargs=.*/org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m/' android/gradle.properties
 
