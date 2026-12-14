@@ -58,7 +58,9 @@ interface ApiMessage {
 
 export function baseUrlFor(settings: Settings): string {
   const trimmed = settings.baseUrl.trim().replace(/\/+$/, '');
-  return trimmed || providerById(settings.provider).baseUrl.replace(/\/+$/, '');
+  const base = trimmed || providerById(settings.provider).baseUrl.replace(/\/+$/, '');
+  // Users often paste the full endpoint; never build /chat/completions twice.
+  return base.replace(/\/chat\/completions$/i, '');
 }
 
 export function apiKeyFor(settings: Settings, keys: ApiKeyMap): string {
@@ -97,10 +99,15 @@ function workspaceBlock(files: WorkspaceFile[]): string {
   if (!files.length) return 'The workspace is empty.';
   let budget = 7000;
   const blocks: string[] = [];
+  const skipped: string[] = [];
   for (const file of files) {
+    const path = file.path ?? file.name;
     if (file.binary) {
-      const line = `--- ${file.path ?? file.name} (binary, ${file.mime ?? 'file'}, ${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB) ---`;
-      if (line.length > budget) break;
+      const line = `--- ${path} (binary, ${file.mime ?? 'file'}, ${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB) ---`;
+      if (line.length > budget) {
+        skipped.push(path);
+        continue;
+      }
       budget -= line.length;
       blocks.push(line);
       continue;
@@ -112,10 +119,20 @@ function workspaceBlock(files: WorkspaceFile[]): string {
       .filter(Boolean)
       .join('\n');
     if (!body) continue;
-    const clipped = body.length > 1800 ? `${body.slice(0, 1800)}\n…` : body;
-    if (clipped.length > budget) break;
+    const clipped =
+      body.length > 1800
+        ? `${body.slice(0, 1800)}\n… (truncated; use read_workspace_file to read the rest)`
+        : body;
+    if (clipped.length > budget) {
+      skipped.push(path);
+      continue;
+    }
     budget -= clipped.length;
-    blocks.push(`--- ${file.name} (owner: ${file.owner}) ---\n${clipped}`);
+    blocks.push(`--- ${path} (owner: ${file.owner}) ---\n${clipped}`);
+  }
+  // Never hide files silently: the model can still read them on demand.
+  if (skipped.length) {
+    blocks.push(`Not shown (context budget): ${skipped.join(', ')}. Use read_workspace_file to read any of them.`);
   }
   return blocks.join('\n\n') || 'The workspace is empty.';
 }
@@ -265,7 +282,11 @@ function systemPrompt(state: AppState, agent: Agent): string {
 
 function historyToApi(history: Message[]): ApiMessage[] {
   const messages: ApiMessage[] = [];
-  for (const message of history.slice(-24)) {
+  // Some providers reject a window that starts on an assistant turn.
+  const windowed = history.slice(-24);
+  const firstUser = windowed.findIndex((message) => message.from === 'me');
+  if (firstUser > 0) windowed.splice(0, firstUser);
+  for (const message of windowed) {
     if (message.kind === 'card') {
       if (message.card?.type === 'draft') {
         messages.push({
@@ -273,9 +294,15 @@ function historyToApi(history: Message[]): ApiMessage[] {
           content: `[Draft spec for ${message.card.draft.name}: ${message.card.draft.role}; tone ${message.card.draft.tone}]`,
         });
       } else if (message.card?.type === 'memory') {
+        // Never tell the model a suggested card was saved.
         messages.push({
           role: 'assistant',
-          content: `[Saved ${message.card.rows.length} facts to ${message.card.fileName}]`,
+          content:
+            message.card.status === 'saved'
+              ? `[Saved ${message.card.rows.length} facts to ${message.card.fileName}]`
+              : message.card.status === 'dismissed'
+                ? `[User dismissed a memory save for ${message.card.fileName}]`
+                : `[Memory save for ${message.card.fileName} is pending user approval — not saved yet]`,
         });
       } else if (message.card?.type === 'summary') {
         messages.push({
@@ -305,20 +332,27 @@ function historyToApi(history: Message[]): ApiMessage[] {
     if (!message.text?.trim() && !message.attachments?.length) continue;
     messages.push({
       role: message.from === 'me' ? 'user' : 'assistant',
-      content: message.text ?? '',
+      // Some providers reject an empty user message (attachment-only sends).
+      content: message.text?.trim() || (message.attachments?.length ? 'Sent an attachment' : ''),
     });
   }
   return messages;
 }
 
-/** Attaches at most two recent photos to the last user turn (vision models). */
-function withImages(history: Message[], apiMessages: ApiMessage[]): ApiMessage[] {
-  const recent = history
-    .filter((message) => message.from === 'me' && message.attachments?.some((a) => a.kind === 'image'))
-    .slice(-2)
-    .flatMap((message) => message.attachments ?? [])
-    .filter((attachment) => attachment.kind === 'image' && attachment.dataUri)
-    .slice(-2);
+/** Attaches at most two recent photos to the last user turn (vision models).
+ *  `visionImages` are data URIs resolved at send time from photos stored on
+ *  disk; old snapshots still carry dataUri on the attachment itself. */
+function withImages(history: Message[], apiMessages: ApiMessage[], visionImages?: string[]): ApiMessage[] {
+  const lastMeIndex = history.map((message) => message.from).lastIndexOf('me');
+  // Photos belong to the turn that sent them: never hoist an older message's
+  // photos onto a newer user turn.
+  if (lastMeIndex < 0 || lastMeIndex < history.length - 3) return apiMessages;
+  const recent = visionImages?.length
+    ? visionImages.slice(-2)
+    : (history[lastMeIndex].attachments ?? [])
+        .filter((attachment) => attachment.kind === 'image' && attachment.dataUri)
+        .map((attachment) => attachment.dataUri as string)
+        .slice(-2);
 
   if (!recent.length) return apiMessages;
 
@@ -328,20 +362,17 @@ function withImages(history: Message[], apiMessages: ApiMessage[]): ApiMessage[]
   const text = typeof lastUser.content === 'string' ? lastUser.content : '';
   lastUser.content = [
     { type: 'text', text: text || 'What do you make of this photo?' },
-    ...recent.map<ContentPart>((attachment) => ({
-      type: 'image_url',
-      image_url: { url: attachment.dataUri as string },
-    })),
+    ...recent.map<ContentPart>((url) => ({ type: 'image_url', image_url: { url } })),
   ];
   return apiMessages;
 }
 
-function initialMessages(state: AppState, agent: Agent, history: Message[]): ApiMessage[] {
+function initialMessages(state: AppState, agent: Agent, history: Message[], visionImages?: string[]): ApiMessage[] {
   const apiMessages: ApiMessage[] = [
     { role: 'system', content: systemPrompt(state, agent) },
     ...historyToApi(history),
   ];
-  return withImages(history, apiMessages);
+  return withImages(history, apiMessages, visionImages);
 }
 
 function errorFromResponse(status: number, body: string): LlmError {
@@ -370,6 +401,21 @@ function errorFromResponse(status: number, body: string): LlmError {
   return new LlmError(clipped || `Request failed (${status}).`, status);
 }
 
+const REQUEST_TIMEOUT_MS = 60_000;
+/** Max silence allowed once the reply has started streaming. */
+const STREAM_IDLE_TIMEOUT_MS = 45_000;
+const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
+
+function abortError(): Error {
+  const error = new Error('Aborted');
+  error.name = 'AbortError';
+  return error;
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 async function post(
   state: AppState,
   keys: ApiKeyMap,
@@ -380,19 +426,42 @@ async function post(
   const base = baseUrlFor(settings);
   if (!base) throw new LlmError('No endpoint URL configured.');
   const url = `${base}/chat/completions`;
-  try {
-    return await expoFetch(url, {
-      method: 'POST',
-      headers: headers(settings, keys, Boolean(payload.stream)),
-      body: JSON.stringify(payload),
-      signal,
-    });
-  } catch (error) {
-    if ((error as Error)?.name === 'AbortError') throw error;
-    throw new LlmError(
-      `Could not reach ${base}. Check the network and the endpoint URL.`,
-    );
+  let lastError: Error | null = null;
+  // Two retries for rate limits and transient server/network failures, plus a
+  // watchdog so a stalled provider cannot hang the turn forever.
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (signal?.aborted) throw abortError();
+    const controller = new AbortController();
+    const onAbort = () => controller.abort();
+    signal?.addEventListener('abort', onAbort);
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const response = await expoFetch(url, {
+        method: 'POST',
+        headers: headers(settings, keys, Boolean(payload.stream)),
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (RETRYABLE_STATUS.has(response.status) && attempt < 2) {
+        await response.text().catch(() => undefined);
+        await delay(700 * (attempt + 1));
+        continue;
+      }
+      return response;
+    } catch (error) {
+      const aborted = (error as Error)?.name === 'AbortError';
+      if (aborted && signal?.aborted) throw error;
+      lastError = aborted
+        ? new LlmError(`No response from ${base} within 60s. Check the network and the endpoint URL.`)
+        : new LlmError(`Could not reach ${base}. Check the network and the endpoint URL.`);
+      if (attempt >= 2) break;
+      await delay(700 * (attempt + 1));
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', onAbort);
+    }
   }
+  throw lastError ?? new LlmError('Could not reach the provider.');
 }
 
 function textFromCompletion(json: any): string {
@@ -406,33 +475,58 @@ function textFromCompletion(json: any): string {
   return '';
 }
 
+async function nonStreamingFull(
+  state: AppState,
+  keys: ApiKeyMap,
+  payload: Record<string, unknown>,
+  signal?: AbortSignal,
+): Promise<{ text: string; calls: ToolCall[] }> {
+  const response = await post(state, keys, { ...payload, stream: false }, signal);
+  const body = await response.text();
+  if (!response.ok) throw errorFromResponse(response.status, body);
+  try {
+    const json = JSON.parse(body);
+    const message = json?.choices?.[0]?.message;
+    const calls: ToolCall[] = Array.isArray(message?.tool_calls)
+      ? message.tool_calls
+          .filter((call: any) => call?.function?.name)
+          .map((call: any, index: number) => ({
+            id: call.id || `call-${index}-${Date.now()}`,
+            name: call.function.name,
+            arguments:
+              typeof call.function.arguments === 'string'
+                ? call.function.arguments
+                : JSON.stringify(call.function.arguments ?? {}),
+          }))
+      : [];
+    return { text: textFromCompletion(json), calls };
+  } catch {
+    throw new LlmError('The provider returned an unreadable response.');
+  }
+}
+
 async function nonStreaming(
   state: AppState,
   keys: ApiKeyMap,
   payload: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<string> {
-  const response = await post(state, keys, { ...payload, stream: false }, signal);
-  const body = await response.text();
-  if (!response.ok) throw errorFromResponse(response.status, body);
-  try {
-    return textFromCompletion(JSON.parse(body));
-  } catch {
-    throw new LlmError('The provider returned an unreadable response.');
-  }
+  return (await nonStreamingFull(state, keys, payload, signal)).text;
 }
 
-function parseChunk(buffer: string): { events: string[]; rest: string } {
-  const parts = buffer.split('\n\n');
+export function parseChunk(buffer: string): { events: string[]; rest: string } {
+  // Normalize CRLF (Windows-ish proxies) so events flush live, not at the end.
+  const normalized = buffer.replace(/\r\n/g, '\n');
+  const parts = normalized.split('\n\n');
   const rest = parts.pop() ?? '';
   const events: string[] = [];
   for (const part of parts) {
-    for (const line of part.split('\n')) {
-      if (line.startsWith('data:')) {
-        const data = line.slice(5).trim();
-        if (data) events.push(data);
-      }
-    }
+    // One event may carry several `data:` lines; the SSE spec joins them.
+    const dataLines = part
+      .split('\n')
+      .filter((line) => line.startsWith('data:'))
+      .map((line) => line.slice(5).trim());
+    if (dataLines.length) events.push(dataLines.join('\n'));
   }
   return { events, rest };
 }
@@ -449,78 +543,102 @@ async function streamOnce(
   signal: AbortSignal | undefined,
   onDelta: (delta: string) => void,
 ): Promise<StreamOnceResult> {
-  const response = await post(state, keys, payload, signal);
-  if (!response.ok) {
-    const body = await response.text();
-    throw errorFromResponse(response.status, body);
-  }
-
-  if (!response.body) {
-    const body = await response.text();
-    const text = body.includes('data:') ? body : textFromCompletion(JSON.parse(body));
-    onDelta(text);
-    return { text, calls: [] };
-  }
-
-  const reader = response.body.getReader();
-  const decoder = new TextDecoder();
-  const pending = new Map<number, { id: string; name: string; arguments: string }>();
-  let buffer = '';
-  let full = '';
-
-  const consume = (event: string) => {
-    if (event === '[DONE]') return;
-    try {
-      const json = JSON.parse(event);
-      const choice = json?.choices?.[0];
-      const delta = choice?.delta?.content ?? choice?.message?.content ?? '';
-      if (typeof delta === 'string' && delta) {
-        full += delta;
-        onDelta(delta);
-      }
-      const toolDeltas = choice?.delta?.tool_calls ?? choice?.message?.tool_calls;
-      if (Array.isArray(toolDeltas)) {
-        toolDeltas.forEach((toolCall: any, fallbackIndex: number) => {
-          const index = typeof toolCall.index === 'number' ? toolCall.index : fallbackIndex;
-          const entry = pending.get(index) ?? { id: '', name: '', arguments: '' };
-          if (toolCall.id) entry.id = toolCall.id;
-          if (toolCall.function?.name) entry.name += toolCall.function.name;
-          if (toolCall.function?.arguments) entry.arguments += toolCall.function.arguments;
-          pending.set(index, entry);
-        });
-      }
-    } catch {
-      // Keep-alive or partial JSON; ignore.
-    }
+  // post() only guards until the response HEADERS arrive: a connection that
+  // dies mid-body would leave reader.read() pending forever. The stream body
+  // gets its own idle watchdog, bumped on every chunk.
+  const idle = new AbortController();
+  const onOuterAbort = () => idle.abort();
+  signal?.addEventListener('abort', onOuterAbort);
+  let idleTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => idle.abort(), STREAM_IDLE_TIMEOUT_MS);
+  const bumpIdle = () => {
+    if (idleTimer) clearTimeout(idleTimer);
+    idleTimer = setTimeout(() => idle.abort(), STREAM_IDLE_TIMEOUT_MS);
   };
-
   try {
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true });
-      const { events, rest } = parseChunk(buffer);
-      buffer = rest;
-      events.forEach(consume);
+    const response = await post(state, keys, payload, idle.signal);
+    if (!response.ok) {
+      const body = await response.text();
+      throw errorFromResponse(response.status, body);
     }
-    if (buffer.includes('data:')) {
-      const { events } = parseChunk(`${buffer}\n\n`);
-      events.forEach(consume);
+
+    if (!response.body) {
+      const body = await response.text();
+      const text = body.includes('data:') ? body : textFromCompletion(JSON.parse(body));
+      onDelta(text);
+      return { text, calls: [] };
     }
+
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    const pending = new Map<number, { id: string; name: string; arguments: string }>();
+    let buffer = '';
+    let full = '';
+
+    const consume = (event: string) => {
+      if (event === '[DONE]') return;
+      try {
+        const json = JSON.parse(event);
+        const choice = json?.choices?.[0];
+        const delta = choice?.delta?.content ?? choice?.message?.content ?? '';
+        if (typeof delta === 'string' && delta) {
+          full += delta;
+          onDelta(delta);
+        }
+        const toolDeltas = choice?.delta?.tool_calls ?? choice?.message?.tool_calls;
+        if (Array.isArray(toolDeltas)) {
+          toolDeltas.forEach((toolCall: any, fallbackIndex: number) => {
+            const index = typeof toolCall.index === 'number' ? toolCall.index : fallbackIndex;
+            const entry = pending.get(index) ?? { id: '', name: '', arguments: '' };
+            if (toolCall.id) entry.id = toolCall.id;
+            if (toolCall.function?.name) entry.name += toolCall.function.name;
+            if (toolCall.function?.arguments) entry.arguments += toolCall.function.arguments;
+            pending.set(index, entry);
+          });
+        }
+      } catch {
+        // Keep-alive or partial JSON; ignore.
+      }
+    };
+
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        bumpIdle();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        const { events, rest } = parseChunk(buffer);
+        buffer = rest;
+        events.forEach(consume);
+      }
+      if (buffer.includes('data:')) {
+        const { events } = parseChunk(`${buffer}\n\n`);
+        events.forEach(consume);
+      }
+    } finally {
+      reader.releaseLock();
+    }
+
+    const calls: ToolCall[] = [...pending.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .filter(([, entry]) => entry.name)
+      .map(([index, entry]) => ({
+        id: entry.id || `call-${index}-${Date.now()}`,
+        name: entry.name,
+        arguments: entry.arguments || '{}',
+      }));
+
+    return { text: full, calls };
+  } catch (error) {
+    if ((error as Error)?.name === 'AbortError' && !signal?.aborted && idle.signal.aborted) {
+      throw new LlmError(
+        `The reply stalled - the provider sent nothing for ${STREAM_IDLE_TIMEOUT_MS / 1000}s. Check the connection and try again.`,
+      );
+    }
+    throw error;
   } finally {
-    reader.releaseLock();
+    if (idleTimer) clearTimeout(idleTimer);
+    signal?.removeEventListener('abort', onOuterAbort);
   }
-
-  const calls: ToolCall[] = [...pending.entries()]
-    .sort((a, b) => a[0] - b[0])
-    .filter(([, entry]) => entry.name)
-    .map(([index, entry]) => ({
-      id: entry.id || `call-${index}-${Date.now()}`,
-      name: entry.name,
-      arguments: entry.arguments || '{}',
-    }));
-
-  return { text: full, calls };
 }
 
 /**
@@ -540,12 +658,14 @@ export async function streamReply(params: {
   /** Called when streamed narration is discarded because the round used tools. */
   onReset?: () => void;
   maxRounds?: number;
+  /** Data URIs of photos for this turn (stored on disk, resolved at send time). */
+  visionImages?: string[];
 }): Promise<string> {
   const { state, keys, agent, history, signal, onDelta, onToolSteps, onReset } = params;
   const maxRounds = params.maxRounds ?? DEFAULT_MAX_ROUNDS;
   const { settings } = state;
   let tools = params.tools;
-  const messages = initialMessages(state, agent, history);
+  const messages = initialMessages(state, agent, history, params.visionImages);
   const steps: ToolStep[] = [];
   const effectiveModel =
     state.settings.agentModels[agent.id] || agent.model || settings.model;
@@ -585,13 +705,58 @@ export async function streamReply(params: {
       throw error;
     }
 
+    const runCalls = async (calls: ToolCall[], assistantText: string) => {
+      messages.push({
+        role: 'assistant',
+        content: assistantText || null,
+        tool_calls: calls.map((call) => ({
+          id: call.id,
+          type: 'function' as const,
+          function: { name: call.name, arguments: call.arguments },
+        })),
+      });
+
+      // Images from tool results are queued and appended AFTER every tool
+      // message: OpenAI-compatible APIs require tool messages to directly
+      // follow the assistant tool_calls message.
+      const imageTurns: ApiMessage[] = [];
+      for (const call of calls) {
+        const outcome = await tools!.run(call);
+        steps.push(outcome.step);
+        onToolSteps?.([...steps]);
+        messages.push({
+          role: 'tool',
+          tool_call_id: call.id,
+          name: call.name,
+          content: outcome.content,
+        });
+        // Vision tool results (view_workspace_image): a user turn carrying the
+        // downscaled image(s) just seen, so the next round can look at them.
+        if (outcome.images?.length) {
+          imageTurns.push({
+            role: 'user',
+            content: [
+              { type: 'text', text: `Image(s) from ${call.name}:` },
+              ...outcome.images.slice(0, 4).map<ContentPart>((url) => ({ type: 'image_url', image_url: { url } })),
+            ],
+          });
+        }
+      }
+      messages.push(...imageTurns);
+    };
+
     if (!tools || result.calls.length === 0) {
       text += result.text;
       if (!text.trim()) {
-        // Some gateways ignore stream:true; retry once as a normal request.
-        const fallback = await nonStreaming(state, keys, { ...payload, stream: false }, signal);
-        onDelta(fallback);
-        return fallback;
+        // Some gateways ignore stream:true; retry as a normal request,
+        // including any tool calls it returns.
+        const fallback = await nonStreamingFull(state, keys, { ...payload, stream: false }, signal);
+        if (tools && fallback.calls.length) {
+          await runCalls(fallback.calls, fallback.text);
+          continue;
+        }
+        onDelta(fallback.text);
+        return fallback.text;
       }
       return text;
     }
@@ -601,39 +766,7 @@ export async function streamReply(params: {
     // it from the bubble; the tool-activity card shows what actually happened.
     if (result.text.trim() && onReset) onReset();
 
-    messages.push({
-      role: 'assistant',
-      content: result.text || null,
-      tool_calls: result.calls.map((call) => ({
-        id: call.id,
-        type: 'function' as const,
-        function: { name: call.name, arguments: call.arguments },
-      })),
-    });
-
-    for (const call of result.calls) {
-      const outcome = await tools.run(call);
-      steps.push(outcome.step);
-      onToolSteps?.([...steps]);
-      messages.push({
-        role: 'tool',
-        tool_call_id: call.id,
-        name: call.name,
-        content: outcome.content,
-      });
-      // Vision tool results (view_workspace_image): append a user turn carrying
-      // the downscaled image(s) just seen, so the next round can look at them.
-      // ContentPart[] is valid on the user role for OpenAI-compatible APIs.
-      if (outcome.images?.length) {
-        messages.push({
-          role: 'user',
-          content: [
-            { type: 'text', text: `Image(s) from ${call.name}:` },
-            ...outcome.images.slice(0, 4).map<ContentPart>((url) => ({ type: 'image_url', image_url: { url } })),
-          ],
-        });
-      }
-    }
+    await runCalls(result.calls, result.text);
   }
 
   return (
@@ -660,9 +793,10 @@ async function complete(
   keys: ApiKeyMap,
   messages: ApiMessage[],
   maxTokens: number,
+  model?: string,
 ): Promise<string> {
   const payload = {
-    model: state.settings.model,
+    model: model || state.settings.model,
     messages,
     temperature: 0.3,
     max_tokens: maxTokens,
@@ -702,6 +836,7 @@ export async function extractMemory(
       },
     ],
     320,
+    state.settings.agentModels[agent.id] || agent.model || state.settings.model,
   );
   const parsed = extractJson(raw);
   if (!parsed || parsed.save !== true) return null;
@@ -752,6 +887,7 @@ export async function summarizeHistory(
       { role: 'user', content: transcript },
     ],
     400,
+    state.settings.agentModels[agent.id] || agent.model || state.settings.model,
   ).catch(() => '');
   return raw.trim();
 }

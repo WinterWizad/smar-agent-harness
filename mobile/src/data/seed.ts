@@ -447,6 +447,7 @@ export function createSeedState(): AppState {
     },
     dismissedCards: [],
     mcpServers: [],
+    scheduledJobs: [],
     settings: {
       theme: 'light',
       length: 'Balanced',
@@ -460,6 +461,9 @@ export function createSeedState(): AppState {
       writes: true,
       confirm: false,
       soundEnabled: true,
+      omniEffects: true,
+      deviceMode: false,
+      energy: 'green',
       agentModels: {},
       customModels: [],
     },

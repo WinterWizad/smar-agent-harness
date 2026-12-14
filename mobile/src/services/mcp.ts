@@ -68,7 +68,7 @@ export function findCachedTool(cfg: McpServerConfig, tool: string): McpToolCache
 
 // ---------------------------------------------------------------- URL safety
 
-function isPrivateHost(hostname: string): boolean {
+export function isPrivateHost(hostname: string): boolean {
   const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
   if (host === '::1' || host === '0.0.0.0') return true;
@@ -82,6 +82,15 @@ function isPrivateHost(hostname: string): boolean {
     if (n >= 16 && n <= 31) return true;
   }
   if (/^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(host)) return true; // CGNAT 100.64/10
+  // IPv6 forms: loopback/unspecified, link-local fe80::/10, ULA fc00::/7,
+  // and IPv4-mapped addresses that hide a private v4 address.
+  if (host.includes(':')) {
+    if (host === '::1' || host === '::') return true;
+    if (/^fe[89ab][0-9a-f]:/i.test(host)) return true;
+    if (/^f[cd][0-9a-f]{2}:/i.test(host)) return true;
+    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(host);
+    if (mapped) return isPrivateHost(mapped[1]);
+  }
   return false;
 }
 
@@ -125,6 +134,7 @@ export interface McpCallResult {
 }
 
 interface JsonRpcResponse {
+  id?: number | string;
   result?: any;
   error?: { code?: number; message?: string };
 }
@@ -164,46 +174,75 @@ export class McpClient {
   private async rpc(payload: Record<string, unknown>): Promise<JsonRpcResponse | null> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-    let res: Response;
+    const timeoutError = () => new Error(`${this.cfg.name} timed out after 30s at ${this.cfg.url}`);
     try {
-      res = await fetch(this.url().toString(), {
-        method: 'POST',
-        headers: this.headers(),
-        body: JSON.stringify(payload),
-        signal: controller.signal,
-      });
-    } catch (error) {
-      clearTimeout(timer);
-      if ((error as Error)?.name === 'AbortError') {
-        throw new Error(`${this.cfg.name} timed out after 30s at ${this.cfg.url}`);
+      let res: Response;
+      try {
+        res = await fetch(this.url().toString(), {
+          method: 'POST',
+          headers: this.headers(),
+          body: JSON.stringify(payload),
+          signal: controller.signal,
+        });
+      } catch (error) {
+        if ((error as Error)?.name === 'AbortError') throw timeoutError();
+        throw new Error(`Could not reach ${this.cfg.name} (${this.cfg.url}): ${(error as Error)?.message ?? 'network error'}`);
       }
-      throw new Error(`Could not reach ${this.cfg.name} (${this.cfg.url}): ${(error as Error)?.message ?? 'network error'}`);
-    }
-    clearTimeout(timer);
 
-    const sid = res.headers.get('mcp-session-id');
-    if (sid) this.sessionId = sid;
+      const sid = res.headers.get('mcp-session-id');
+      if (sid) this.sessionId = sid;
 
-    if (res.status === 401 || res.status === 403) {
-      throw new Error(
-        `MCP server ${this.cfg.url.replace(/^https?:\/\//, '').split('/')[0]} returned HTTP ${res.status}. ` +
-          'It may need sign-in (OAuth/API key) in Settings.',
-      );
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(
+          `MCP server ${this.cfg.url.replace(/^https?:\/\//, '').split('/')[0]} returned HTTP ${res.status}. ` +
+            'It may need sign-in (OAuth/API key) in Settings.',
+        );
+      }
+      if (res.status === 202) return null; // accepted notification, no body
+      if (!res.ok) {
+        throw new Error(`MCP server returned HTTP ${res.status} from ${this.cfg.url}`);
+      }
+      // The timer must stay armed until the BODY is read too: a server can
+      // send headers and then stall forever.
+      const text = await res.text();
+      if (!text.trim()) return null;
+      const candidates = parseRpcCandidates(text);
+      const wanted = (payload as { id?: unknown }).id;
+      const parsed =
+        (wanted !== undefined
+          ? candidates.find((candidate) => candidate.id === wanted)
+          : undefined) ??
+        candidates[candidates.length - 1] ??
+        null;
+      if (!parsed) {
+        throw new Error(`MCP server ${this.cfg.url} returned an unreadable response.`);
+      }
+      return parsed;
+    } catch (error) {
+      if ((error as Error)?.name === 'AbortError') throw timeoutError();
+      throw error;
+    } finally {
+      clearTimeout(timer);
     }
-    if (res.status === 202) return null; // accepted notification, no body
-    if (!res.ok) {
-      throw new Error(`MCP server returned HTTP ${res.status} from ${this.cfg.url}`);
-    }
-    const text = await res.text();
-    if (!text.trim()) return null;
-    const parsed = parseRpcBody(text);
-    if (!parsed) {
-      throw new Error(`MCP server ${this.cfg.url} returned an unreadable response.`);
-    }
-    return parsed;
   }
 
   private async request<T = any>(method: string, params?: Record<string, unknown>): Promise<T> {
+    try {
+      return await this.requestOnce<T>(method, params);
+    } catch (error) {
+      // A restarted server forgets our session id and answers 404/410. Without
+      // this retry every later call would fail until the app restarts.
+      if (this.sessionId && /HTTP (404|410)/.test((error as Error)?.message ?? '')) {
+        this.sessionId = null;
+        this.initialized = false;
+        await this.initialize();
+        return await this.requestOnce<T>(method, params);
+      }
+      throw error;
+    }
+  }
+
+  private async requestOnce<T = any>(method: string, params?: Record<string, unknown>): Promise<T> {
     const id = Math.floor(Math.random() * 1e9);
     const body = await this.rpc({ jsonrpc: '2.0', id, method, ...(params ? { params } : {}) });
     if (body?.error) {
@@ -271,29 +310,36 @@ export class McpClient {
 // ---------------------------------------------------------------- parsing
 
 /** Streamable HTTP servers may answer with plain JSON or an SSE stream. */
-export function parseRpcBody(text: string): JsonRpcResponse | null {
+/** Every JSON-RPC payload in a response body (JSON or SSE), in order. */
+export function parseRpcCandidates(text: string): JsonRpcResponse[] {
   const trimmed = text.trim();
-  if (trimmed.startsWith('{')) {
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
     try {
-      return JSON.parse(trimmed) as JsonRpcResponse;
+      const parsed = JSON.parse(trimmed);
+      return (Array.isArray(parsed) ? parsed : [parsed]).filter(
+        (item): item is JsonRpcResponse => Boolean(item) && typeof item === 'object',
+      );
     } catch {
-      return null;
+      return [];
     }
   }
-  // SSE: take the last `data:` payload that parses (event streams may carry
-  // notifications before the response).
-  let last: JsonRpcResponse | null = null;
+  const out: JsonRpcResponse[] = [];
   for (const line of trimmed.split(/\r?\n/)) {
     const m = /^data:\s*(.*)$/.exec(line.trim());
     if (!m) continue;
     try {
       const parsed = JSON.parse(m[1]) as JsonRpcResponse;
-      if (parsed && typeof parsed === 'object') last = parsed;
+      if (parsed && typeof parsed === 'object') out.push(parsed);
     } catch {
       /* partial/heartbeat line — ignore */
     }
   }
-  return last;
+  return out;
+}
+
+export function parseRpcBody(text: string): JsonRpcResponse | null {
+  const candidates = parseRpcCandidates(text);
+  return candidates[candidates.length - 1] ?? null;
 }
 
 export function contentToResult(result: any): McpCallResult {

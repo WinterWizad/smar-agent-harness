@@ -12,12 +12,13 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#E6F4FE",
+        "backgroundColor": "#f5f5f5",
         "foregroundImage": "./assets/android-icon-foreground.png",
         "backgroundImage": "./assets/android-icon-background.png",
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
+      "edgeToEdgeEnabled": true,
       "package": "com.smar.harness"
     },
     "web": {
@@ -25,6 +26,7 @@
     },
     "plugins": [
       "expo-secure-store",
+      "expo-notifications",
       "expo-splash-screen",
       [
         "expo-image-picker",
@@ -33,7 +35,14 @@
           "cameraPermission": "SMAR uses the camera for photos you send to your agent."
         }
       ],
-      "expo-audio"
+      "expo-audio",
+      "expo-background-task",
+      [
+        "expo-navigation-bar",
+        {
+          "enforceContrast": false
+        }
+      ]
     ],
     "scheme": "smar",
     "backgroundColor": "#ffffff"

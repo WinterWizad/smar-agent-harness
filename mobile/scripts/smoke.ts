@@ -19,7 +19,9 @@ import {
   scopedWritePath,
 } from '../src/lib/actions';
 import { applyCompaction, estimateTokens, localSummary } from '../src/lib/sessions';
+import { isJobDue, jobStatus, parseTimeOfDay, recordAttempt, MAX_ATTEMPTS } from '../src/lib/jobs';
 import { draftFromSpec, heuristicSpec } from '../src/services/builder';
+import { parseChunk } from '../src/services/llm';
 import { createToolRunner } from '../src/services/tools';
 import { createServer } from 'node:http';
 import type { Message } from '../src/types';
@@ -102,6 +104,23 @@ async function main() {
   assert.equal(compacted[0].card?.type, 'summary');
   assert.equal(compacted[0].card?.type === 'summary' && compacted[0].card.archivedCount, 14);
   assert.deepEqual(compacted.slice(1).map((item) => item.id), many.slice(-6).map((item) => item.id));
+  // Pending approval cards are the only UI for those actions: compaction keeps them.
+  const pendingMemory: Message = {
+    id: 'pending-memory', from: 'agent', kind: 'card', at: now + 5, sessionId: 's-1',
+    card: { type: 'memory', title: 'Approval needed', fileName: 'x.md', rows: [], status: 'suggested' },
+  };
+  const manyWithPending = [...many.slice(0, 10), pendingMemory, ...many.slice(10)];
+  const compactedPending = applyCompaction(manyWithPending, 'summary');
+  assert.ok(compactedPending.some((item) => item.id === 'pending-memory'), 'pending approval survives compaction');
+  // A previous summary is carried into the next one instead of vanishing.
+  assert.equal(applyCompaction(compacted, 'second summary')[0].card?.type, 'summary');
+  assert.match(localSummary(compacted), /Earlier:/, 'summary card text is summarized again');
+  // SSE parser: CRLF separators and multi-line data events.
+  assert.deepEqual(parseChunk('data: {"a":1}\r\n\r\n').events, ['{"a":1}']);
+  assert.deepEqual(parseChunk('data: line1\ndata: line2\n\n').events, ['line1\nline2']);
+  const partialEvent = parseChunk('data: {"a"');
+  assert.deepEqual(partialEvent.events, [], 'partial event stays buffered');
+  assert.equal(partialEvent.rest, 'data: {"a"');
 
   // --- Folder-level reads (readFolders) + explicit reads isolation -----
   // Default (reads undefined): root shared readable, other folders hidden.
@@ -188,6 +207,88 @@ async function main() {
     assert.equal(del.deletes.length, 1, 'confirmation card requested');
     assert.ok(fileAtPath(state, `${agentFolder(agent)}/profile-copy.md`), 'file still present until user approves');
     assert.match(del.content, /NOT deleted/);
+    // Notifications: immediate send and a scheduled reminder (native module
+    // stubbed). A bad date is refused instead of scheduling nonsense.
+    const notified = await runTool('send_notification', { title: 'Build finished', body: 'The APK is ready.' });
+    assert.equal(notified.step.ok, true, notified.content);
+    const scheduled = await runTool('schedule_reminder', {
+      title: 'Standup',
+      body: 'Join the call',
+      when: new Date(Date.now() + 3_600_000).toISOString(),
+    });
+    assert.equal(scheduled.step.ok, true, scheduled.content);
+    const badDate = await runTool('schedule_reminder', { title: 'Nope', body: 'x', when: 'tomorrowish' });
+    assert.equal(badDate.step.ok, false);
+    assert.match(badDate.content, /not a valid date/i);
+    const pastDate = await runTool('schedule_reminder', {
+      title: 'Late',
+      body: 'x',
+      when: new Date(Date.now() - 60_000).toISOString(),
+    });
+    assert.equal(pastDate.step.ok, false);
+    assert.match(pastDate.content, /past/i);
+    // A recurring reminder takes only the clock time: a past date is fine.
+    const daily = await runTool('schedule_reminder', {
+      title: 'Stretch',
+      body: 'Every morning',
+      when: '2026-12-14T08:00:00',
+      repeat: 'daily',
+    });
+    assert.equal(daily.step.ok, true, daily.content);
+    assert.match(daily.content, /every day/);
+    // ---- daily jobs: "done by end of day", retried, tracked (lib/jobs) ----
+    {
+      const H = 3_600_000;
+      const DAY = 24 * H;
+      const at = (h: number, m = 0) => new Date(2026, 11, 14, h, m).getTime();
+      const job = { id: 'job-1', agentId: 'fashion', prompt: 'x', hour: 9, minute: 0, enabled: true, createdAt: at(9, 0) - 3 * DAY };
+      // Ran yesterday: idle until today's 09:00, then due again.
+      assert.equal(isJobDue({ ...job, lastDoneAt: at(9, 5) - DAY }, at(8, 59)), false, 'not due before its time');
+      assert.equal(isJobDue({ ...job, lastDoneAt: at(9, 5) - DAY }, at(9, 1)), true, 'due after its time');
+      // A brand-new job does not back-run yesterday's cycle.
+      assert.equal(isJobDue({ ...job, createdAt: at(8, 0) }, at(8, 59)), false, 'new job waits for its first cycle');
+      // Finished yesterday: today's cycle only starts at 09:00.
+      assert.equal(isJobDue({ ...job, lastDoneAt: at(9, 30) - DAY }, at(8, 0)), false);
+      // Missed yesterday entirely: still due this morning (catch-up).
+      assert.equal(isJobDue({ ...job, lastDoneAt: at(9, 30) - 2 * DAY }, at(8, 0)), true);
+      // Done today: not due again until tomorrow.
+      assert.equal(isJobDue({ ...job, lastDoneAt: at(9, 5) }, at(14, 0)), false);
+      // Retry cooldown: a fresh failure waits, an old one may retry.
+      assert.equal(isJobDue({ ...job, lastAttemptAt: at(9, 10) }, at(9, 30)), false, 'cooldown holds');
+      assert.equal(isJobDue({ ...job, lastAttemptAt: at(9, 10) }, at(10, 5)), true, 'cooldown passed');
+      // Attempt cap: after MAX_ATTEMPTS failures the cycle waits for tomorrow.
+      const capped = { ...job, attempts: MAX_ATTEMPTS, attemptsCycle: at(9, 0), lastAttemptAt: at(9, 10) };
+      assert.equal(isJobDue(capped, at(11, 0)), false, 'capped');
+      assert.equal(jobStatus(capped, at(11, 0)), 'failed');
+      // A recordAttempt resets the counter when a new cycle begins.
+      const next = recordAttempt({ ...capped, attemptsCycle: at(9, 0) - DAY }, at(10, 30), { ok: true, result: 'done' });
+      assert.equal(next.attempts, 1, 'attempts reset per cycle');
+      assert.ok(next.lastDoneAt, 'success marks done');
+      assert.equal(jobStatus({ ...job, ...next } as typeof job, at(10, 30)), 'done');
+      assert.equal(jobStatus({ ...job, enabled: false }, at(10, 30)), 'off');
+      assert.equal(jobStatus({ ...job, attempts: 1, attemptsCycle: at(9, 0), lastAttemptAt: at(9, 30) }, at(10, 0)), 'retrying');
+      assert.equal(parseTimeOfDay('09:00')?.hour, 9);
+      assert.equal(parseTimeOfDay('9:05')?.minute, 5);
+      assert.equal(parseTimeOfDay('24:00'), null);
+      assert.equal(parseTimeOfDay('0900'), null);
+    }
+    // Daily-job tools: create, list, edit in place, cancel.
+    const createdJob = await runTool('schedule_daily_job', { prompt: 'Stretch for 5 minutes', time: '07:30' });
+    assert.equal(createdJob.step.ok, true, createdJob.content);
+    const jobId = /job-[\w-]+/.exec(createdJob.content)?.[0];
+    assert.ok(jobId, `job id in: ${createdJob.content}`);
+    const jobList = await runTool('list_scheduled_jobs', {});
+    assert.match(jobList.content, /07:30/);
+    const editedJob = await runTool('update_scheduled_job', { id: jobId!, time: '08:15', enabled: false });
+    assert.equal(editedJob.step.ok, true, editedJob.content);
+    assert.match(editedJob.content, /08:15/);
+    assert.match(editedJob.content, /paused/);
+    const badEdit = await runTool('update_scheduled_job', { id: jobId!, time: '25:00' });
+    assert.equal(badEdit.step.ok, false);
+    const cancelledJob = await runTool('cancel_scheduled_job', { id: jobId! });
+    assert.equal(cancelledJob.step.ok, true, cancelledJob.content);
+    const cancelAgain = await runTool('cancel_scheduled_job', { id: jobId! });
+    assert.equal(cancelAgain.step.ok, false);
     console.log('TOOL CHECKS OK');
     // view_workspace_image: readable stored image attaches a data URI;
     // text and unreadable images are refused with no images attached.
@@ -312,6 +413,50 @@ async function main() {
     assert.equal(senkuEdit.step.ok, false);
     assert.notEqual(builder.tone, 'chaotic');
     console.log('SELF CHECKS OK');
+
+    // ---- Regression checks for the 2026-12-13 audit fixes ----
+    // move honors the write gate (it used to ignore it).
+    const gatedMoveRunner = createToolRunner({
+      state, agent, allowWrites: false, confirmWrites: false, suggestSave: () => {},
+    });
+    const gatedMove = await gatedMoveRunner.run({
+      id: 'gate-move', name: 'move_workspace_file',
+      arguments: JSON.stringify({ from: `${agentFolder(agent)}/worn-log.md`, to: `${agentFolder(agent)}/moved-log.md` }),
+    });
+    assert.equal(gatedMove.step.ok, false, 'move blocked when writes are off');
+    assert.ok(!fileAtPath(state, `${agentFolder(agent)}/moved-log.md`), 'nothing moved');
+    // update_self mutates the agent in the working state even when the runner
+    // was constructed with an older copy of that agent.
+    const olderCopy = { ...agent };
+    const copyRunner = createToolRunner({
+      state, agent: olderCopy, allowWrites: true, confirmWrites: false, suggestSave: () => {},
+    });
+    await copyRunner.run({
+      id: 'self-copy', name: 'update_self', arguments: JSON.stringify({ tone: 'patient' }),
+    });
+    assert.equal(agent.tone, 'patient', 'working-state agent updated, not only the passed copy');
+    // A confirmed append card carries the line so approval appends, not replaces.
+    let appendCard: { appendToNotes?: string } | null = null;
+    const appendRunner = createToolRunner({
+      state, agent, allowWrites: true, confirmWrites: true,
+      suggestSave: (input) => { appendCard = input; },
+    });
+    await appendRunner.run({
+      id: 'log-card', name: 'append_workspace_log',
+      arguments: JSON.stringify({ file: 'worn-log.md', entry: 'red saree' }),
+    });
+    assert.ok(appendCard?.appendToNotes?.includes('red saree'), 'append card carries the line');
+    // A confirmed self-refinement card carries the persona patch.
+    let selfCard: { agentPatch?: { role?: string } } | null = null;
+    const selfCardRunner = createToolRunner({
+      state, agent, allowWrites: true, confirmWrites: true,
+      suggestSave: (input) => { selfCard = input; },
+    });
+    await selfCardRunner.run({
+      id: 'self-card', name: 'update_self', arguments: JSON.stringify({ role: 'Patient helper' }),
+    });
+    assert.equal(selfCard?.agentPatch?.role, 'Patient helper', 'self card carries the persona change');
+    console.log('AUDIT REGRESSION CHECKS OK');
   }
 
   // ---- MCP: fake local server, Senku adds it, ordinary agent is gated ----

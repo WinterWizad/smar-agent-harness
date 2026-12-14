@@ -237,9 +237,12 @@ export function normalizePath(raw: string): string {
     .replace(/\\/g, '/')
     .split('/')
     .map((part) => part.trim().replace(SAFE_SEGMENT, '').replace(/\s+/g, '-'))
-    .filter(Boolean)
-    .slice(-3);
-  return parts.join('/');
+    // Drop traversal segments entirely: the workspace is logical, so `..`
+    // can only ever confuse folder scoping.
+    .filter((part) => part && part !== '.' && part !== '..');
+  // Keep the top folder (confinement depends on it) and the last two levels.
+  const limited = parts.length > 3 ? [parts[0], ...parts.slice(-2)] : parts;
+  return limited.join('/');
 }
 
 export function pathName(path: string): string {
@@ -301,6 +304,9 @@ export function ensureFile(
   } else if (!path.includes('/') || top.toLowerCase() === folder.toLowerCase()) {
     path = path.includes('/') ? path : `${folder}/${path}`;
   }
+  // Never create a file inside another agent's folder on their behalf:
+  // confinement is enforced here too, not only at the write tool.
+  path = scopedWritePath(agent.id, path) ?? `${folder}/${pathName(path)}`;
   const scopedFolder = path;
   const existingInFolder = fileAtPath(state, scopedFolder);
   const existing = existingInFolder ?? fileAtPath(state, path);
@@ -453,12 +459,17 @@ export function renameFile(
 ): { ok: true; name: string } | { ok: false; error: string } {
   const file = fileById(state, fileId);
   if (!file) return { ok: false, error: 'That file no longer exists.' };
-  let base = normalizePath(rawName).toLowerCase();
-  if (!base) return { ok: false, error: 'Give the file a name.' };
-  const hasExtension = /\.[a-z0-9]{1,6}$/i.test(pathName(base));
+  const cleaned = normalizePath(rawName);
+  if (!cleaned) return { ok: false, error: 'Give the file a name.' };
+  // A bare name renames IN PLACE: it must not silently move the file to the
+  // workspace root (where its owner could no longer reach it).
+  const currentFolder = pathFolder(filePath(file));
+  let target = cleaned.includes('/') || !currentFolder ? cleaned : `${currentFolder}/${pathName(cleaned)}`;
+  const base = pathName(target);
   // Text notes keep the .md convention; binaries keep whatever they had.
-  if (!hasExtension && !file.binary) base = `${base}.md`;
-  const target = base;
+  if (!/\.[a-z0-9]{1,6}$/i.test(base) && !file.binary) {
+    target = `${pathFolder(target) ? `${pathFolder(target)}/` : ''}${base}.md`;
+  }
   const clash = state.files.some(
     (item) => item.id !== fileId && filePath(item).toLowerCase() === target.toLowerCase(),
   );
@@ -494,6 +505,10 @@ export function deleteAgent(state: AppState, agentId: string): void {
   delete state.messages[agentId];
   delete state.sessions[agentId];
   delete state.activeSessions[agentId];
+  // A deleted agent must not keep MCP grants.
+  state.mcpServers?.forEach((server) => {
+    server.agentIds = server.agentIds.filter((id) => id !== agentId);
+  });
   if (state.settings.defaultAgent === agentId) {
     const next = state.agents.find((agent) => agent.type === 'agent');
     state.settings.defaultAgent = next?.id ?? 'builder';

@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
+  Animated,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -24,6 +25,8 @@ import { useTheme, radius, space } from '../theme';
 import {
   activeSessionId,
   applyCompaction,
+  CONTEXT_BUDGET,
+  estimateTokens,
   KEEP_RECENT,
   localSummary,
   needsCompaction,
@@ -60,6 +63,7 @@ import { draftFromSpec, heuristicSpec } from '../services/builder';
 import { demoReply, demoSpecReply } from '../services/demo';
 import { createToolRunner, type ToolStep } from '../services/tools';
 import { File as FsFile } from 'expo-file-system';
+import { chatPhotoDataUri, deleteChatPhotos, photoUrisIn, saveChatPhoto } from '../lib/photoStore';
 import { haptic, playSound } from '../services/sound';
 import { uid } from '../lib/id';
 import type { Attachment, Draft, Message } from '../types';
@@ -68,6 +72,7 @@ import {
   Avatar,
   Button,
   Chip,
+  Core,
   IconButton,
   KeyValue,
   RichText,
@@ -95,8 +100,8 @@ const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 export default function ChatScreen() {
   const route = useRoute<ChatRoute>();
   const navigation = useNavigation<Nav>();
-  const { state, apiKeys, mcpSecrets, update, showToast } = useStore();
-  const { colors } = useTheme();
+  const { state, apiKeys, mcpSecrets, setMcpSecret, update, patchMessage, showToast } = useStore();
+  const { colors, energy, omni } = useTheme();
   const insets = useSafeAreaInsets();
   const agentId = route.params.agentId;
   const agent = agentById(state, agentId);
@@ -109,10 +114,33 @@ export default function ChatScreen() {
   const [sheet, setSheet] = useState<'agent' | 'sessions' | 'edit' | 'attach' | null>(null);
   const [editingDraft, setEditingDraft] = useState<Draft | null>(null);
   const [compactBusy, setCompactBusy] = useState(false);
+
+  // The drain read: a bar that empties while compaction runs, then refills.
+  const [drainVisible, setDrainVisible] = useState(false);
+  const drain = useRef(new Animated.Value(1)).current;
+  useEffect(() => {
+    if (compactBusy) {
+      setDrainVisible(true);
+      drain.setValue(1);
+      const loop = Animated.loop(
+        Animated.sequence([
+          Animated.timing(drain, { toValue: 0.06, duration: 2400, useNativeDriver: false }),
+          Animated.timing(drain, { toValue: 1, duration: 1, useNativeDriver: false }),
+        ]),
+      );
+      loop.start();
+      return () => loop.stop();
+    }
+    Animated.timing(drain, { toValue: 1, duration: 240, useNativeDriver: false }).start(({ finished }) => {
+      if (finished) setDrainVisible(false);
+    });
+  }, [compactBusy, drain]);
+  const drainWidth = drain.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] });
   const [viewer, setViewer] = useState<{ uri: string; title?: string } | null>(null);
   const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const abortRef = useRef<AbortController | null>(null);
   const toolStepsRef = useRef<ToolStep[]>([]);
+  const sendingRef = useRef(false);
 
   const sessionId = activeSessionId(state, agentId);
   const messages = sessionMessages(state, agentId);
@@ -144,6 +172,7 @@ export default function ChatScreen() {
       if (!agent) return list;
       if (list.length <= KEEP_RECENT + 2) return list;
       setCompactBusy(true);
+      const started = Date.now();
       try {
         let summary = '';
         if (configured) {
@@ -165,6 +194,9 @@ export default function ChatScreen() {
         });
         return compacted;
       } finally {
+        // Keep the drain readable even when the summary is local and instant.
+        const left = 650 - (Date.now() - started);
+        if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
         setCompactBusy(false);
       }
     },
@@ -186,21 +218,36 @@ export default function ChatScreen() {
     workingFiles: typeof state.files,
     workingAgents: typeof state.agents,
     workingMcp?: typeof state.mcpServers,
+    workingJobs?: typeof state.scheduledJobs,
   ) => {
     update((draft) => {
       draft.files = workingFiles;
       draft.agents = workingAgents;
       if (workingMcp) draft.mcpServers = workingMcp;
+      if (workingJobs) draft.scheduledJobs = workingJobs;
     });
   };
 
   const send = async (preset?: string) => {
-    if (sending) return;
+    // `sending` is async state: two fast taps could both pass that guard.
+    if (sendingRef.current) return;
     const text = (preset ?? input).trim();
     if (!text && !attachments.length) return;
+    sendingRef.current = true;
     setInput('');
     const outgoing = attachments;
     setAttachments([]);
+    // Photos live on disk now; resolve them to data URIs for vision models
+    // while this turn's attachments are still at hand.
+    const visionImages = outgoing
+      .filter((attachment) => attachment.kind === 'image')
+      .map(
+        (attachment) =>
+          attachment.dataUri ??
+          (attachment.uri ? chatPhotoDataUri(attachment.uri, attachment.type) : null),
+      )
+      .filter((value): value is string => !!value)
+      .slice(-2);
     setError(null);
     setToolSteps([]);
     toolStepsRef.current = [];
@@ -246,10 +293,7 @@ export default function ChatScreen() {
     scrollToEnd();
 
     const setPlaceholder = (patch: (message: Message) => void) => {
-      update((draft) => {
-        const message = (draft.messages[agentId] ?? []).find((item) => item.id === placeholderId);
-        if (message) patch(message);
-      });
+      patchMessage(agentId, placeholderId, patch);
     };
 
     // The placeholder is part of the history being compacted: compactSession
@@ -260,9 +304,14 @@ export default function ChatScreen() {
       history = await compactSession(history);
     }
 
+    // Kept outside the try so the finally block can persist whatever the
+    // tools changed even when the turn is stopped or the provider errors.
+    let working: typeof state | null = null;
+    let persistedWorking = false;
+
     try {
       if (configured) {
-        const working = JSON.parse(JSON.stringify(state)) as typeof state;
+        working = JSON.parse(JSON.stringify(state)) as typeof state;
         const controller = new AbortController();
         abortRef.current = controller;
         let streamed = '';
@@ -272,11 +321,19 @@ export default function ChatScreen() {
           agent,
           // The builder is the app's own operator: it may always write files.
           allowWrites: agent.id === 'builder' ? true : state.settings.writes,
-          confirmWrites: state.settings.confirm,
+          allowExternalWrites: state.settings.writes,
+          confirmWrites: state.settings.confirm || agent.memoryMode === 'ask',
           manageAgents: agent.id === 'builder',
           mcpSecrets,
           onMcpChanged: () => {
-            persistToolWrites(working.files, working.agents, working.mcpServers);
+            // A tool is running, so the working copy is always assigned here.
+            persistToolWrites(working!.files, working!.agents, working!.mcpServers, working!.scheduledJobs);
+            // A removed server must not leave its token in SecureStore: it
+            // would be silently reused if the same id is added again.
+            const liveIds = new Set((working!.mcpServers ?? []).map((server) => server.id));
+            Object.keys(mcpSecrets).forEach((id) => {
+              if (!liveIds.has(id)) setMcpSecret(id, '');
+            });
           },
           proposeAgent: (spec) => {
             draftedThisTurn += 1;
@@ -336,6 +393,8 @@ export default function ChatScreen() {
                   rows: suggestion.rows,
                   notes: suggestion.notes,
                   status: 'suggested',
+                  appendToNotes: suggestion.appendToNotes,
+                  agentPatch: suggestion.agentPatch,
                 },
               });
             });
@@ -348,6 +407,7 @@ export default function ChatScreen() {
           agent,
           history,
           signal: controller.signal,
+          visionImages,
           tools: runner,
           onToolSteps: (steps) => {
             if (steps.length > toolStepsRef.current.length) playSound('tick');
@@ -397,7 +457,7 @@ export default function ChatScreen() {
           if (claim) {
             const base = claim[1].split('/').pop()?.toLowerCase() ?? '';
             const wrote = toolStepsRef.current.some(
-              (s) => s.ok && (s.name === 'write_workspace_file' || s.name === 'append_workspace_log') && s.label.toLowerCase().includes(base),
+              (s) => s.ok && !s.pending && (s.name === 'write_workspace_file' || s.name === 'append_workspace_log') && s.label.toLowerCase().includes(base),
             );
             if (!wrote) {
               update((draft) => {
@@ -419,7 +479,8 @@ export default function ChatScreen() {
             }
           }
         }
-        persistToolWrites(working.files, working.agents, working.mcpServers);
+        persistToolWrites(working.files, working.agents, working.mcpServers, working.scheduledJobs);
+        persistedWorking = true;
 
         // Anything the agent downloaded becomes a preview card in the thread.
         const known = new Set(state.files.map((item) => item.id));
@@ -451,7 +512,7 @@ export default function ChatScreen() {
         // If the agent already saved via its own write tool this turn, the
         // automatic extractor must not save the same fact a second time.
         const agentWroteFile = toolStepsRef.current.some(
-          (step) => step.ok && step.name === 'write_workspace_file',
+          (step) => step.ok && !step.pending && step.name === 'write_workspace_file',
         );
         const suggestion =
           !agentWroteFile &&
@@ -460,34 +521,33 @@ export default function ChatScreen() {
             : null;
         if (suggestion) {
           if (agent.memoryMode === 'workspace' && !state.settings.confirm) {
-            const bake = JSON.parse(JSON.stringify(state)) as typeof state;
-            const workingAgent = bake.agents.find((item) => item.id === agentId);
-            if (workingAgent) {
-              const file = recordMemory(bake, workingAgent, suggestion);
-              update((draft) => {
-                draft.files = bake.files;
-                draft.agents = bake.agents;
-                const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
-                list.push({
-                  id: uid('msg'),
-                  from: 'agent',
-                  kind: 'card',
-                  at: Date.now(),
-                  sessionId,
-                  card: {
-                    type: 'memory',
-                    title: 'Saved to workspace',
-                    fileId: file.id,
-                    fileName: file.name,
-                    rows: suggestion.rows,
-                    notes: suggestion.notes,
-                    status: 'saved',
-                  },
-                });
+            // Record directly on the live draft. Cloning the pre-turn state and
+            // assigning it back here used to silently revert every file/agent
+            // change the tools made this turn.
+            update((draft) => {
+              const target = draft.agents.find((item) => item.id === agentId);
+              if (!target) return;
+              const file = recordMemory(draft, target, suggestion);
+              const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now(),
+                sessionId,
+                card: {
+                  type: 'memory',
+                  title: 'Saved to workspace',
+                  fileId: file.id,
+                  fileName: file.name,
+                  rows: suggestion.rows,
+                  notes: suggestion.notes,
+                  status: 'saved',
+                },
               });
-              showToast(`Saved to ${file.name}`);
-              playSound('saved');
-            }
+            });
+            showToast(`Saved to ${suggestion.fileName}`);
+            playSound('saved');
           } else {
             update((draft) => {
               const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
@@ -575,7 +635,12 @@ export default function ChatScreen() {
         haptic('error');
       }
     } finally {
+      // Stop or provider error after a tool ran: keep its side effects.
+      if (working && !persistedWorking) {
+        persistToolWrites(working.files, working.agents, working.mcpServers, working.scheduledJobs);
+      }
       abortRef.current = null;
+      sendingRef.current = false;
       setSending(false);
       scrollToEnd();
     }
@@ -607,8 +672,9 @@ export default function ChatScreen() {
   };
 
   const addPickedImages = async (assets: ImagePicker.ImagePickerAsset[]) => {
-    // Resize before storing: a 12 MP photo would otherwise exceed the state
-    // snapshot budget and fail to persist.
+    // Resize, then store on DISK: base64 inside app state would blow the
+    // snapshot budget (see photoStore.ts). The URI is enough to show the
+    // thumbnail and to re-read the bytes when the photo is sent.
     const next: Attachment[] = await Promise.all(
       assets.slice(0, 2).map(async (asset) => {
         let dataUri = asset.base64
@@ -624,14 +690,22 @@ export default function ChatScreen() {
         } catch {
           // Fall back to the picker output; the session still works.
         }
-        return {
+        const attachment: Attachment = {
           id: uid('att'),
           kind: 'image' as const,
           name: asset.fileName ?? 'photo.jpg',
           type: 'image/jpeg',
-          dataUri,
           size: asset.fileSize,
         };
+        try {
+          const base64 = /^data:[^;]+;base64,(.+)$/.exec(dataUri)?.[1];
+          // A file URI (manipulation failed) is already a disk path.
+          attachment.uri = base64 ? saveChatPhoto(base64) : dataUri;
+        } catch {
+          // Disk unavailable: keep the old in-state behaviour for this photo.
+          attachment.dataUri = dataUri;
+        }
+        return attachment;
       }),
     );
     setAttachments((current) => [...current, ...next].slice(0, 3));
@@ -688,11 +762,27 @@ export default function ChatScreen() {
     update((draft) => {
       const target = draft.agents.find((item) => item.id === agentId);
       if (!target) return;
+      // A self-refinement card carries the persona change it proposed.
+      if (suggestion.agentPatch) {
+        const patched = draft.agents.find((item) => item.id === suggestion.agentPatch?.agentId);
+        if (patched) {
+          if (suggestion.agentPatch.tone) patched.tone = suggestion.agentPatch.tone;
+          if (suggestion.agentPatch.role) patched.role = suggestion.agentPatch.role;
+        }
+      }
       const file = recordMemory(draft, target, {
         fileName: suggestion.fileName,
-        rows: suggestion.rows,
+        // Append cards carry the line separately; merging the display row
+        // would replace the previous log entry instead of extending it.
+        rows: suggestion.appendToNotes ? [] : suggestion.rows,
         notes: suggestion.notes,
       });
+      if (suggestion.appendToNotes) {
+        file.notes = file.notes?.trim()
+          ? `${file.notes.trim()}\n${suggestion.appendToNotes}`
+          : suggestion.appendToNotes;
+        file.updatedAt = Date.now();
+      }
       const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
       if (live?.card?.type === 'memory') {
         live.card.status = 'saved';
@@ -776,8 +866,22 @@ export default function ChatScreen() {
       showToast('Not enough turns to compact yet');
       return;
     }
+    setSheet(null);
     await compactSession(list);
     showToast('Earlier turns summarised');
+  };
+
+  // Metadata deletion alone would strand downloaded bytes on disk forever.
+  const deleteStoredBytes = (files: { uri?: string }[]) => {
+    files.forEach((file) => {
+      if (!file.uri) return;
+      try {
+        const stored = new FsFile(file.uri);
+        if (stored.exists) stored.delete();
+      } catch {
+        // A stranded file is harmless; never block the metadata removal.
+      }
+    });
   };
 
   const confirmClearMemory = () => {
@@ -790,6 +894,14 @@ export default function ChatScreen() {
           text: 'Clear memory',
           style: 'destructive',
           onPress: () => {
+            const folder = agentFolder({ id: agentId }).toLowerCase();
+            deleteStoredBytes(
+              state.files.filter(
+                (file) =>
+                  file.agent === agentId ||
+                  pathTopFolder(filePath(file)).toLowerCase() === folder,
+              ),
+            );
             let removed = 0;
             update((draft) => {
               removed = clearAgentMemory(draft, agentId);
@@ -808,7 +920,16 @@ export default function ChatScreen() {
         text: 'Delete agent',
         style: 'destructive',
         onPress: () => {
+          const folder = agentFolder({ id: agentId }).toLowerCase();
+          deleteStoredBytes(
+            state.files.filter(
+              (file) =>
+                file.agent === agentId ||
+                pathTopFolder(filePath(file)).toLowerCase() === folder,
+            ),
+          );
           update((draft) => deleteAgent(draft, agentId));
+          deleteChatPhotos(photoUrisIn(state.messages[agentId] ?? []));
           showToast('Agent deleted');
           navigation.popToTop();
         },
@@ -863,6 +984,12 @@ export default function ChatScreen() {
           </Pressable>
         ) : null}
       </View>
+
+      {omni && drainVisible ? (
+        <View testID="compact-drain" style={{ height: 2, backgroundColor: colors.line }}>
+          <Animated.View testID="compact-drain-fill" style={{ height: 2, width: drainWidth, backgroundColor: energy }} />
+        </View>
+      ) : null}
 
       <ScrollView
         ref={scrollRef}
@@ -1025,10 +1152,9 @@ export default function ChatScreen() {
               >
                 {message.attachments?.map((attachment) =>
                   attachment.kind === 'image' ? (
-                    <Pressable onPress={() => setViewer({ uri: attachment.dataUri ?? '', title: attachment.name })} accessibilityRole="button" accessibilityLabel="Open full screen">
+                    <Pressable key={attachment.id} onPress={() => setViewer({ uri: attachment.uri ?? attachment.dataUri ?? '', title: attachment.name })} accessibilityRole="button" accessibilityLabel="Open full screen">
                     <Image
-                      key={attachment.id}
-                      source={{ uri: attachment.dataUri }}
+                      source={{ uri: attachment.uri ?? attachment.dataUri }}
                       style={{ width: 190, height: 150, borderRadius: 8, marginBottom: 6 }}
                       resizeMode="cover"
                     />
@@ -1075,15 +1201,61 @@ export default function ChatScreen() {
         })}
 
         {sending && toolSteps.length ? (
-          <View style={[styles.toolCard, { backgroundColor: colors.soft }]}>
+          <View
+            style={[
+              styles.toolCard,
+              {
+                backgroundColor: colors.soft,
+                borderWidth: omni ? 1 : 0,
+                borderColor: omni ? energy + '33' : 'transparent',
+              },
+            ]}
+          >
             <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
               WORKING
             </Text>
-            {toolSteps.map((step, index) => (
-              <Text key={`${step.name}-${index}`} style={{ fontSize: 13, color: colors.text2, marginTop: 4 }}>
-                {step.ok ? '·' : '×'} {step.label}
-              </Text>
-            ))}
+            <View style={{ marginTop: 6 }}>
+              {toolSteps.length > 1 ? (
+                <View
+                  style={{
+                    position: 'absolute',
+                    left: 5,
+                    top: 8,
+                    bottom: 8,
+                    width: 1,
+                    backgroundColor: omni ? energy : colors.line,
+                    opacity: omni ? 0.35 : 1,
+                  }}
+                />
+              ) : null}
+              {toolSteps.map((step, index) => {
+                const running = index === toolSteps.length - 1;
+                const tone = step.ok ? (omni ? energy : colors.success) : colors.accent;
+                return (
+                  <View
+                    key={`${step.name}-${index}`}
+                    style={{
+                      flexDirection: 'row',
+                      alignItems: 'center',
+                      marginTop: index === 0 ? 6 : 8,
+                    }}
+                  >
+                    <View
+                      style={{
+                        width: 11,
+                        height: 11,
+                        borderRadius: 6,
+                        marginRight: 9,
+                        borderWidth: 1,
+                        borderColor: tone,
+                        backgroundColor: running ? 'transparent' : tone,
+                      }}
+                    />
+                    <Text style={{ flex: 1, fontSize: 13, color: colors.text2 }}>{step.label}</Text>
+                  </View>
+                );
+              })}
+            </View>
           </View>
         ) : null}
 
@@ -1170,6 +1342,7 @@ export default function ChatScreen() {
             borderTopColor: colors.line,
             paddingBottom: Math.max(insets.bottom, 8),
             backgroundColor: colors.canvas,
+            opacity: compactBusy ? 0.55 : 1,
           },
         ]}
       >
@@ -1183,13 +1356,14 @@ export default function ChatScreen() {
           style={[styles.input, { color: colors.text, backgroundColor: colors.soft }]}
           multiline
           maxLength={4000}
+          editable={!compactBusy}
           accessibilityLabel="Message"
         />
         <Pressable
           accessibilityRole="button"
           accessibilityLabel="Send message"
           onPress={() => void send()}
-          disabled={sending || (!input.trim() && !attachments.length)}
+          disabled={sending || compactBusy || (!input.trim() && !attachments.length)}
           style={{
             width: 38,
             height: 38,
@@ -1197,7 +1371,7 @@ export default function ChatScreen() {
             alignItems: 'center',
             justifyContent: 'center',
             backgroundColor: colors.accent,
-            opacity: sending || (!input.trim() && !attachments.length) ? 0.4 : 1,
+            opacity: sending || compactBusy || (!input.trim() && !attachments.length) ? 0.4 : 1,
           }}
         >
           <Ionicons name="arrow-up" size={18} color={colors.onAccent} />
@@ -1241,8 +1415,25 @@ export default function ChatScreen() {
         />
       </Sheet>
 
-      <Sheet visible={sheet === 'agent'} onClose={() => setSheet(null)} title={agent.name}>
-        <Text style={{ fontSize: 14, color: colors.text2, lineHeight: 20 }}>{agent.role}</Text>
+      <Sheet visible={sheet === 'agent'} onClose={() => setSheet(null)} title={agent.name} scroll>
+        {omni ? (
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 12 }}>
+            <View style={{ padding: 3, borderRadius: 14, borderWidth: 1, borderColor: energy }}>
+              <Avatar agent={agent} size={54} />
+            </View>
+            <View style={{ flex: 1, minWidth: 0 }}>
+              <Text style={{ fontSize: 18, fontWeight: '600', color: colors.text }} numberOfLines={1}>
+                {agent.name}
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.muted }} numberOfLines={2}>
+                {agent.role}
+              </Text>
+            </View>
+            <Core size={22} state="active" />
+          </View>
+        ) : (
+          <Text style={{ fontSize: 14, color: colors.text2, lineHeight: 20 }}>{agent.role}</Text>
+        )}
         <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
           <Button label="New session" icon="add" onPress={newSession} style={{ flex: 1 }} />
           <Button
@@ -1314,6 +1505,20 @@ export default function ChatScreen() {
                   >
                     <Ionicons name={on ? 'checkbox' : 'square-outline'} size={18} color={on ? colors.accent : colors.muted} />
                     <Text style={{ fontSize: 14, color: colors.text, flex: 1 }}>{folder}/</Text>
+                    {omni ? (
+                      <View
+                        style={{
+                          width: 30,
+                          height: 12,
+                          borderWidth: 1.5,
+                          borderRadius: 3,
+                          padding: 2,
+                          borderColor: on ? energy : colors.lineStrong,
+                        }}
+                      >
+                        <View style={{ flex: 1, borderRadius: 1, backgroundColor: on ? energy : 'transparent' }} />
+                      </View>
+                    ) : null}
                   </Pressable>
                 );
               })}
@@ -1397,6 +1602,8 @@ export default function ChatScreen() {
         <View style={{ marginTop: space.md }}>
           {sessions.map((session) => {
             const active = session.id === sessionId;
+            const sessionMsgs = (state.messages[agentId] ?? []).filter((item) => item.sessionId === session.id);
+            const fill = Math.min(1, estimateTokens(sessionMsgs) / CONTEXT_BUDGET);
             return (
               <Pressable
                 key={session.id}
@@ -1423,9 +1630,28 @@ export default function ChatScreen() {
                     {session.title}
                   </Text>
                   <Text style={{ fontSize: 12, color: colors.muted, marginTop: 1 }}>
-                    {(state.messages[agentId] ?? []).filter((item) => item.sessionId === session.id).length} messages · updated{' '}
-                    {formatRelative(session.updatedAt)}
+                    {sessionMsgs.length} messages · updated {formatRelative(session.updatedAt)}
                   </Text>
+                  {omni ? (
+                    <View
+                      style={{
+                        height: 3,
+                        borderRadius: 2,
+                        backgroundColor: colors.line,
+                        marginTop: 6,
+                        overflow: 'hidden',
+                      }}
+                    >
+                      <View
+                        style={{
+                          width: `${Math.round(fill * 100)}%`,
+                          height: 3,
+                          borderRadius: 2,
+                          backgroundColor: fill > 0.9 ? colors.accent : energy,
+                        }}
+                      />
+                    </View>
+                  ) : null}
                 </View>
               </Pressable>
             );

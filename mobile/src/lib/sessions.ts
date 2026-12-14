@@ -61,10 +61,24 @@ export function needsCompaction(messages: Message[]): boolean {
 
 export function transcriptForSummary(messages: Message[]): string {
   return messages
-    .filter((message) => message.kind === 'text')
-    .map((message) => `${message.from === 'me' ? 'User' : 'Agent'}: ${message.text}`)
+    .filter((message) => message.kind === 'text' || message.card?.type === 'summary')
+    .map((message) =>
+      message.card?.type === 'summary'
+        ? `Earlier summary: ${message.card.text}`
+        : `${message.from === 'me' ? 'User' : 'Agent'}: ${message.text}`,
+    )
     .join('\n')
     .slice(0, 8000);
+}
+
+/** Cards that are waiting on the user: compaction must never archive them. */
+function isPendingCard(message: Message): boolean {
+  if (message.kind !== 'card' || !message.card) return false;
+  if (message.card.type === 'draft') return message.card.draft.status !== 'approved';
+  if (message.card.type === 'memory' || message.card.type === 'delete') {
+    return message.card.status === 'suggested';
+  }
+  return false;
 }
 
 /** Replaces older turns with one summary card and keeps the recent tail. */
@@ -74,17 +88,24 @@ export function applyCompaction(
   keep = KEEP_RECENT,
 ): Message[] {
   const recent = messages.slice(-keep);
-  const archivedCount = messages.length - recent.length;
+  const archived = messages.slice(0, messages.length - recent.length);
+  // Pending approvals carry the only UI for those actions; dropping them
+  // silently loses drafts, memory saves and delete confirmations.
+  const pending = archived.filter(isPendingCard);
+  const archivedCount = archived.length;
   const firstRecent = recent[0]?.at ?? Date.now();
+  const sessionId =
+    recent.find((message) => message.sessionId)?.sessionId ??
+    messages[messages.length - 1]?.sessionId;
   const summary: Message = {
     id: uid('summary'),
     from: 'agent',
     kind: 'card',
     at: firstRecent - 1,
-    sessionId: recent[0]?.sessionId,
+    sessionId,
     card: { type: 'summary', text: summaryText.trim(), archivedCount },
   };
-  return [summary, ...recent];
+  return [summary, ...pending, ...recent];
 }
 
 /** Deterministic fallback used when no model is configured or the call fails. */
@@ -97,8 +118,14 @@ export function localSummary(messages: Message[]): string {
     .filter((message) => message.from === 'agent' && message.text)
     .slice(-4)
     .map((message) => `- ${message.text?.trim().slice(0, 160)}`);
+  const earlierSummaries = messages
+    .filter((message) => message.card?.type === 'summary')
+    .slice(-2)
+    .map((message) => `- Earlier: ${(message.card as { text: string }).text.trim().slice(0, 160)}`);
   return [
     'Earlier turns were compacted on this device.',
+    earlierSummaries.length ? 'Already summarized:' : '',
+    ...earlierSummaries,
     userPoints.length ? 'What you asked:' : '',
     ...userPoints,
     agentPoints.length ? 'What I concluded:' : '',

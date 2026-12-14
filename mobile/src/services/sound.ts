@@ -28,14 +28,40 @@ const SOURCES = {
   created: require('../../assets/sounds/created.wav'),
   saved: require('../../assets/sounds/saved.wav'),
   spec: require('../../assets/sounds/spec.wav'),
+  // ── Omnitrix SFX pack (MyInstants) ──────────────────────────────────
+  // Licensed-by-the-source meme sounds, kept quiet because they carry a
+  // voice/loop rather than a 100 ms punctuation mark.
+  'core-ready': require('../../assets/sounds/core-ready.mp3'),
+  'omnitrix-ativado': require('../../assets/sounds/omnitrix-ativado.mp3'),
+  'quick-transform': require('../../assets/sounds/quick-transform.mp3'),
+  'alien-scrolling': require('../../assets/sounds/alien-scrolling.mp3'),
+  'scanning-new-dna': require('../../assets/sounds/scanning-new-dna.mp3'),
 } as const;
 
 export type SoundName = keyof typeof SOURCES;
 
-// Assets are normalized to 0.75 peak; this gain lands ~0.56 peak at the
-// speaker. (The first cut at 0.35 x 0.35 ~= 0.12 was effectively inaudible
-// on a phone speaker — verified on device 2026-12-09.)
-const VOLUME = 0.75;
+// Assets peak around -3 dBFS. A 0.35 gain (-9 dB, ~-12 dBFS peak) was
+// inaudible on the 2026-12-14 device pass — the blips are only 60-300 ms, so
+// the phone speaker barely registers them. 0.85 keeps the peak near -4 dBFS:
+// clearly audible over the UI without clipping or feeling harsh.
+const VOLUME = 0.85;
+
+// The Omnitrix pack is mixed down: it is the loudest, longest material in
+// the app, so it sits well under the UI blips (see docs/SOUND-EFFECTS.md).
+// Every asset in the pack is normalised to about -2 dBFS, so these gains are
+// what actually set the loudness at the speaker.
+const VOLUMES: Partial<Record<SoundName, number>> = {
+  'core-ready': 0.33,
+  'omnitrix-ativado': 0.38,
+  'quick-transform': 0.27,
+  'alien-scrolling': 0.33,
+  'scanning-new-dna': 0.36,
+};
+
+function volumeFor(name: SoundName): number {
+  return VOLUMES[name] ?? VOLUME;
+}
+
 const THROTTLE_MS = 1000;
 const LOAD_WAIT_MS = 600;
 
@@ -82,13 +108,24 @@ if (Platform.OS !== 'web') {
 export function setSoundEnabled(value: boolean): void {
   enabled = value;
   if (value) initAudioMode();
+  else {
+    // Master-off has to silence everything, including anything mid-playback.
+    stopAlienScroll();
+    players.forEach((player) => {
+      try {
+        player.pause();
+      } catch {
+        // diagnostics only
+      }
+    });
+  }
 }
 
 function getPlayer(name: SoundName): AudioPlayer {
   let player = players.get(name);
   if (!player) {
     player = createAudioPlayer(SOURCES[name]);
-    player.volume = VOLUME;
+    player.volume = volumeFor(name);
     players.set(name, player);
     devLog(`${name}: player created`, {
       isLoaded: player.isLoaded,
@@ -101,7 +138,7 @@ function getPlayer(name: SoundName): AudioPlayer {
 
 function playNow(name: SoundName, player: AudioPlayer): void {
   try {
-    player.volume = VOLUME;
+    player.volume = volumeFor(name);
     player.seekTo(0).catch(() => {});
     player.play();
     if (__DEV__) {
@@ -138,29 +175,37 @@ export function playSound(name: SoundName): void {
   lastPlayed.set(name, now);
   try {
     const player = getPlayer(name);
-    if (player.isLoaded) {
-      playNow(name, player);
-      return;
-    }
-    // Not loaded yet (first play, or the asset is still resolving):
-    // play() anyway — ExoPlayer usually honours play-when-ready — and
-    // also arm a one-shot listener so we start as soon as it is ready,
-    // unless the load takes so long the moment has passed.
+    // play() before the asset resolves is normally honoured by ExoPlayer, so
+    // request it straight away. Only if the load then completes and the
+    // player is still parked at zero do we retry once — replaying on the
+    // first status update used to cut the blip short, because that update
+    // often lands before playback has actually started.
     playNow(name, player);
-    if (pendingPlay.has(name)) return;
+    if (player.isLoaded || pendingPlay.has(name)) return;
     pendingPlay.add(name);
     const startedAt = Date.now();
     const subscription = player.addListener('playbackStatusUpdate', (status) => {
       if (!status.isLoaded) return;
-      pendingPlay.delete(name);
       subscription.remove();
+      pendingPlay.delete(name);
       if (status.error) {
         devLog(`${name}: load error`, status.error);
-      } else if (Date.now() - startedAt < LOAD_WAIT_MS && !player.playing) {
-        playNow(name, player);
-      } else {
-        devLog(`${name}: loaded`, { playing: player.playing, duration: status.duration });
+        return;
       }
+      devLog(`${name}: loaded`, { playing: player.playing, duration: status.duration });
+      setTimeout(() => {
+        try {
+          if (
+            Date.now() - startedAt < LOAD_WAIT_MS &&
+            !player.playing &&
+            player.currentTime === 0
+          ) {
+            playNow(name, player);
+          }
+        } catch {
+          // diagnostics only
+        }
+      }, 160);
     });
     setTimeout(() => {
       if (pendingPlay.has(name)) {
@@ -176,6 +221,44 @@ export function playSound(name: SoundName): void {
   } catch (error) {
     // Intentionally swallowed for users; visible in __DEV__ logs.
     devLog(`${name}: playSound threw`, String(error));
+  }
+}
+
+/**
+ * The "scrolling through aliens" bed: a looping, low-volume texture that runs
+ * while the Omnitrix wheel is being spun and stops the moment the hand
+ * leaves it. Kept on its own player so it never collides with the one-shot
+ * punctuation sounds.
+ */
+let scrollPlayer: AudioPlayer | null = null;
+
+export function startAlienScroll(): void {
+  if (!enabled || Platform.OS === 'web') return;
+  try {
+    if (!scrollPlayer) {
+      scrollPlayer = createAudioPlayer(SOURCES['alien-scrolling']);
+      scrollPlayer.loop = true;
+    }
+    scrollPlayer.volume = volumeFor('alien-scrolling');
+    void scrollPlayer.seekTo(0).catch(() => {});
+    scrollPlayer.play();
+    devLog('alien-scrolling: bed started', {
+      isLoaded: scrollPlayer.isLoaded,
+      duration: scrollPlayer.duration,
+      volume: scrollPlayer.volume,
+    });
+  } catch (error) {
+    devLog('alien-scrolling: bed threw', String(error));
+  }
+}
+
+export function stopAlienScroll(): void {
+  if (!scrollPlayer) return;
+  try {
+    scrollPlayer.pause();
+    devLog('alien-scrolling: bed stopped', { currentTime: scrollPlayer.currentTime });
+  } catch (error) {
+    devLog('alien-scrolling: stop threw', String(error));
   }
 }
 

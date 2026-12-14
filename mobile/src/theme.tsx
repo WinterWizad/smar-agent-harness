@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useMemo } from 'react';
 import { useColorScheme } from 'react-native';
+import type { EnergyHue } from './types';
 
 export interface Palette {
   canvas: string;
@@ -94,11 +95,27 @@ export const themes: Record<string, { bg: string; fg: string }> = {
 
 export type ThemeMode = 'system' | 'light' | 'dark';
 
+/** One accent, six hues. Names are a nod; the app only shows the colour. */
+export const ENERGY: Record<EnergyHue, { color: string; on: string; name: string }> = {
+  green: { color: '#3ddc5a', on: '#06210c', name: 'Green' },
+  red: { color: '#ff3b1f', on: '#1c0300', name: 'Red' },
+  blue: { color: '#4d8dff', on: '#030f26', name: 'Blue' },
+  cyan: { color: '#22d3ee', on: '#032025', name: 'Cyan' },
+  lime: { color: '#a3e635', on: '#182402', name: 'Lime' },
+  violet: { color: '#a78bfa', on: '#180a33', name: 'Violet' },
+};
+
 interface ThemeContextValue {
   colors: Palette;
   dark: boolean;
   mode: ThemeMode;
   setMode: (mode: ThemeMode) => void;
+  /** Resolved device accent for the current hue. */
+  energy: string;
+  onEnergy: string;
+  energyName: string;
+  /** Master switch for the Omni device layer. */
+  omni: boolean;
 }
 
 const ThemeContext = createContext<ThemeContextValue>({
@@ -106,27 +123,40 @@ const ThemeContext = createContext<ThemeContextValue>({
   dark: false,
   mode: 'light',
   setMode: () => {},
+  energy: ENERGY.green.color,
+  onEnergy: ENERGY.green.on,
+  energyName: ENERGY.green.name,
+  omni: true,
 });
 
 export function ThemeProvider({
   mode,
   setMode,
+  energy = 'green',
+  omni = true,
   children,
 }: {
   mode: ThemeMode;
   setMode: (mode: ThemeMode) => void;
+  energy?: EnergyHue;
+  omni?: boolean;
   children: React.ReactNode;
 }) {
   const system = useColorScheme();
   const isDark = mode === 'system' ? system === 'dark' : mode === 'dark';
+  const hue = ENERGY[energy] ?? ENERGY.green;
   const value = useMemo<ThemeContextValue>(
     () => ({
       colors: isDark ? darkPalette : lightPalette,
       dark: isDark,
       mode,
       setMode,
+      energy: hue.color,
+      onEnergy: hue.on,
+      energyName: hue.name,
+      omni,
     }),
-    [isDark, mode, setMode],
+    [isDark, mode, setMode, hue, omni],
   );
   return <ThemeContext.Provider value={value}>{children}</ThemeContext.Provider>;
 }

@@ -60,8 +60,11 @@ export interface Attachment {
   kind: 'image' | 'file';
   name: string;
   type: string;
-  /** base64 data URI for images that should be sent to a vision model. */
+  /** base64 data URI for images that should be sent to a vision model.
+   *  Only old snapshots store this - new photos live on disk (see photoStore). */
   dataUri?: string;
+  /** File URI of the photo on disk (preferred over dataUri). */
+  uri?: string;
   size?: number;
 }
 
@@ -105,6 +108,10 @@ export type Card =
       notes?: string;
       chips?: string[];
       status: 'suggested' | 'saved' | 'dismissed';
+      /** Approved card appends this line to notes instead of merging rows. */
+      appendToNotes?: string;
+      /** Approved card applies this change to the agent. */
+      agentPatch?: { agentId: string; tone?: string; role?: string };
     }
   | {
       type: 'info';
@@ -144,6 +151,9 @@ export interface Message {
 
 export type ProviderId = 'nvidia' | 'openai' | 'anthropic' | 'google' | 'ollama' | 'custom';
 
+/** Energy hues for the Omni device layer (rings, flash, dial). */
+export type EnergyHue = 'green' | 'red' | 'blue' | 'cyan' | 'lime' | 'violet';
+
 export interface Settings {
   theme: 'system' | 'light' | 'dark';
   length: 'Short' | 'Balanced' | 'Detailed';
@@ -158,6 +168,12 @@ export interface Settings {
   confirm: boolean;
   /** UI blips + haptics gate (see services/sound.ts). Default on, respects silent mode. */
   soundEnabled: boolean;
+  /** Omni device layer: rings, flash, dial, spine, compaction read. Off = plain app. */
+  omniEffects: boolean;
+  /** Home renders the agent dial instead of the conversation list. */
+  deviceMode: boolean;
+  /** Energy hue for the device layer. */
+  energy: EnergyHue;
   agentModels: Record<string, string>;
   customModels: string[];
 }
@@ -207,6 +223,30 @@ export interface AppState {
   settings: Settings;
   /** Remote MCP servers connected via Senku/Settings. Optional for old snapshots. */
   mcpServers?: McpServerConfig[];
+  /** Daily agent jobs run by the background worker. Optional for old snapshots. */
+  scheduledJobs?: ScheduledJob[];
   /** Ids of message cards the user has dismissed, so they stay dismissed. */
   dismissedCards: string[];
+}
+
+/** A recurring agent job: at hour:minute each day, `agent` runs `prompt`.
+ *  "Done" means lastDoneAt for the current day-cycle; see lib/jobs.ts. */
+export interface ScheduledJob {
+  id: string;
+  agentId: string;
+  prompt: string;
+  /** Local time of day, 0-23 / 0-59. */
+  hour: number;
+  minute: number;
+  enabled: boolean;
+  /** Epoch ms the job was created; earlier day-cycles are not its business. */
+  createdAt?: number;
+  /** Epoch ms of the last successful run. */
+  lastDoneAt?: number;
+  /** Epoch ms of the last attempt (success or failure), for retry cooldown. */
+  lastAttemptAt?: number;
+  /** Failed/complete attempts within the cycle starting at attemptsCycle. */
+  attempts?: number;
+  attemptsCycle?: number;
+  lastResult?: string;
 }

@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef } from 'react';
-import { Animated, StyleSheet, Text, View } from 'react-native';
+import { Animated, Platform, StyleSheet, Text, View } from 'react-native';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { NavigationContainer, DefaultTheme, DarkTheme } from '@react-navigation/native';
 import { AppStoreProvider, useStore } from './src/store/AppStore';
 import { ThemeProvider, useTheme } from './src/theme';
 import { RootNavigator } from './src/navigation';
+import { SystemNavigationBar } from './src/services/systemChrome';
 
 export default function App() {
   return (
@@ -19,14 +20,29 @@ export default function App() {
 
 function ThemedApp() {
   const { state, setSetting, toastMessage, ready } = useStore();
+  // Device mode is the watch: its face is dark, so the whole chrome follows it.
+  const deviceFace = (state.settings.omniEffects ?? true) && (state.settings.deviceMode ?? false);
   return (
-    <ThemeProvider mode={state.settings.theme} setMode={(next) => setSetting('theme', next)}>
-      <AppContent ready={ready} toastMessage={toastMessage} />
+    <ThemeProvider
+      mode={deviceFace ? 'dark' : state.settings.theme}
+      setMode={(next) => setSetting('theme', next)}
+      energy={state.settings.energy}
+      omni={state.settings.omniEffects}
+    >
+      <AppContent ready={ready} toastMessage={toastMessage} deviceFace={deviceFace} />
     </ThemeProvider>
   );
 }
 
-function AppContent({ ready, toastMessage }: { ready: boolean; toastMessage: string | null }) {
+function AppContent({
+  ready,
+  toastMessage,
+  deviceFace,
+}: {
+  ready: boolean;
+  toastMessage: string | null;
+  deviceFace: boolean;
+}) {
   const { colors, dark } = useTheme();
 
   const navigationTheme = useMemo(() => {
@@ -56,6 +72,7 @@ function AppContent({ ready, toastMessage }: { ready: boolean; toastMessage: str
   return (
     <>
       <StatusBar style={dark ? 'light' : 'dark'} />
+      <SystemNavigationBar dark={dark} deviceFace={deviceFace} />
       <NavigationContainer theme={navigationTheme}>
         <RootNavigator />
       </NavigationContainer>
@@ -72,7 +89,7 @@ function Toast({ message }: { message: string | null }) {
     Animated.timing(opacity, {
       toValue: message ? 1 : 0,
       duration: 180,
-      useNativeDriver: true,
+      useNativeDriver: Platform.OS !== 'web',
     }).start();
   }, [message, opacity]);
 

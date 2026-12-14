@@ -8,9 +8,12 @@ import React, {
   useState,
 } from 'react';
 import { AppState as NativeAppState } from 'react-native';
-import type { AppState, ProviderId, Settings } from '../types';
-import { createSeedState } from '../data/seed';
+import type { AppState, Message, ProviderId, Settings } from '../types';
+import { createSeedState, SNAPSHOT_VERSION } from '../data/seed';
 import { setSoundEnabled } from '../services/sound';
+import { clearWorkspaceFiles } from '../services/tools';
+import { registerScheduler } from '../services/scheduler';
+import { clearChatPhotos } from '../lib/photoStore';
 import {
   ApiKeyMap,
   McpSecretMap,
@@ -33,6 +36,8 @@ interface StoreValue {
   setMcpSecret: (serverId: string, secret: string) => void;
   toastMessage: string | null;
   update: (recipe: (draft: AppState) => void) => void;
+  /** Targeted message patch: avoids cloning the whole state per streamed token. */
+  patchMessage: (agentId: string, messageId: string, patch: (message: Message) => void) => void;
   setSetting: <K extends keyof Settings>(key: K, value: Settings[K]) => void;
   setApiKey: (provider: ProviderId, key: string) => void;
   showToast: (message: string) => void;
@@ -51,9 +56,13 @@ function normalize(state: AppState): AppState {
   const normalized: AppState = {
     ...seed,
     ...state,
+    // A migrated snapshot is rewritten at the current version, otherwise the
+    // same migration would run on every boot.
+    version: SNAPSHOT_VERSION,
     settings: { ...seed.settings, ...state.settings },
     dismissedCards: state.dismissedCards ?? [],
     mcpServers: state.mcpServers ?? [],
+    scheduledJobs: state.scheduledJobs ?? [],
     agents: state.agents.map((agent) => ({
       ...agent,
       // Senku (the builder) is a general agent that runs tools, so it needs
@@ -104,8 +113,7 @@ function normalize(state: AppState): AppState {
     activeSessions: state.activeSessions ?? {},
   };
 
-  normalized.agents.forEach((agent) => {
-    if (!normalized.sessions[agent.id]?.length) {
+  normalized.agents.forEach((agent) => {    if (!normalized.sessions[agent.id]?.length) {
       const session = {
         id: `sess-${agent.id}-1`,
         title: 'Original session',
@@ -122,6 +130,15 @@ function normalize(state: AppState): AppState {
     (normalized.messages[agent.id] ?? []).forEach((message) => {
       if (!message.sessionId) message.sessionId = active;
     });
+  });
+
+  // A crash mid-stream can persist an empty agent bubble; after reload it
+  // would render as an endless "Thinking" spinner.
+  Object.keys(normalized.messages).forEach((agentId) => {
+    normalized.messages[agentId] = (normalized.messages[agentId] ?? []).filter(
+      (message) =>
+        message.kind !== 'text' || (message.text ?? '').trim() || message.attachments?.length,
+    );
   });
 
   return normalized;
@@ -157,12 +174,24 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     setSoundEnabled(state.settings.soundEnabled ?? true);
   }, [state.settings.soundEnabled]);
 
+  // Hand the daily-jobs worker to the OS once the state is loaded.
+  useEffect(() => {
+    if (!ready) return;
+    void registerScheduler();
+  }, [ready]);
+
   // Debounced write-through. Also flushes when the app leaves the foreground.
   useEffect(() => {
     if (!ready) return undefined;
     if (saveTimer.current) clearTimeout(saveTimer.current);
     saveTimer.current = setTimeout(() => {
-      void saveSnapshot(state);
+      void saveSnapshot(state).then((ok) => {
+        if (ok) return;
+        // Never fail silently: a full disk means the next kill loses data.
+        setToastMessage('Storage full: recent changes may not be saved');
+        if (toastTimer.current) clearTimeout(toastTimer.current);
+        toastTimer.current = setTimeout(() => setToastMessage(null), 2600);
+      });
     }, 350);
     return () => {
       if (saveTimer.current) clearTimeout(saveTimer.current);
@@ -183,6 +212,29 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       return next;
     });
   }, []);
+
+  // Streaming updates only touch one message. The generic `update` clones the
+  // whole state (attachments included) on every token, which janks the phone.
+  const patchMessage = useCallback<StoreValue['patchMessage']>(
+    (agentId, messageId, patch) => {
+      setState((previous) => {
+        const list = previous.messages[agentId];
+        if (!list) return previous;
+        const index = list.findIndex((message) => message.id === messageId);
+        if (index < 0) return previous;
+        const current = list[index];
+        const nextMessage = { ...current };
+        patch(nextMessage);
+        if (nextMessage.text === current.text && nextMessage.kind === current.kind) {
+          return previous;
+        }
+        const nextList = list.slice();
+        nextList[index] = nextMessage;
+        return { ...previous, messages: { ...previous.messages, [agentId]: nextList } };
+      });
+    },
+    [],
+  );
 
   const setSetting = useCallback<StoreValue['setSetting']>(
     (key, value) => {
@@ -229,6 +281,10 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   const resetAll = useCallback(async () => {
     await Promise.all([clearSnapshot(), clearApiKeys(), clearMcpSecrets()]);
+    // Metadata alone is not a reset: downloaded bytes and chat photos would
+    // stay on disk forever with no entry pointing at them.
+    clearWorkspaceFiles();
+    clearChatPhotos();
     setApiKeys({});
     setMcpSecrets({});
     setState(createSeedState());
@@ -244,12 +300,13 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       setMcpSecret,
       toastMessage,
       update,
+      patchMessage,
       setSetting,
       setApiKey,
       showToast,
       resetAll,
     }),
-    [state, ready, apiKeys, mcpSecrets, toastMessage, update, setSetting, setApiKey, setMcpSecret, showToast, resetAll],
+    [state, ready, apiKeys, mcpSecrets, toastMessage, update, patchMessage, setSetting, setApiKey, setMcpSecret, showToast, resetAll],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;

@@ -6,6 +6,7 @@ import {
   KeyboardAvoidingView,
   Platform,
   Pressable,
+  ScrollView,
   StyleSheet,
   Text,
   View,
@@ -84,9 +85,18 @@ export function RichText({
 export function Avatar({
   agent,
   size = 40,
+  onDark = false,
+  tint,
+  ink,
 }: {
   agent: Pick<Agent, 'name' | 'portrait' | 'theme'>;
   size?: number;
+  /** Tint the monogram fallback for a dark surface instead of a pastel block. */
+  onDark?: boolean;
+  /** Monogram fill override (device face uses the active energy hue). */
+  tint?: string;
+  /** Monogram glyph override. */
+  ink?: string;
 }) {
   const { colors } = useTheme();
   const source = agent.portrait ? PORTRAITS[agent.portrait] : undefined;
@@ -113,12 +123,20 @@ export function Avatar({
         width: size,
         height: size,
         borderRadius: radius,
-        backgroundColor: theme.bg,
+        backgroundColor: onDark ? tint ?? `${theme.bg}3d` : theme.bg,
         alignItems: 'center',
         justifyContent: 'center',
       }}
     >
-      <Text style={{ color: theme.fg, fontSize: size * 0.34, fontWeight: '600' }}>{initials}</Text>
+      <Text
+        style={{
+          color: onDark ? ink ?? '#f4fbf6' : theme.fg,
+          fontSize: size * 0.34,
+          fontWeight: '600',
+        }}
+      >
+        {initials}
+      </Text>
     </View>
   );
 }
@@ -212,6 +230,50 @@ export function IconButton({
   );
 }
 
+export function Core({
+  size = 20,
+  state = 'idle',
+}: {
+  size?: number;
+  state?: 'idle' | 'active' | 'scan' | 'demo';
+}) {
+  const { colors, energy } = useTheme();
+  const color = state === 'demo' ? colors.muted : energy;
+  return (
+    <View
+      accessibilityElementsHidden
+      importantForAccessibility="no-hide-descendants"
+      style={{ width: size, height: size }}
+    >
+      <View
+        style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          right: 0,
+          bottom: 0,
+          borderRadius: size,
+          borderWidth: Math.max(1.5, size * 0.09),
+          borderColor: color,
+          borderStyle: state === 'demo' ? 'dashed' : 'solid',
+          opacity: state === 'demo' ? 0.55 : 0.38,
+        }}
+      />
+      <View
+        style={{
+          position: 'absolute',
+          left: size * 0.33,
+          top: size * 0.33,
+          width: size * 0.34,
+          height: size * 0.34,
+          borderRadius: size,
+          backgroundColor: color,
+        }}
+      />
+    </View>
+  );
+}
+
 export function SectionLabel({ children }: { children: React.ReactNode }) {
   const { colors } = useTheme();
   return (
@@ -264,10 +326,13 @@ export function Switch({
   value,
   onChange,
   label,
+  color,
 }: {
   value: boolean;
   onChange: (next: boolean) => void;
   label: string;
+  /** Track colour when on; defaults to the app accent. */
+  color?: string;
 }) {
   const { colors } = useTheme();
   return (
@@ -281,7 +346,7 @@ export function Switch({
         height: 28,
         borderRadius: 999,
         padding: 3,
-        backgroundColor: value ? colors.accent : colors.lineStrong,
+        backgroundColor: value ? color ?? colors.accent : colors.lineStrong,
         justifyContent: 'center',
       }}
     >
@@ -358,12 +423,14 @@ export function Sheet({
   title,
   children,
   footer,
+  scroll,
 }: {
   visible: boolean;
   onClose: () => void;
   title?: string;
   children: React.ReactNode;
   footer?: React.ReactNode;
+  scroll?: boolean;
 }) {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
@@ -418,7 +485,17 @@ export function Sheet({
               </Pressable>
             </View>
           ) : null}
-          <View>{children}</View>
+          {scroll ? (
+            <ScrollView
+              style={{ flexGrow: 0, flexShrink: 1 }}
+              keyboardShouldPersistTaps="handled"
+              showsVerticalScrollIndicator={false}
+            >
+              {children}
+            </ScrollView>
+          ) : (
+            <View>{children}</View>
+          )}
           {footer ? <View style={{ marginTop: space.md }}>{footer}</View> : null}
         </View>
       </KeyboardAvoidingView>

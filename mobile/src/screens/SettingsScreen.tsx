@@ -14,11 +14,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useStore } from '../store/AppStore';
-import { useTheme, radius, space } from '../theme';
+import { useTheme, radius, space, ENERGY } from '../theme';
 import { PROVIDERS, providerById } from '../lib/providers';
 import { pingProvider } from '../services/llm';
 import { haptic, playSound, setSoundEnabled } from '../services/sound';
-import type { ProviderId } from '../types';
+import type { EnergyHue, ProviderId } from '../types';
 import { Avatar, Button, Divider, IconButton, SectionLabel, Segmented, Sheet, Switch } from '../components/ui';
 import type { RootStackParamList } from '../navigation';
 
@@ -46,7 +46,7 @@ type ParamKey = keyof typeof PARAM_META;
 
 export default function SettingsScreen() {
   const { state, apiKeys, mcpSecrets, setMcpSecret, update, setSetting, setApiKey, showToast, resetAll } = useStore();
-  const { colors, mode, setMode } = useTheme();
+  const { colors, mode, setMode, energy } = useTheme();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [sheet, setSheet] = useState<SheetKind>(null);
@@ -359,6 +359,64 @@ export default function SettingsScreen() {
                 setMode(value);
                 setSetting('theme', value);
               }}
+            />
+          </View>
+          <Divider />
+          <View style={{ paddingVertical: 12, gap: 10 }}>
+            <View style={{ flexDirection: 'row', alignItems: 'center' }}>
+              <Text style={styles.rowLabel}>Energy</Text>
+              <Text style={[styles.rowValue, { marginLeft: 'auto' }]}>
+                {ENERGY[state.settings.energy ?? 'green'].name}
+              </Text>
+            </View>
+            <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
+              {(Object.keys(ENERGY) as EnergyHue[]).map((hue) => {
+                const active = (state.settings.energy ?? 'green') === hue;
+                return (
+                  <Pressable
+                    key={hue}
+                    accessibilityRole="button"
+                    accessibilityLabel={`Energy ${ENERGY[hue].name}`}
+                    accessibilityState={{ selected: active }}
+                    onPress={() => {
+                      setSetting('energy', hue);
+                      haptic('select');
+                    }}
+                    style={{
+                      width: 28,
+                      height: 28,
+                      borderRadius: 14,
+                      padding: 2,
+                      borderWidth: 2,
+                      borderColor: active ? colors.text : 'transparent',
+                    }}
+                  >
+                    <View style={{ flex: 1, borderRadius: 10, backgroundColor: ENERGY[hue].color }} />
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="watch-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Device mode</Text>
+            <Switch
+              label="Device mode"
+              color={energy}
+              value={state.settings.deviceMode ?? false}
+              onChange={(value) => setSetting('deviceMode', value)}
+            />
+          </View>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="flash-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Omni effects</Text>
+            <Switch
+              label="Omni effects"
+              color={energy}
+              value={state.settings.omniEffects ?? true}
+              onChange={(value) => setSetting('omniEffects', value)}
             />
           </View>
         </View>

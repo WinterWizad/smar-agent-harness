@@ -1,10 +1,15 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
-import type { Agent, AppState, McpServerConfig, MemoryMode, WorkspaceFile } from '../types';
+import { scheduleReminder, sendNotification } from './notifications';
+import type { Agent, AppState, McpServerConfig, MemoryMode, ScheduledJob, WorkspaceFile } from '../types';
+import { uid } from '../lib/id';
+import { formatJobTime, jobStatus, parseTimeOfDay } from '../lib/jobs';
 import {
   MCP_PRESETS,
   McpClient,
+  checkedMcpUrl,
   findCachedTool,
+  isPrivateHost,
   mcpToolName,
   parseMcpToolName,
   presetByKey,
@@ -33,6 +38,8 @@ export interface ToolStep {
   name: string;
   label: string;
   ok: boolean;
+  /** True when the action only proposed something (approval card), not applied. */
+  pending?: boolean;
   detail?: string;
 }
 
@@ -87,6 +94,26 @@ function workspaceDir(): Directory {
   const dir = new Directory(Paths.document, 'workspace');
   if (!dir.exists) dir.create({ intermediates: true });
   return dir;
+}
+
+/**
+ * Deletes every stored workspace file. Used by "Reset all app data":
+ * clearing the snapshot alone strands the bytes on disk forever.
+ */
+export function clearWorkspaceFiles(): void {
+  try {
+    const dir = new Directory(Paths.document, 'workspace');
+    if (!dir.exists) return;
+    dir.list().forEach((entry) => {
+      try {
+        entry.delete();
+      } catch {
+        // One locked entry must not stop the reset.
+      }
+    });
+  } catch {
+    // Workspace unavailable: nothing to clear.
+  }
 }
 
 function extensionFor(mime: string, url: string): string {
@@ -495,6 +522,103 @@ const MCP_MANAGE_DEFINITIONS: ToolDef[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'send_notification',
+      description:
+        'Show one system notification right now (title + short body). Use when the user asked to be notified, or when a long job just finished and they wanted to hear about it.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short notification title' },
+          body: { type: 'string', description: 'One or two sentences of detail' },
+        },
+        required: ['title', 'body'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_reminder',
+      description:
+        'Schedule a reminder notification - once, or repeating daily/weekly ("remind me every day at 8"). "when" must be an ISO 8601 date-time; for repeats only its clock time (and weekday for weekly) is used. Works on the device with no server; returns a reminder id.',
+      parameters: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Short reminder title' },
+          body: { type: 'string', description: 'What to remember, one or two sentences' },
+          when: { type: 'string', description: 'ISO 8601 date-time, e.g. 2026-12-15T08:00:00' },
+          repeat: {
+            type: 'string',
+            enum: ['once', 'daily', 'weekly'],
+            description: 'How often it repeats. Default: once',
+          },
+        },
+        required: ['title', 'body', 'when'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'schedule_daily_job',
+      description:
+        'Schedule a job for YOURSELF that runs once a day in the background: at the given time you get the prompt as a fresh turn, work on it (tools included), and the result lands in this chat with a notification. The phone decides the exact moment (never before the time; may be delayed while it sleeps). Use when the user says "every day at X do Y".',
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'What to do each day, written as your own instruction' },
+          time: { type: 'string', description: 'Local time of day, 24h "HH:MM", e.g. 08:00' },
+        },
+        required: ['prompt', 'time'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'list_scheduled_jobs',
+      description: 'List your daily background jobs with their ids, times, and last result.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'cancel_scheduled_job',
+      description: 'Cancel one of your daily background jobs by id (see list_scheduled_jobs).',
+      parameters: {
+        type: 'object',
+        properties: { id: { type: 'string', description: 'Job id, e.g. job-abc123' } },
+        required: ['id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'update_scheduled_job',
+      description:
+        'Change one of your daily background jobs in place: new prompt, new time, or pause/resume. Only send the fields that change.',
+      parameters: {
+        type: 'object',
+        properties: {
+          id: { type: 'string', description: 'Job id, e.g. job-abc123' },
+          prompt: { type: 'string', description: 'New instruction (optional)' },
+          time: { type: 'string', description: 'New local time "HH:MM" (optional)' },
+          enabled: { type: 'boolean', description: 'true resumes, false pauses (optional)' },
+        },
+        required: ['id'],
+        additionalProperties: false,
+      },
+    },
+  },
 ];
 
 function clip(value: string, limit = MAX_TOOL_CHARS): string {
@@ -502,16 +626,8 @@ function clip(value: string, limit = MAX_TOOL_CHARS): string {
 }
 
 function isBlockedHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local')) return true;
-  if (host === '::1' || host === '0.0.0.0') return true;
-  if (/^127\./.test(host)) return true;
-  if (/^10\./.test(host)) return true;
-  if (/^192\.168\./.test(host)) return true;
-  if (/^169\.254\./.test(host)) return true;
-  const private172 = /^172\.(\d+)\./.exec(host);
-  if (private172 && Number(private172[1]) >= 16 && Number(private172[1]) <= 31) return true;
-  return false;
+  // One shared guard for fetch_url/download and MCP URLs (CGNAT, IPv6, etc.).
+  return isPrivateHost(hostname);
 }
 
 function htmlToText(html: string): string {
@@ -653,12 +769,25 @@ function findMcpServer(servers: McpServerConfig[], key: string): McpServerConfig
   );
 }
 
+function redactUrl(raw: string): string {
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password) {
+      url.username = 'redacted';
+      url.password = '';
+    }
+    return url.toString();
+  } catch {
+    return raw;
+  }
+}
+
 function describeMcpServer(cfg: McpServerConfig, secrets?: Record<string, string>): string {
   const tools = cfg.tools
     .map((t) => `${t.name}${t.readOnlyHint ? ' (read-only)' : ' (effectful)'}`)
     .join(', ');
   const hasSecret = Boolean(secrets?.[cfg.id]?.trim());
-  return `${cfg.id} — ${cfg.name} <${cfg.url}> preset:${cfg.preset ?? 'custom'} enabled:${cfg.enabled} agents:${cfg.agentIds.join(',') || 'none'} auth:${cfg.auth}${hasSecret ? ' token:set' : ' token:none'}${cfg.serverInfo ? ` server:${cfg.serverInfo}` : ''}${cfg.lastError ? ` lastError:${cfg.lastError}` : ''}\n  tools: ${tools || 'none discovered yet'}`;
+  return `${cfg.id} — ${cfg.name} <${redactUrl(cfg.url)}> preset:${cfg.preset ?? 'custom'} enabled:${cfg.enabled} agents:${cfg.agentIds.join(',') || 'none'} auth:${cfg.auth}${hasSecret ? ' token:set' : ' token:none'}${cfg.serverInfo ? ` server:${cfg.serverInfo}` : ''}${cfg.lastError ? ` lastError:${cfg.lastError}` : ''}\n  tools: ${tools || 'none discovered yet'}`;
 }
 
 export function createToolRunner(params: {
@@ -666,7 +795,21 @@ export function createToolRunner(params: {
   agent: Agent;
   allowWrites: boolean;
   confirmWrites: boolean;
-  suggestSave: (input: { fileName: string; rows: [string, string][]; notes?: string }) => void;
+  /**
+   * Gate for effectful MCP tools (writes outside SMAR). Defaults to
+   * allowWrites; the builder's workspace-write override must not unlock
+   * external side effects.
+   */
+  allowExternalWrites?: boolean;
+  suggestSave: (input: {
+    fileName: string;
+    rows: [string, string][];
+    notes?: string;
+    /** When set, the approved card appends this line to notes instead of merging rows. */
+    appendToNotes?: string;
+    /** When set, approving the card also applies this change to the agent. */
+    agentPatch?: { agentId: string; tone?: string; role?: string };
+  }) => void;
   /**
    * Destructive deletes go through a confirmation card: the runner shows it
    * and reports the delete as pending, never deleting inline. Optional for
@@ -688,6 +831,7 @@ export function createToolRunner(params: {
     agent,
     allowWrites,
     confirmWrites,
+    allowExternalWrites = allowWrites,
     suggestSave,
     suggestDelete,
     deleteMode,
@@ -850,7 +994,7 @@ export function createToolRunner(params: {
           });
           return {
             content: `A save card for ${resolvedName} was shown to the user for approval. Do not claim it is saved yet.`,
-            step: { name: call.name, label: `Asked to save ${resolvedName}`, ok: true },
+            step: { name: call.name, label: `Asked to save ${resolvedName}`, ok: true, pending: true },
           };
         }
 
@@ -980,6 +1124,13 @@ export function createToolRunner(params: {
       }
 
       if (call.name === 'move_workspace_file') {
+        if (!allowWrites || agent.memoryMode === 'off') {
+          return {
+            content:
+              'Workspace writes are disabled. Tell the user you could not move it and ask them to enable "Agents can write" in Settings.',
+            step: { name: call.name, label: 'Move blocked', ok: false },
+          };
+        }
         const from = fileAtPath(state, String(args.from ?? ''));
         if (!from) {
           return {
@@ -1146,10 +1297,10 @@ export function createToolRunner(params: {
         const resolvedName = scopedWritePath(agent.id, safeName) ?? safeName;
         const line = `${new Date().toISOString().slice(0, 10)}: ${entry}`;
         if (confirmWrites) {
-          suggestSave({ fileName: resolvedName, rows: [['Log entry', line]] });
+          suggestSave({ fileName: resolvedName, rows: [['Log entry', line]], appendToNotes: line });
           return {
             content: `A save card for ${resolvedName} was shown for approval. Do not claim the entry is logged yet.`,
-            step: { name: call.name, label: `Asked to log to ${resolvedName}`, ok: true },
+            step: { name: call.name, label: `Asked to log to ${resolvedName}`, ok: true, pending: true },
           };
         }
         // Append-only: extend notes with the dated line; never overwrite rows/notes.
@@ -1196,17 +1347,22 @@ export function createToolRunner(params: {
             fileName: `${agentFolder(agent)}/learning-log.md`,
             rows: changes.map((c) => ['Self-change', c] as [string, string]),
             notes: reason || undefined,
+            agentPatch: { agentId: agent.id, tone: tone || undefined, role: role || undefined },
           });
           return {
             content: `A save card proposing this change to yourself (${changes.join('; ')}) was shown to the user for approval. Nothing has changed yet — do not claim the new tone/role is live.`,
-            step: { name: call.name, label: 'Asked to refine self', ok: true },
+            step: { name: call.name, label: 'Asked to refine self', ok: true, pending: true },
           };
         }
-        if (tone) agent.tone = tone;
-        if (role) agent.role = role;
+        // `state` is the runner's working copy; the agent object captured at
+        // construction is pre-turn. Mutate the working agent so the change is
+        // actually persisted by the caller (it used to be silently reverted).
+        const self = state.agents.find((item) => item.id === agent.id) ?? agent;
+        if (tone) self.tone = tone;
+        if (role) self.role = role;
         // Continuous-improvement trail: every self-change is dated in the
         // agent's own learning log so the user can audit how it evolved.
-        const log = ensureFile(state, 'learning-log.md', agent);
+        const log = ensureFile(state, 'learning-log.md', self);
         const line = `${new Date().toISOString().slice(0, 10)}: self-change — ${changes.join('; ')}${reason ? `. Reason: ${reason}` : ''}`;
         log.notes = log.notes?.trim() ? `${log.notes.trim()}\n${line}` : line;
         log.updatedAt = Date.now();
@@ -1217,6 +1373,13 @@ export function createToolRunner(params: {
       }
 
       if (call.name === 'download_file') {
+        if (!allowWrites || agent.memoryMode === 'off') {
+          return {
+            content:
+              'Workspace writes are disabled. Tell the user you could not save the download and ask them to enable "Agents can write" in Settings.',
+            step: { name: call.name, label: 'Download blocked', ok: false },
+          };
+        }
         const url = String(args.url ?? '');
         const rawPath = String(args.path ?? '').trim();
         let scopedPath: string | undefined;
@@ -1458,11 +1621,26 @@ export function createToolRunner(params: {
             step: { name: call.name, label: 'Already connected', ok: false },
           };
         }
+        // Validate BEFORE building/persisting the config: a URL carrying
+        // user:token@ must never reach the snapshot or the chat.
+        try {
+          checkedMcpUrl(url, args.allowPrivate === true);
+        } catch (error) {
+          return {
+            content: `Refused: ${(error as Error)?.message ?? 'invalid URL'}. Nothing was saved. Put tokens in Settings > Tool servers, never inside the URL.`,
+            step: { name: call.name, label: 'Invalid server URL', ok: false },
+          };
+        }
         const auth: McpServerConfig['auth'] =
           args.auth === 'bearer' || args.auth === 'x-api-key' ? args.auth : preset?.auth ?? 'none';
         const id = preset
           ? `mcp-${preset.key}`
-          : `mcp-${url.replace(/^https?:\/\//, '').split('/')[0].toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+          : `mcp-${url
+              .replace(/^https?:\/\//, '')
+              .toLowerCase()
+              .replace(/[^a-z0-9]+/g, '-')
+              .replace(/^-+|-+$/g, '')
+              .slice(0, 48)}`;
         const cfg: McpServerConfig = {
           id,
           name: String(args.name ?? preset?.name ?? new URL(url).hostname).slice(0, 60),
@@ -1498,7 +1676,7 @@ export function createToolRunner(params: {
             .map((t) => `${t.name}${t.readOnlyHint ? ' (read-only)' : ' (effectful)'}`)
             .join(', ');
           return {
-            content: `Connected ${cfg.name} (${cfg.url})${cfg.serverInfo ? ` — ${cfg.serverInfo}` : ''}. Tools: ${toolLines || 'none advertised'}. Granted agents: ${cfg.agentIds.join(', ') || 'Senku only (use set_mcp_access to grant others)'}. These tools are callable from your NEXT tool call in this same turn — do not re-add or re-list the server; just call one of them now (namespaced as shown in your tool list).${preset?.oauthOnly ? ' WARNING: this server needs interactive OAuth sign-in in an approved client; SMAR cannot complete that yet — tell the user plainly if tools fail auth.' : ''}${preset?.note ? ` Note: ${preset.note}` : ''}`,
+            content: `Connected ${cfg.name} (${redactUrl(cfg.url)})${cfg.serverInfo ? ` — ${cfg.serverInfo}` : ''}. Tools: ${toolLines || 'none advertised'}. Granted agents: ${cfg.agentIds.join(', ') || 'Senku only (use set_mcp_access to grant others)'}. These tools are callable from your NEXT tool call in this same turn — do not re-add or re-list the server; just call one of them now (namespaced as shown in your tool list).${preset?.oauthOnly ? ' WARNING: this server needs interactive OAuth sign-in in an approved client; SMAR cannot complete that yet — tell the user plainly if tools fail auth.' : ''}${preset?.note ? ` Note: ${preset.note}` : ''}`,
             step: { name: call.name, label: `Connected ${cfg.name}`, ok: true },
           };
         } catch (error) {
@@ -1506,7 +1684,7 @@ export function createToolRunner(params: {
           mcpServers.push(cfg);
           onMcpChanged?.();
           return {
-            content: `Saved ${cfg.name} (${cfg.url}) but connecting failed: ${cfg.lastError}. It is kept so the user can add a token in Settings and retry with test_mcp_server. Do not claim its tools work.`,
+            content: `Saved ${cfg.name} (${redactUrl(cfg.url)}) but connecting failed: ${cfg.lastError}. It is kept so the user can add a token in Settings and retry with test_mcp_server. Do not claim its tools work.`,
             step: { name: call.name, label: `Saved ${cfg.name} (unreachable)`, ok: false },
           };
         }
@@ -1604,7 +1782,7 @@ export function createToolRunner(params: {
         }
         const readOnly = cached.readOnlyHint === true;
         if (!readOnly) {
-          if (!allowWrites) {
+          if (!allowExternalWrites) {
             return {
               content: `Refused: "${cached.name}" on ${cfg.name} can change things outside SMAR, and writes are disabled. Tell the user plainly and stop.`,
               step: { name: call.name, label: 'MCP write blocked', ok: false },
@@ -1632,6 +1810,143 @@ export function createToolRunner(params: {
             step: { name: call.name, label: `${cfg.name} call failed`, ok: false },
           };
         }
+      }
+
+      if (call.name === 'send_notification') {
+        const title = String(args.title ?? '').trim().slice(0, 80);
+        const body = String(args.body ?? '').trim().slice(0, 240);
+        if (!title) {
+          return { content: 'A notification needs a title.', step: { name: call.name, label: 'Missing title', ok: false } };
+        }
+        try {
+          await sendNotification(title, body);
+          return {
+            content: `Notification shown: "${title}".`,
+            step: { name: call.name, label: `Notified: ${title}`, ok: true },
+          };
+        } catch (error) {
+          return {
+            content: (error as Error)?.message ?? 'The notification could not be shown.',
+            step: { name: call.name, label: 'Notification failed', ok: false },
+          };
+        }
+      }
+
+      if (call.name === 'schedule_reminder') {
+        const title = String(args.title ?? '').trim().slice(0, 80);
+        const body = String(args.body ?? '').trim().slice(0, 240);
+        const rawWhen = String(args.when ?? '').trim();
+        if (!title) {
+          return { content: 'A reminder needs a title.', step: { name: call.name, label: 'Missing title', ok: false } };
+        }
+        const repeat = args.repeat === 'daily' || args.repeat === 'weekly' ? args.repeat : 'once';
+        const when = new Date(rawWhen);
+        if (!rawWhen || Number.isNaN(when.getTime())) {
+          return {
+            content: `"${rawWhen}" is not a valid date. Use ISO 8601, e.g. 2026-12-15T08:00:00.`,
+            step: { name: call.name, label: 'Invalid date', ok: false },
+          };
+        }
+        try {
+          const id = await scheduleReminder(title, body, when, repeat);
+          const every = repeat === 'once' ? '' : repeat === 'daily' ? ' every day' : ' every week';
+          return {
+            content: `Reminder "${title}" scheduled${every} from ${when.toLocaleString()} (id ${id}).`,
+            step: { name: call.name, label: `Reminder: ${title}${every}`, ok: true },
+          };
+        } catch (error) {
+          return {
+            content: (error as Error)?.message ?? 'The reminder could not be scheduled.',
+            step: { name: call.name, label: 'Reminder failed', ok: false },
+          };
+        }
+      }
+
+      if (call.name === 'schedule_daily_job') {
+        const prompt = String(args.prompt ?? '').trim().slice(0, 500);
+        const time = parseTimeOfDay(String(args.time ?? ''));
+        if (!prompt) {
+          return { content: 'A daily job needs a prompt.', step: { name: call.name, label: 'Missing prompt', ok: false } };
+        }
+        if (!time) {
+          return { content: 'Time must be 24h "HH:MM", e.g. 09:00.', step: { name: call.name, label: 'Invalid time', ok: false } };
+        }
+        const job: ScheduledJob = {
+          id: uid('job'),
+          agentId: agent.id,
+          prompt,
+          hour: time.hour,
+          minute: time.minute,
+          enabled: true,
+          createdAt: Date.now(),
+        };
+        (state.scheduledJobs ??= []).push(job);
+        return {
+          content: `Daily job ${job.id} at ${formatJobTime(job)} scheduled. It runs once a day when the phone allows it (never before the time), is retried until it succeeds, and the result lands in this chat.`,
+          step: { name: call.name, label: `Daily job at ${formatJobTime(job)}`, ok: true },
+        };
+      }
+
+      if (call.name === 'list_scheduled_jobs') {
+        const jobs = (state.scheduledJobs ?? []).filter((job) => job.agentId === agent.id);
+        if (!jobs.length) {
+          return { content: 'No daily jobs scheduled.', step: { name: call.name, label: 'No jobs', ok: true } };
+        }
+        const now = Date.now();
+        return {
+          content: jobs
+            .map((job) => `${job.id} - ${formatJobTime(job)} - ${jobStatus(job, now)}${job.lastResult ? ` - ${job.lastResult}` : ''}`)
+            .join('\n'),
+          step: { name: call.name, label: `${jobs.length} job(s)`, ok: true },
+        };
+      }
+
+      if (call.name === 'cancel_scheduled_job') {
+        const id = String(args.id ?? '').trim();
+        const before = (state.scheduledJobs ?? []).length;
+        state.scheduledJobs = (state.scheduledJobs ?? []).filter((job) => job.id !== id || job.agentId !== agent.id);
+        const removed = before - state.scheduledJobs.length;
+        return removed
+          ? { content: `Cancelled ${id}.`, step: { name: call.name, label: 'Job cancelled', ok: true } }
+          : {
+              content: `No job "${id}" belongs to you. See list_scheduled_jobs.`,
+              step: { name: call.name, label: 'Job not found', ok: false },
+            };
+      }
+
+      if (call.name === 'update_scheduled_job') {
+        const id = String(args.id ?? '').trim();
+        const job = (state.scheduledJobs ?? []).find((item) => item.id === id && item.agentId === agent.id);
+        if (!job) {
+          return {
+            content: `No job "${id}" belongs to you. See list_scheduled_jobs.`,
+            step: { name: call.name, label: 'Job not found', ok: false },
+          };
+        }
+        if (args.prompt !== undefined) {
+          const prompt = String(args.prompt).trim().slice(0, 500);
+          if (!prompt) {
+            return { content: 'The new prompt is empty; nothing changed.', step: { name: call.name, label: 'Empty prompt', ok: false } };
+          }
+          job.prompt = prompt;
+        }
+        if (args.time !== undefined) {
+          const time = parseTimeOfDay(String(args.time));
+          if (!time) {
+            return { content: 'Time must be 24h "HH:MM", e.g. 09:00.', step: { name: call.name, label: 'Invalid time', ok: false } };
+          }
+          job.hour = time.hour;
+          job.minute = time.minute;
+        }
+        if (args.enabled !== undefined) job.enabled = args.enabled === true;
+        // A changed schedule starts a fresh cycle: old attempts do not count.
+        job.attempts = 0;
+        job.attemptsCycle = undefined;
+        job.lastAttemptAt = undefined;
+        return {
+          content: `Updated ${job.id}: ${formatJobTime(job)} ${job.enabled ? 'on' : 'paused'} - ${job.prompt.slice(0, 80)}`,
+          step: { name: call.name, label: `Job ${formatJobTime(job)}`, ok: true },
+        };
       }
 
       return {

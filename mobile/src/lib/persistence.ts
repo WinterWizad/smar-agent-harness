@@ -4,6 +4,7 @@ import type { AppState, ProviderId } from '../types';
 import { SNAPSHOT_VERSION } from '../data/seed';
 
 const STATE_KEY = 'smar.state.v2';
+const STATE_BACKUP_KEY = 'smar.state.backup';
 const KEYS_KEY = 'smar.apiKeys.v1';
 
 export type ApiKeyMap = Partial<Record<ProviderId, string>>;
@@ -20,27 +21,38 @@ function isAppState(value: unknown): value is AppState {
 }
 
 /**
- * Loads the last snapshot. Unknown/older snapshots are discarded rather than
- * half-migrated: the seed is complete enough to be a safe fallback.
+ * Loads the last snapshot. Older snapshots are kept and migrated by
+ * `normalize()` in the store; a snapshot from a NEWER app version cannot be
+ * understood, so it is backed up (never silently destroyed) and the seed is
+ * used.
  */
 export async function loadSnapshot(): Promise<AppState | null> {
   try {
     const raw = await AsyncStorage.getItem(STATE_KEY);
     if (!raw) return null;
     const parsed: unknown = JSON.parse(raw);
-    if (!isAppState(parsed) || parsed.version !== SNAPSHOT_VERSION) return null;
+    if (!isAppState(parsed)) return null;
+    if (parsed.version !== SNAPSHOT_VERSION) {
+      // Keep the raw snapshot so a bad migration never means data loss.
+      await AsyncStorage.setItem(STATE_BACKUP_KEY, raw);
+      if ((parsed.version ?? 0) > SNAPSHOT_VERSION) return null;
+      // Older version: return it; normalize() fills in missing fields.
+      return parsed;
+    }
     return parsed;
   } catch {
     return null;
   }
 }
 
-export async function saveSnapshot(state: AppState): Promise<void> {
+export async function saveSnapshot(state: AppState): Promise<boolean> {
   try {
     await AsyncStorage.setItem(STATE_KEY, JSON.stringify(state));
+    return true;
   } catch {
     // Storage full (usually oversized image attachments). The session keeps
-    // working in memory; the next successful write will replace the snapshot.
+    // working in memory; the caller surfaces the warning to the user.
+    return false;
   }
 }
 
