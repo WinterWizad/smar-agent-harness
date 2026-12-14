@@ -78,6 +78,8 @@ export interface Draft {
   access: string;
   tools: string[];
   memoryFiles: string[];
+  /** Expert domain knowledge Senku researched; becomes the agent's expertise.md. */
+  knowledge?: string;
   description: string;
   status: DraftStatus;
   agentId?: string;

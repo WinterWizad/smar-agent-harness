@@ -18,6 +18,7 @@ import { Avatar } from './ui';
  * and the navigation band are made from.
  */
 import { ARMOUR, FACE, METAL, NAVY, SHELL } from './watchMaterial';
+import { OmnitrixFace } from './OmnitrixFace';
 
 export interface AgentCounts {
   sessions: number;
@@ -965,9 +966,8 @@ export function DeviceDial({ agents, query, onSelect, onOpen }: Props) {
                   borderColor: 'rgba(0,0,0,0.4)',
                 }}
               />
-              {/* the dial: the Omnitrix X — green top-left and bottom-right
-                  quadrants, grey the other two, split by a black cross. It
-                  twists and flares before the plate lifts off it. */}
+              {/* the dial: the Omnitrix face. It twists and flares before the
+                  plate lifts off it. */}
               <Animated.View
                 pointerEvents="none"
                 style={{
@@ -979,152 +979,11 @@ export function DeviceDial({ agents, query, onSelect, onOpen }: Props) {
                   transform: [{ rotate: faceTwist }, { scale: facePulse }],
                 }}
               >
-              <Animated.View
-                pointerEvents="none"
-                style={{
-                  width: core * 0.8,
-                  height: core * 0.8,
-                  borderRadius: core,
-                  overflow: 'hidden',
-                }}
-              >
-                {(() => {
-                  const g = core * 0.8;
-                  const r = g / 2;
-                  /**
-                   * The face, measured off the reference still.
-                   *
-                   * The black is a pinwheel cross: the upper vertical arm sits
-                   * to the RIGHT of centre and the lower one to the LEFT, so
-                   * the green runs from the top of the dial all the way to the
-                   * bottom. Every arm is axis aligned - one runs top down, one
-                   * runs left to right - and the colour boundaries are cut
-                   * from the same numbers, so the black never slices across
-                   * the green at an angle.
-                   */
-                  const armT = r * 0.19; // the vertical arms are this thick
-                  const armB = r * 0.15; // the horizontal arm is this thick
-                  const upL = r * 0.08; // the upper arm's left edge
-                  const upR = upL + armT; // its right edge
-                  const loL = -r * 0.22; // the lower arm's left edge
-                  const loR = loL + r * 0.17; // its right edge
-                  const bandT = -r * 0.06; // the horizontal arm's top edge
-                  const bandB = bandT + armB; // its bottom edge
-                  return (
-                    <>
-                      {/* green base */}
-                      <View style={{ flex: 1, backgroundColor: '#a2e32e' }} />
-                      {/* the two unlit sectors, cut on the cross's own edges */}
-                      <View
-                        style={{
-                          position: 'absolute',
-                          left: r + upL,
-                          top: 0,
-                          width: r - upL,
-                          height: r + bandT,
-                          backgroundColor: '#4a4848',
-                        }}
-                      />
-                      <View
-                        style={{
-                          position: 'absolute',
-                          left: 0,
-                          top: r + bandB,
-                          width: r + loR,
-                          height: r - bandB,
-                          backgroundColor: '#4a4848',
-                        }}
-                      />
-                      {/* light gathering in the lit sectors */}
-                      <Animated.View
-                        style={{
-                          position: 'absolute',
-                          left: 0,
-                          top: 0,
-                          width: r + upL,
-                          height: r + bandT,
-                          backgroundColor: '#c6f271',
-                          opacity: glow.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [0.1, 0.24],
-                          }),
-                        }}
-                      />
-                      <Animated.View
-                        style={{
-                          position: 'absolute',
-                          left: r + loR,
-                          top: r + bandB,
-                          width: r - loR,
-                          height: r - bandB,
-                          backgroundColor: '#c6f271',
-                          opacity: glow.interpolate({
-                            inputRange: [0, 1],
-                            outputRange: [0.07, 0.18],
-                          }),
-                        }}
-                      />
-                      {/* the cross: the arms sit exactly on the sector edges */}
-                      <View
-                        pointerEvents="none"
-                        style={{
-                          position: 'absolute',
-                          left: 0,
-                          top: 0,
-                          width: g,
-                          height: g,
-                        }}
-                      >
-                        {/* the upper vertical arm, right of centre */}
-                        <View
-                          style={{
-                            position: 'absolute',
-                            left: r + upL,
-                            top: 0,
-                            width: armT,
-                            height: r + bandT,
-                            backgroundColor: '#0b0b0c',
-                          }}
-                        />
-                        {/* the lower vertical arm, left of centre */}
-                        <View
-                          style={{
-                            position: 'absolute',
-                            left: r + loL,
-                            top: r + bandB,
-                            width: r * 0.17,
-                            height: r - bandB,
-                            backgroundColor: '#0b0b0c',
-                          }}
-                        />
-                        {/* the horizontal arm, left to right */}
-                        <View
-                          style={{
-                            position: 'absolute',
-                            left: 0,
-                            top: r + bandT,
-                            width: g,
-                            height: armB,
-                            backgroundColor: '#0b0b0c',
-                          }}
-                        />
-                        {/* the bevel that catches the light under the arm */}
-                        <View
-                          style={{
-                            position: 'absolute',
-                            left: 0,
-                            top: r + bandB,
-                            width: g,
-                            height: 2,
-                            backgroundColor: '#9aa1a6',
-                            opacity: 0.4,
-                          }}
-                        />
-                      </View>
-                    </>
-                  );
-                })()}
-              </Animated.View>
+              {/* the face: the Omnitrix badge - a grey field, a black
+                  diamond standing on its corner, the green diamond inside it
+                  and the alien in the green. It twists and flares before the
+                  plate lifts off it. */}
+              <OmnitrixFace size={core * 0.8} glow={glow} />
               </Animated.View>
 
               {/* glass sheen across the top of the core */}
@@ -1160,21 +1019,28 @@ export function DeviceDial({ agents, query, onSelect, onOpen }: Props) {
             />
           </View>
 
-          {/* ── green lamps set into the bezel ────────────────────────── */}
-          {[-1, 1].map((side) => (
-            <View
-              key={`led-${side}`}
-              pointerEvents="none"
-              style={{
-                position: 'absolute',
-                zIndex: 8,
-                left: coreCx + side * core * 0.329 - core * 0.0325,
-                top: coreCy + core * 0.2965,
-              }}
-            >
-              <Led size={core * 0.065} />
-            </View>
-          ))}
+          {/* ── green lamps set into the bezel: up, down, left and right,
+                 the way the badge carries them ─────────────────────────────── */}
+          {[0, 1, 2, 3].map((q) => {
+            const node = core * 0.115;
+            const orbit = core * 0.468;
+            const dx = q === 0 ? 0 : q === 1 ? orbit : q === 2 ? 0 : -orbit;
+            const dy = q === 0 ? -orbit : q === 1 ? 0 : q === 2 ? orbit : 0;
+            return (
+              <View
+                key={`node-${q}`}
+                pointerEvents="none"
+                style={{
+                  position: 'absolute',
+                  zIndex: 8,
+                  left: coreCx + dx - node / 2,
+                  top: coreCy + dy - node / 2,
+                }}
+              >
+                <Led size={node} />
+              </View>
+            );
+          })}
 
           {/* ── the big green button on its collar ────────────────────── */}
           <View

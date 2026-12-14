@@ -80,6 +80,8 @@ export interface AgentDraftInput {
   access: string;
   tools: string[];
   memoryFiles: string[];
+  /** Expert domain knowledge; saved as expertise.md when the agent is created. */
+  knowledge?: string;
   description: string;
 }
 
@@ -435,6 +437,11 @@ const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
             type: 'array',
             description: '1-3 lowercase *.md file names, bare (they land in the new agent folder) or already folder-scoped',
             items: { type: 'string' },
+          },
+          knowledge: {
+            type: 'string',
+            description:
+              'What an expert in this domain knows and how they reason: concepts, methods, numbers/thresholds, common mistakes, safety limits. 8-20 dense lines. Saved as expertise.md in the agent folder and loaded every turn. Always research this before drafting.',
           },
           summary: { type: 'string', description: 'One sentence on what it does' },
         },
@@ -1314,16 +1321,10 @@ export function createToolRunner(params: {
       }
 
       if (call.name === 'update_self') {
-        // Self-refinement: an ordinary agent may refine its OWN tone/role,
-        // never another agent's, and never its name/model/memory mode
-        // (those stay Senku/user territory via update_agent). Any `agent`,
-        // `name`, `model` or `memoryMode` args are simply not read.
-        if (agent.id === GENERAL_AGENT_ID) {
-          return {
-            content: 'REFUSED: Senku is the system general agent and cannot be edited, even by itself. Nothing changed. Tell the user plainly that their requested behaviour change was NOT applied and your persona/tone did not change. Do not promise to behave differently from now on. If helpful, offer (or, if they asked you to remember it, save) the preference as a memory fact clearly labelled as a preference, not a persona change.',
-            step: { name: call.name, label: 'Senku is read-only', ok: false },
-          };
-        }
+        // Self-refinement: an agent may refine its OWN tone/role, never
+        // another agent's, and never its name/model/memory mode (those stay
+        // user territory). Any `agent`, `name`, `model` or `memoryMode` args
+        // are simply not read. Senku may refine himself too.
         if (!allowWrites || agent.memoryMode === 'off') {
           return {
             content: 'Workspace writes are disabled for this agent, so it cannot refine itself. Tell the user plainly.',
@@ -1464,12 +1465,6 @@ export function createToolRunner(params: {
             step: { name: call.name, label: 'Agent not found', ok: false },
           };
         }
-        if (target.id === 'builder') {
-          return {
-            content: 'Senku is the system general agent and cannot be edited.',
-            step: { name: call.name, label: 'Senku is read-only', ok: false },
-          };
-        }
         const changes: string[] = [];
         if (typeof args.role === 'string' && args.role.trim()) {
           target.role = args.role.trim().slice(0, 120);
@@ -1496,6 +1491,8 @@ export function createToolRunner(params: {
               .slice(0, 4)
           : [];
         names.forEach((name) => ensureFile(state, name, target));
+        // Every agent keeps a standing brief; touching one backfills it.
+        ensureFile(state, 'context.md', target);
         target.memory = state.files.filter((file) => file.agent === target.id).length;
         if (names.length) changes.push(`files: ${names.join(', ')}`);
         if (Array.isArray(args.readFiles)) {
@@ -1584,6 +1581,10 @@ export function createToolRunner(params: {
           access,
           tools,
           memoryFiles: memoryFiles.length ? memoryFiles : ['notes.md'],
+          knowledge:
+            typeof args.knowledge === 'string' && args.knowledge.trim()
+              ? args.knowledge.trim().slice(0, 4000)
+              : undefined,
           description: String(args.summary ?? name).slice(0, 240),
         });
         return {

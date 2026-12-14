@@ -361,6 +361,28 @@ export function createAgentFromDraft(state: AppState, draft: Draft): Agent {
     .slice(0, 6)
     .forEach((name) => ensureFile(state, name.endsWith('.md') ? name : `${name}.md`, agent));
 
+  // Every agent gets a standing brief: context.md, the AGENTS.md of its
+  // folder. It is loaded every turn, so Senku and the agent keep it short
+  // and current instead of letting lessons pile up in the chat.
+  const contextFile = ensureFile(state, 'context.md', agent);
+  if (!contextFile.rows.length && !contextFile.notes?.trim()) {
+    contextFile.rows = [
+      ['Agent', agent.name],
+      ['Role', agent.role],
+      ['Tone', draft.tone],
+    ];
+    contextFile.notes =
+      draft.knowledge?.split('\n')[0]?.slice(0, 160) ||
+      'Standing brief, loaded every turn: how this agent works, what the user expects, lessons from corrections. Keep it short and current.';
+    contextFile.updatedAt = Date.now();
+  }
+
+  if (draft.knowledge?.trim()) {
+    const expertise = ensureFile(state, 'expertise.md', agent);
+    expertise.notes = draft.knowledge.trim();
+    expertise.updatedAt = Date.now();
+  }
+
   agent.memory = filesForAgent(state, agent.id).length;
 
   const accessLine = draft.access.includes('No workspace')
@@ -406,7 +428,12 @@ export function createAgentFromDraft(state: AppState, draft: Draft): Agent {
       type: 'info',
       label: 'Spec approved',
       text: `${agent.name} was built by Senku from your description.`,
-      chips: [draft.tone, ...draft.memoryFiles.map((name) => filePath(ensureFile(state, name, agent)))].filter(Boolean),
+      chips: [
+        draft.tone,
+        ...draft.memoryFiles.map((name) => filePath(ensureFile(state, name, agent))),
+        filePath(contextFile),
+        ...(draft.knowledge ? [filePath(ensureFile(state, 'expertise.md', agent))] : []),
+      ].filter(Boolean),
     },
   };
   state.messages.builder = state.messages.builder ?? [];

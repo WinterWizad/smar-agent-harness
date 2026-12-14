@@ -1,9 +1,10 @@
 import React, { useEffect } from 'react';
 import { Platform } from 'react-native';
 import { requireNativeModule } from 'expo';
+import * as SystemUI from 'expo-system-ui';
 
 /**
- * The phone's own navigation bar is part of the frame the user is looking at.
+ * The phone's own chrome is part of the frame the user is looking at.
  *
  * A white strip under the watch kills the whole thing, and Android will not
  * let a running app recolour that strip: the colour is baked into the host's
@@ -12,7 +13,10 @@ import { requireNativeModule } from 'expo';
  * - the app's own band along the bottom does the navigating, and the chat
  * screen carries its own back chevron.
  *
- * Outside device mode the bar comes back and is tinted to match the theme, so
+ * Hiding the bar leaves the window's own background showing under the band,
+ * so that is painted to the watch's charcoal as well.
+ *
+ * Outside device mode the bar comes back and everything follows the theme, so
  * the standard app is untouched.
  */
 export function SystemNavigationBar({
@@ -24,32 +28,29 @@ export function SystemNavigationBar({
 }) {
   useEffect(() => {
     if (Platform.OS !== 'android') return;
-    let mod: any = null;
+    let nav: any = null;
     try {
-      mod = requireNativeModule('ExpoNavigationBar');
-    } catch (e) {
-      console.log('[navbar] module missing: ' + String(e));
-      return;
+      nav = requireNativeModule('ExpoNavigationBar');
+    } catch {
+      nav = null;
     }
-    console.log('[navbar] module keys: ' + Object.keys(mod).join(','));
     const go = async () => {
       try {
-        await mod.setHidden(deviceFace);
-        console.log('[navbar] setHidden(' + deviceFace + ') ok');
-      } catch (e) {
-        console.log('[navbar] setHidden failed: ' + String(e));
+        await nav?.setHidden(deviceFace);
+      } catch {
+        // A host without the module keeps its own bar. The app still works.
       }
       try {
-        await mod.setStyle(deviceFace || dark ? 'dark' : 'light');
-        console.log('[navbar] setStyle ok');
-      } catch (e) {
-        console.log('[navbar] setStyle failed: ' + String(e));
+        await nav?.setStyle(deviceFace || dark ? 'dark' : 'light');
+      } catch {
+        // Same: the button tint is a nicety, not a requirement.
       }
       try {
-        const v = await mod.getVisibilityAsync();
-        console.log('[navbar] visible=' + v);
-      } catch (e) {
-        console.log('[navbar] getVisibility failed: ' + String(e));
+        await SystemUI.setBackgroundColorAsync(
+          deviceFace ? '#0d1012' : dark ? '#000000' : '#ffffff'
+        );
+      } catch {
+        // The window background keeps the host's colour. Nothing breaks.
       }
     };
     go();

@@ -1853,6 +1853,14 @@ function DraftCardView({
           rows={[
             ['Role', draft.role],
             ['Tone', draft.tone],
+            ...(draft.knowledge
+              ? ([
+                  [
+                    'Expertise',
+                    `${draft.knowledge.split('\n')[0].slice(0, 90)}${draft.knowledge.length > 90 ? '…' : ''}`,
+                  ],
+                ] as [string, string][])
+              : []),
             ['Memory', draft.memoryFiles.join(', ') || 'None'],
             ['Tools', draft.tools.join(', ') || 'Chat only'],
             ['Access', draft.access],

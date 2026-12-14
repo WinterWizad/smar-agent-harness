@@ -33,8 +33,10 @@ async function main() {
   const spec = heuristicSpec('one that plans meals from my pantry and grocery list');
   assert.equal(spec.name, 'Meal Prep Coach');
   assert.ok(spec.memoryFiles.includes('pantry.md'));
+  assert.ok(spec.knowledge && spec.knowledge.length > 80, 'blueprint carries domain knowledge');
 
   const draft = draftFromSpec('one that plans meals from my pantry', spec);
+  assert.equal(draft.knowledge, spec.knowledge, 'draft keeps the expertise');
   const agent = createAgentFromDraft(state, draft);
   assert.ok(state.agents.some((item) => item.id === agent.id), 'agent added');
   assert.equal(state.sessions[agent.id].length, 1, 'session created');
@@ -45,6 +47,21 @@ async function main() {
       (file) => filePath(file) === `${agentFolder(agent)}/meal-plan.md` && file.agent === agent.id,
     ),
     'spec memory file created in the agent folder',
+  );
+  assert.ok(
+    state.files.some(
+      (file) => filePath(file) === `${agentFolder(agent)}/context.md` && file.agent === agent.id,
+    ),
+    'context.md created in the agent folder',
+  );
+  assert.ok(
+    state.files.some(
+      (file) =>
+        filePath(file) === `${agentFolder(agent)}/expertise.md` &&
+        file.agent === agent.id &&
+        (file.notes ?? '').length > 80,
+    ),
+    'expertise.md seeded from the draft knowledge',
   );
   assert.equal(agent.memory, state.files.filter((file) => file.agent === agent.id).length);
 
@@ -402,7 +419,7 @@ async function main() {
     });
     assert.equal(refused.step.ok, false);
     assert.equal(agent.tone, 'concise, warm');
-    // Senku cannot edit itself either.
+    // Senku may refine itself too (the user asked for it).
     const builder = state.agents.find((a) => a.id === 'builder')!;
     const builderRunner = createToolRunner({
       state, agent: builder, allowWrites: true, confirmWrites: false, suggestSave: () => {},
@@ -410,8 +427,8 @@ async function main() {
     const senkuEdit = await builderRunner.run({
       id: 'self4', name: 'update_self', arguments: JSON.stringify({ tone: 'chaotic' }),
     });
-    assert.equal(senkuEdit.step.ok, false);
-    assert.notEqual(builder.tone, 'chaotic');
+    assert.equal(senkuEdit.step.ok, true, senkuEdit.content);
+    assert.equal(builder.tone, 'chaotic');
     console.log('SELF CHECKS OK');
 
     // ---- Regression checks for the 2026-12-13 audit fixes ----

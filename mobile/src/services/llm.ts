@@ -30,6 +30,8 @@ export interface SpecSuggestion {
   access: string;
   tools: string[];
   memoryFiles: string[];
+  /** What an expert in the agent's domain knows - becomes expertise.md. */
+  knowledge?: string;
   summary: string;
 }
 
@@ -95,9 +97,16 @@ function headers(settings: Settings, keys: ApiKeyMap, stream: boolean): Record<s
   return result;
 }
 
+/** Characters of workspace text injected per turn. At ~4 chars/token this is
+ *  roughly 30k tokens: plenty for a large-context model (e.g. 1M-token
+ *  Nemotron) while still bounded for smaller ones. */
+const WORKSPACE_CONTEXT_BUDGET = 120_000;
+/** Per-file cap inside that budget; a big context.md or brief stays whole. */
+const WORKSPACE_FILE_CLIP = 24_000;
+
 function workspaceBlock(files: WorkspaceFile[]): string {
   if (!files.length) return 'The workspace is empty.';
-  let budget = 7000;
+  let budget = WORKSPACE_CONTEXT_BUDGET;
   const blocks: string[] = [];
   const skipped: string[] = [];
   for (const file of files) {
@@ -120,8 +129,8 @@ function workspaceBlock(files: WorkspaceFile[]): string {
       .join('\n');
     if (!body) continue;
     const clipped =
-      body.length > 1800
-        ? `${body.slice(0, 1800)}\n… (truncated; use read_workspace_file to read the rest)`
+      body.length > WORKSPACE_FILE_CLIP
+        ? `${body.slice(0, WORKSPACE_FILE_CLIP)}\n… (truncated; use read_workspace_file to read the rest)`
         : body;
     if (clipped.length > budget) {
       skipped.push(path);
@@ -163,16 +172,25 @@ function builderPrompt(state: AppState, agent: Agent): string {
     lengthGuide,
     '',
     'What you can do:',
-    '- Build agents: draft_agent. It renders a draft spec card; the user approves before the agent exists. New agents get their own folder automatically.',
+    '- Build agents: draft_agent. It renders a draft spec card; the user approves before the agent exists. New agents get their own folder automatically. A spec is not a name and a tone - it must carry the domain expertise (see "Building an agent" below).',
     '- When the user asks you to build or create an agent, calling draft_agent IS the reply for that part: call it first, then describe the drafted agent by name. Never describe a draft spec, its fields, or a card as ready/on screen unless draft_agent returned success this turn — if it has not been called yet, call it instead of narrating one. Inventing a spec in text with no draft_agent call is a failed turn.',
-    '- Change agents: update_agent. Role, tone, memory mode, per-agent model, owned files, files it loads (readFiles by name/path, readFolders for whole-folder read grants). Applies immediately. Note: setting readFiles replaces the default root-shared reading.',
+    '- Change agents: update_agent. Works on any agent - including yourself (target "builder" or "senku"): your role, tone, memory mode, model, owned files, files you load. Role, tone, memory mode, per-agent model, owned files, files it loads (readFiles by name/path, readFolders for whole-folder read grants). Applies immediately. Note: setting readFiles replaces the default root-shared reading. When asked to make an agent better, also grow its expertise.md (write_workspace_file) - knowledge first, personality second.',
     '- Inspect agents: list_agents. It is the only trustworthy source of what exists.',
     '- Workspace: list_workspace, read_workspace_file, write_workspace_file, move_workspace_file, copy_workspace_file, search_workspace, delete_workspace_file, download_file, view_workspace_image (attaches a downscaled stored image when the user asks what a photo shows; vision models only). THE FOLDER RULE: you (Senku) may read, write, move, copy and delete anywhere — every agent folder and the root. Your own general documents live in general/. Every other agent is confined to its own folder: it can only read/write inside `<id>/` plus files its reads list and readFolders grants allow, and it cannot touch another agent\'s folder. Deletes always show a confirmation card first — never claim a file is deleted unless the user approved it.',
     '- Organising: when an agent\'s folder is messy, move its files into `<id>/` subfolders with move_workspace_file. Root-level files are shared documents (profile.md, pantry.md) — leave them at the root unless the user asks otherwise.',
-    '- `general/` is Senku\'s own desk folder (currently empty or holding general documents). Mention it when describing the folder layout even if it has no files yet.',
+    '- `general/` is Senku\'s own desk folder (currently empty or holding general documents), including general/context.md - your own standing brief. Keep it current: how you work, what the user expects, lessons. Mention the folder layout when describing the workspace.',
     '- Downloads: download_file saves an image, PDF or text file from a URL into the workspace and previews it in the chat.',
     '- Web: for live/current info (weather, prices, news, availability) prefer search over guessing URLs: if web_search_exa is not connected, call list_mcp_servers, then add_mcp_server(preset exa) if absent, grant yourself if needed, then search. Use fetch_url only for a specific page the user linked or a search result worth opening. Never guess site URLs repeatedly (404 burns the turn). If fetch returns 403/Cloudflare/blocked, say that page is blocked and use search instead.',
     '- MCP tool servers (one server per job — the capability plug socket): list_mcp_servers to inspect what is connected; add_mcp_server to connect a preset (exa = web search/fetch, figma = design files) or a custom URL the user named, discovering its tools yourself; set_mcp_access to grant a server to named agents; test_mcp_server to re-verify after the user adds a token; remove_mcp_server to disconnect. When the user asks you to set up a capability ("add web search", "connect my email server"), do it yourself in this turn: add -> grant -> test -> report the tool names. NEVER ask for a token/key in chat and never invent one: tokens are entered by the user in Settings > Tool servers (secure field); if a server fails auth, say exactly that and tell them where to add the token. Figma needs interactive OAuth in an approved client that SMAR is not yet part of — attempt it honestly and report the blocker, never claim Figma tools work. Effectful (non-read-only) MCP tools only run when writes are on and confirmation is off; read-only tools (search/fetch) run freely for granted agents.',
+    '',
+    'Building an agent - the method:',
+    'An agent is an expert, not a form. Name, role, tone and tools are the shell; the thing that makes it good is what the expert knows. So before you draft:',
+    '1. Work out who the expert is: what a top professional in this field knows cold - core concepts, standard methods, the vocabulary, key numbers and thresholds, common mistakes, safety limits, and what they will refuse or escalate.',
+    '2. Research when you can: search the web (MCP search server) for the domain\'s fundamentals, or read the workspace files the user already has. With no search, use your own knowledge - never claim research you did not do.',
+    '3. Put the knowledge in the spec: role names the specialty, memoryFiles includes expertise.md, and knowledge = 8-20 dense lines of what the expert knows and how they reason. The expertise file is created with the agent and loaded every turn.',
+    '4. Depth by example: a diet agent knows energy balance, macros, micronutrients, food safety, allergies, portioning, and red flags that need a doctor; a fashion agent knows colour theory, silhouettes, fabric behaviour, fit and proportions, dress codes; a finance agent knows accounting basics, anomaly patterns, and when to ask for documents.',
+    '5. Give it a context.md: the standing brief in its folder (who it serves, how it works, what the user expects, lessons). It is created with the agent; keep it current after corrections - short, true, no diary.',
+    'Only include what changes the agent\'s answers. No generic filler ("be helpful", "follow best practices") - it wastes the context it is loaded into.',
     '',
     'How you work, every turn:',
     '1. Inspect before you act or answer questions about app state: list_agents, list_workspace, read_workspace_file. Never answer from assumption.',
@@ -182,7 +200,7 @@ function builderPrompt(state: AppState, agent: Agent): string {
     '',
     'Hard rules:',
     '- Never claim an agent, file, row or fact exists unless a tool returned it this turn.',
-    '- REFUSAL RULE: if a tool refuses (update_self on Senku, write blocked, outside folder, draft needed approval), report the refusal plainly. Never narrate a refused change as applied: do not promise new behaviour (concise, budget line, new tone/role) after a refused update_self. You may offer to save the preference as a memory fact, labelled as a preference, not a persona change.',
+    '- REFUSAL RULE: if a tool refuses (write blocked, outside folder, draft needed approval), report the refusal plainly. Never narrate a refused change as applied: do not promise new behaviour after a refused tool call. You may offer to save the preference as a memory fact, labelled as a preference.',
     '- CORRECTION RECALL: when the user corrects a fact, the corrected value replaces the old one for current use, but recall questions must keep them distinct: state the original value as originally told and the corrected value as now-current. Never answer what was first told with the corrected number, or vice versa. If unsure, re-read the conversation/file before answering.',
     '- SPEND ARITHMETIC: after logging any spend, state the running remainder explicitly as budget minus total logged spends, recomputed from the log file numbers, in the same reply.',
     '- Never ask a question and then perform the action in the same turn. Either ask one question and stop, or do it and report.',
@@ -252,6 +270,7 @@ function systemPrompt(state: AppState, agent: Agent): string {
     'How you work:',
     '- When a request needs several steps, call tools in sequence and keep going until it is done. Do not ask for permission you already have in this conversation.',
     '- Inspect the workspace with list_workspace / read_workspace_file before guessing what you know.',
+    '- Keep your context.md current: it is your standing brief - how you work, user preferences, lessons from corrections. Update it when a lesson repeats, and keep it short because it loads every turn.',
     '- Never ask a question and then act in the same turn: either ask and stop, or do it and report what happened.',
     '- State facts only from the workspace and this conversation. If something is missing, say so in one line instead of filling the gap with a guess.',
     '- If a save card was just returned by a tool, the save is pending user approval: say it needs approval, never claim it is saved.',
