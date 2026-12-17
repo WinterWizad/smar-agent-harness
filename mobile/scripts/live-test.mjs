@@ -227,7 +227,10 @@ try {
   await waitIdle();
   await shot('07-live-memory');
   const memoryText = await page.evaluate(() => document.body.innerText);
-  console.log('memory-saved:', memoryText.includes('SAVED TO WORKSPACE') || memoryText.includes('Updated reading-tracker/reading-list.md'));
+  // The save can land as the automatic memory card or through the agent's own
+  // write tools, so check the part after the prompt for either outcome.
+  const memoryTail = memoryText.split('Remember:').pop() ?? '';
+  console.log('memory-saved:', /saved to|updated .*reading-list|reading-list\.md/i.test(memoryTail));
   console.log('memory-excerpt:', JSON.stringify(memoryText.slice(-600)));
 
   console.log('errors:', errors.length ? JSON.stringify(errors.slice(0, 4), null, 1) : 'none');
