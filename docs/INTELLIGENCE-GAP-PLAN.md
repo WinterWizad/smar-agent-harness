@@ -27,8 +27,11 @@ order: G0 → G5, then the separate capability track G6.
       Done: Track A phase 0 groundwork - `expo-dev-client` installed, `eas.json` with
       development/preview/production profiles, Expo Go kept as the default start script,
       release APK build verified on the runner with the dev client included.
-      Open: EAS project link (needs `eas login` / `eas init`), device APIs, remote MCP
-      already started, modes/delegation, verification loop.
+      Phase 1 first item: a photo picked in chat is copied into `<folder>/photos/` as a
+      binary workspace entry (bytes on disk, metadata in state), deduplicated by
+      attachment id, so agents can look at it later with view_workspace_image.
+      Open: EAS project link (needs `eas login` / `eas init`), remaining device APIs
+      (calendar, intents, clipboard), modes/delegation, verification loop.
 
 Gate for every item: `npm run typecheck`, `npm run smoke`, `npm run compaction:test`
 (where relevant) stay green, plus the new checks listed for that item.
@@ -381,7 +384,10 @@ examples of SMAR and OpenCode answers for the same prompt/model.
   profiles added, `npm run start` still runs Expo Go (`--go`) and `start:dev` runs the
   dev client; `npx expo export --platform android` produced the Hermes bundle (3.2 MB);
   android-apk run 50023289860 on the runner: success (release APK built and uploaded);
-  typecheck + smoke green. The EAS project link needs `eas login`/`eas init` (user).
+  typecheck + smoke green. Phase 1: `npm run smoke` → `PHOTO-WORKSPACE CHECKS OK` (a
+  picked photo becomes `fashion/photos/photo-att-1.jpg` as a binary workspace entry;
+  re-sending the same attachment does not duplicate it; no URI → nothing filed).
+  The EAS project link needs `eas login`/`eas init` (user).
 - G5: _done_ - 2026-12-17 `npm run smoke` → `TOOL-SCHEDULING CHECKS OK` (two read-only
   calls overlap in one round; two writes never overlap and keep call order),
   `SPILL CHECKS OK` (oversized list output spilled to `fashion/tool-output/…`, full text

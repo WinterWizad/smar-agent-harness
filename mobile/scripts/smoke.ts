@@ -32,9 +32,10 @@ import { isJobDue, jobStatus, parseTimeOfDay, recordAttempt, MAX_ATTEMPTS } from
 import { draftFromSpec, heuristicSpec } from '../src/services/builder';
 import { mergeReasoning, parseChunk, reasoningReplayFields, streamReply } from '../src/services/llm';
 import { modelProfileFor, requestProfileLine } from '../src/lib/modelProfile';
+import { filePhotoIntoWorkspace } from '../src/lib/photoWorkspace';
 import { createToolRunner } from '../src/services/tools';
 import { createServer } from 'node:http';
-import type { Message } from '../src/types';
+import type { Message, WorkspaceFile } from '../src/types';
 
 async function main() {
   const state = createSeedState();
@@ -1366,6 +1367,37 @@ async function main() {
     assert.match(nvidiaLine, /max_tokens/);
     assert.match(nvidiaLine, /sampling set/);
     console.log('REQUEST-PROFILE CHECKS OK');
+  }
+
+  // Picked chat photos are filed into the workspace as binary entries.
+  {
+    const photoState = createSeedState();
+    const photoAgent = photoState.agents.find((item) => item.id === 'fashion')!;
+    const photo = {
+      id: 'att-1',
+      uri: 'file:///stub/chat-photos/photo-1.jpg',
+      name: 'photo.jpg',
+      type: 'image/jpeg',
+      size: 1234,
+    };
+    const register = (entry: WorkspaceFile | null) => {
+      if (entry && !fileAtPath(photoState, entry.path ?? entry.name)) photoState.files.push(entry);
+      return entry;
+    };
+    const first = register(await filePhotoIntoWorkspace(photoAgent, photo));
+    assert.ok(first, 'photo filed');
+    assert.equal(first!.path, 'fashion/photos/photo-att-1.jpg');
+    assert.equal(first!.binary, true);
+    assert.equal(first!.mime, 'image/jpeg');
+    assert.ok(fileAtPath(photoState, first!.path!), 'workspace entry registered');
+    register(await filePhotoIntoWorkspace(photoAgent, photo));
+    assert.equal(
+      photoState.files.filter((item) => item.path === first!.path).length,
+      1,
+      're-sending the same attachment does not duplicate it',
+    );
+    assert.equal(await filePhotoIntoWorkspace(photoAgent, { id: 'att-2' }), null, 'nothing to file without a URI');
+    console.log('PHOTO-WORKSPACE CHECKS OK');
   }
 
   // Clearing memory deletes only files owned by that agent.

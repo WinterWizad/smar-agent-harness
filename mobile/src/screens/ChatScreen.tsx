@@ -44,6 +44,7 @@ import { likelyVisionModel } from '../lib/providers';
 import {
   agentById,
   agentFolder,
+  fileAtPath,
   filePath,
   formatRelative,
   recordMemory,
@@ -70,9 +71,10 @@ import { demoReply, demoSpecReply } from '../services/demo';
 import { createToolRunner, type ToolStep } from '../services/tools';
 import { File as FsFile } from 'expo-file-system';
 import { chatPhotoDataUri, deleteChatPhotos, photoUrisIn, saveChatPhoto } from '../lib/photoStore';
+import { filePhotoIntoWorkspace } from '../lib/photoWorkspace';
 import { haptic, playSound } from '../services/sound';
 import { uid } from '../lib/id';
-import type { Attachment, Draft, Message } from '../types';
+import type { Attachment, Draft, Message, WorkspaceFile } from '../types';
 import type { RootStackParamList } from '../navigation';
 import {
   Avatar,
@@ -386,9 +388,21 @@ export default function ChatScreen() {
         sessionId,
       };
 
+      // Picked photos become real workspace files so they outlive this turn.
+      const filedPhotos = (
+        await Promise.all(
+          outgoing
+            .filter((attachment) => attachment.kind === 'image')
+            .map((attachment) => filePhotoIntoWorkspace(agent, attachment)),
+        )
+      ).filter((entry): entry is WorkspaceFile => !!entry);
+
       update((draft) => {
         const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
         list.push(userMessage);
+        filedPhotos.forEach((entry) => {
+          if (!fileAtPath(draft, entry.path ?? entry.name)) draft.files.push(entry);
+        });
         const session = draft.sessions[agentId]?.find((item) => item.id === sessionId);
         if (session) {
           session.updatedAt = Date.now();
