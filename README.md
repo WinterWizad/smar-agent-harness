@@ -55,10 +55,12 @@ Requirements: Node 20+, the Expo Go app on your phone (SDK 58).
 ```bash
 cd mobile
 npm install
-npx expo start
+npm run start        # Expo Go (default)
 ```
 
 Scan the QR code with Expo Go on Android, or the Camera app on iOS. Both devices must be on the same network. If the network blocks it, use `npx expo start --tunnel`.
+
+For a development build (`expo-dev-client`, Track A in `docs/HARNESS-PARITY-PLAN.md`): build one with `eas build --profile development` (after `eas login` and `eas init` once) and run `npm run start:dev`.
 
 ### Checks
 
