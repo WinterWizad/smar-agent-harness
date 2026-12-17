@@ -51,7 +51,10 @@ order: G0 → G5, then the separate capability track G6.
       settings), sorted and capped (1-30 days, 1-20 events).
       UI: headless web click-through covers the Jobs screen, the working-mode selector
       and the open-link card (dismiss flow) with zero console errors.
-      Open: EAS project link (needs `eas login` / `eas init`), on-device permission pass.
+      Build path: GitHub runner (`android-apk.yml`, keystore secrets already set);
+      `live-test.yml` also runs on the runner and now takes a model input. EAS is
+      optional and not used.
+      Open: on-device permission pass.
 
 Gate for every item: `npm run typecheck`, `npm run smoke`, `npm run compaction:test`
 (where relevant) stay green, plus the new checks listed for that item.
