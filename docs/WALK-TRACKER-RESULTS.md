@@ -1,0 +1,52 @@
+# Walk tracker - results (2026-12-17)
+
+## What it does
+
+The fitness agent (any agent, really) can now measure a walk with GPS:
+
+- `start_walk` - asks for location permission, then watches position while the walk runs.
+- `walk_status` - distance so far, elapsed minutes, accepted points.
+- `stop_walk` - stops, logs the totals to `<agent-folder>/walk-log.md`, and reports them.
+- `current_time` - the current local time with timezone, so agents stop guessing "now".
+
+## How distance is measured (why loops count)
+
+Positions are sampled every ~5 s / 5 m and each short segment is summed with the
+haversine formula. Because the segments are short, a loop or back-and-forth path measures
+its true length instead of the straight-line chord back to the start. Before summing, a
+segment is dropped when:
+
+- the reported accuracy is worse than 30 m (city/building drift),
+- the implied speed is above 3 m/s (a GPS jump, not walking),
+- the movement is under 2 m (standing still).
+
+Only totals are kept - the coordinate trail is never stored.
+
+## Verification
+
+`npm run smoke` -> `WALK CHECKS OK`:
+
+- ~111 m north measured within 3 m of the true value;
+- a path returning near the start keeps accumulating (loop > 200 m, not a chord);
+- a 100 m-accuracy point, an impossible jump and sub-2 m jitter add nothing;
+- start/status/stop tools return the tracker's text, and stop writes
+  `fitness/walk-log.md` with `walked 2.40 km in 30 min`;
+- `current_time` returns the current year.
+
+`npm run typecheck` -> clean.
+
+## Using it today
+
+1. Open the fitness agent and say: **"Start a walk."**
+2. Walk with the app open (foreground). Say: **"How far have I gone?"** any time.
+3. Back home: **"Stop the walk."** The agent reports km/minutes and appends a dated line to
+   `fitness/walk-log.md`; later you can ask for the week's total.
+
+## Limits
+
+- Foreground only in Expo Go. Background tracking (screen off) needs the development
+  build plus a background-location task; the dependencies are already present.
+- GPS accuracy varies; indoor walks will be rejected by the accuracy filter rather than
+  guessed.
+- Distance needs a stable fix for a few seconds before it starts counting; standing still
+  adds nothing.

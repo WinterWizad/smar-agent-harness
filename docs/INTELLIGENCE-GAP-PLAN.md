@@ -54,6 +54,9 @@ order: G0 → G5, then the separate capability track G6.
       Build path: GitHub runner (`android-apk.yml`, keystore secrets already set);
       `live-test.yml` also runs on the runner and now takes a model input. EAS is
       optional and not used.
+      Walk tracker: GPS walk measuring (haversine over filtered points), start/stop/status
+      tools, walk log in the workspace, plus a `current_time` tool - see
+      `docs/WALK-TRACKER-RESULTS.md`.
       Open: on-device permission pass.
 
 Gate for every item: `npm run typecheck`, `npm run smoke`, `npm run compaction:test`

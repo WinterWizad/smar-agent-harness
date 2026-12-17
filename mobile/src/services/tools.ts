@@ -460,6 +460,41 @@ const BASE_TOOL_DEFINITIONS: ToolDef[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'current_time',
+      description:
+        'The current local date and time with time zone. Use it whenever the user asks about today, now, or a deadline - never guess the time.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'start_walk',
+      description:
+        'Start GPS tracking of a walk. Distance is measured from position updates with noise filtering, so loops and back-and-forth count correctly. Needs location permission; ask the user to keep the app open.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'walk_status',
+      description: 'How far the current walk has gone, or whether no walk is running.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'stop_walk',
+      description:
+        'Stop the walk, record km and minutes in your walk log (when writes are on), and return the totals.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
 ];
 const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
   {
@@ -1031,6 +1066,12 @@ export function createToolRunner(params: {
    * loop itself (tools -> llm would be a cycle).
    */
   delegate?: (input: { agentId: string; task: string }) => Promise<{ content: string; step: ToolStep }>;
+  /** Walk tracking, injected by the app (GPS lives in services/walkTracker.ts). */
+  walk?: {
+    start: () => Promise<string>;
+    stop: () => Promise<{ km: number; minutes: number; points: number } | null>;
+    status: () => string;
+  };
 }): ToolRunner {
   const {
     state,
@@ -1046,6 +1087,7 @@ export function createToolRunner(params: {
     suggestOpen,
     openMode,
     openExternal,
+    walk,
   } = params;
   const mode = agent.mode ?? 'build';
   // Enforced here, not in the prompt: AUTO skips per-save approval but never
@@ -2526,6 +2568,83 @@ export function createToolRunner(params: {
             step: { name: call.name, label: 'Calendar failed', ok: false },
           };
         }
+      }
+
+      if (call.name === 'current_time') {
+        const now = new Date();
+        const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
+        return {
+          content: `Now: ${now.toLocaleString()} (${tz}). ISO: ${now.toISOString()}.`,
+          step: { name: call.name, label: 'Read the clock', ok: true },
+        };
+      }
+
+      if (call.name === 'start_walk') {
+        if (!walk) {
+          return {
+            content: toolError(
+              'failed',
+              'Walk tracking is not available in this session.',
+              'Tell the user; it needs the app UI and location permission.',
+            ),
+            step: { name: call.name, label: 'Walk unavailable', ok: false },
+          };
+        }
+        try {
+          const status = await walk.start();
+          return {
+            content: status,
+            step: { name: call.name, label: 'Walk started', ok: true },
+          };
+        } catch (error) {
+          return {
+            content: toolError(
+              'failed',
+              (error as Error)?.message ?? 'Could not start the walk.',
+              'Ask the user to allow location access, then retry.',
+            ),
+            step: { name: call.name, label: 'Walk failed', ok: false },
+          };
+        }
+      }
+
+      if (call.name === 'walk_status') {
+        return {
+          content: walk ? walk.status() : 'No walk is running.',
+          step: { name: call.name, label: 'Walk status', ok: true },
+        };
+      }
+
+      if (call.name === 'stop_walk') {
+        if (!walk) {
+          return {
+            content: toolError('failed', 'Walk tracking is not available in this session.', 'Tell the user plainly.'),
+            step: { name: call.name, label: 'Walk unavailable', ok: false },
+          };
+        }
+        const summary = await walk.stop();
+        if (!summary) {
+          return {
+            content: 'No walk is running, so there is nothing to stop.',
+            step: { name: call.name, label: 'No walk running', ok: false },
+          };
+        }
+        const line = `${new Date().toISOString().slice(0, 10)}: walked ${summary.km.toFixed(2)} km in ${summary.minutes} min (${summary.points} points)`;
+        let saved = ' Writes are off, so the walk was not logged - tell the user.';
+        if (allowWrites && agent.memoryMode !== 'off') {
+          const path = `${agentFolder(agent)}/walk-log.md`;
+          const file = ensureFile(state, path, agent);
+          // A fresh log starts clean, not with ensureFile's creation note.
+          const existing = (file.notes ?? '').trim();
+          const base = existing.startsWith('Created when') ? '' : existing;
+          file.notes = base ? `${base}\n${line}` : line;
+          file.updatedAt = Date.now();
+          saved = ` Logged to ${path}.`;
+        }
+        return {
+          content: `Walk finished: ${summary.km.toFixed(2)} km in ${summary.minutes} min.${saved}`,
+          step: { name: call.name, label: `Walked ${summary.km.toFixed(2)} km`, ok: true },
+        };
       }
 
       return {

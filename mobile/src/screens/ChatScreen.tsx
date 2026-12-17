@@ -73,6 +73,7 @@ import { createToolRunner, type ToolStep } from '../services/tools';
 import { File as FsFile } from 'expo-file-system';
 import { chatPhotoDataUri, deleteChatPhotos, photoUrisIn, saveChatPhoto } from '../lib/photoStore';
 import { filePhotoIntoWorkspace } from '../lib/photoWorkspace';
+import { startWalk, stopWalk, walkStatus } from '../services/walkTracker';
 import { haptic, playSound } from '../services/sound';
 import { uid } from '../lib/id';
 import type { Attachment, Draft, Message, WorkspaceFile } from '../types';
@@ -477,6 +478,11 @@ export default function ChatScreen() {
             Object.keys(mcpSecrets).forEach((id) => {
               if (!liveIds.has(id)) setMcpSecret(id, '');
             });
+          },
+          walk: {
+            start: () => startWalk(),
+            stop: () => stopWalk(),
+            status: () => walkStatus(),
           },
           proposeAgent: (spec) => {
             draftedThisTurn += 1;

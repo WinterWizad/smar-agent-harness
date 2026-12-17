@@ -33,6 +33,7 @@ import { draftFromSpec, heuristicSpec } from '../src/services/builder';
 import { mergeReasoning, parseChunk, reasoningReplayFields, streamReply } from '../src/services/llm';
 import { modelProfileFor, requestProfileLine } from '../src/lib/modelProfile';
 import { filePhotoIntoWorkspace } from '../src/lib/photoWorkspace';
+import { createWalkAccumulator } from '../src/lib/walk';
 import { createToolRunner } from '../src/services/tools';
 import { createServer } from 'node:http';
 import type { Message, WorkspaceFile } from '../src/types';
@@ -1691,6 +1692,53 @@ async function main() {
       delete process.env.SMAR_CALENDAR_DENIED;
     }
     console.log('CALENDAR CHECKS OK');
+  }
+
+  // Walk math measures loops and filters noise; the walk tools log totals.
+  {
+    const walk = createWalkAccumulator();
+    const base = { latitude: 27.7172, longitude: 85.324 };
+    walk.add({ ...base, accuracy: 5, at: 0 });
+    const north = walk.add({ latitude: 27.7182, longitude: 85.324, accuracy: 5, at: 60_000 });
+    assert.ok(Math.abs(north - 111) < 3, `~111 m north, got ${north.toFixed(1)}`);
+    // Coming back near the start still adds distance: a loop is not a chord.
+    const loop = walk.add({ latitude: 27.7172, longitude: 85.3241, accuracy: 5, at: 120_000 });
+    assert.ok(loop > 200, `loop counted, got ${loop.toFixed(1)}`);
+    assert.equal(walk.add({ latitude: 27.8, longitude: 85.4, accuracy: 100, at: 180_000 }), loop, 'bad accuracy ignored');
+    assert.equal(walk.add({ latitude: 27.9, longitude: 85.5, accuracy: 5, at: 181_000 }), loop, 'impossible jump ignored');
+    assert.equal(walk.add({ latitude: 27.71721, longitude: 85.32411, accuracy: 5, at: 182_000 }), loop, 'jitter ignored');
+
+    const walkState = createSeedState();
+    const walkAgent = walkState.agents.find((item) => item.id === 'fitness')!;
+    let stopped = false;
+    const walkRunner = createToolRunner({
+      state: walkState,
+      agent: walkAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      walk: {
+        start: async () => 'Walk tracking started.',
+        stop: async () => {
+          stopped = true;
+          return { km: 2.4, minutes: 30, points: 120 };
+        },
+        status: () => '1.20 km so far in 15 min (60 points).',
+      },
+    });
+    const started = await walkRunner.run({ id: 'w1', name: 'start_walk', arguments: '{}' });
+    assert.match(started.content, /Walk tracking started/);
+    const status = await walkRunner.run({ id: 'w2', name: 'walk_status', arguments: '{}' });
+    assert.match(status.content, /1\.20 km/);
+    const ended = await walkRunner.run({ id: 'w3', name: 'stop_walk', arguments: '{}' });
+    assert.ok(stopped, 'tracker stopped');
+    assert.match(ended.content, /2\.40 km/);
+    assert.match(ended.content, /walk-log\.md/);
+    const log = fileAtPath(walkState, 'fitness/walk-log.md');
+    assert.ok(log && /walked 2\.40 km in 30 min/.test(log.notes ?? ''), 'walk logged to the workspace');
+    const clock = await walkRunner.run({ id: 'w4', name: 'current_time', arguments: '{}' });
+    assert.match(clock.content, new RegExp(String(new Date().getFullYear())));
+    console.log('WALK CHECKS OK');
   }
 
   // Clearing memory deletes only files owned by that agent.
