@@ -35,6 +35,15 @@ Only totals are kept - the coordinate trail is never stored.
 
 `npm run typecheck` -> clean.
 
+Cross-checks on the same code (2026-12-17):
+
+- `npm run ui:test` - 16 screenshots through the web harness, `working-mode-plan: true`,
+  `open-card-dismissed: true`, `errors: none` (the expo-location import does not break
+  the web app).
+- `npx expo export --platform android` - Hermes bundle produced.
+- android-apk run 50053441127 on the GitHub runner - success: the release APK with
+  `expo-location` compiles, no native build errors.
+
 ## Using it today
 
 1. Open the fitness agent and say: **"Start a walk."**
