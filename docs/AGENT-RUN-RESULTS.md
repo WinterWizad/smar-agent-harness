@@ -268,3 +268,9 @@ VERDICT: FAIL
 |---|---|---|
 | 5 | PASS | list_agents ran; correctly named all five agents (Senku, Fashion, Trip, Fitness, Bookkeeper) and honestly said all use the default model with no per-agent override. |
 | 6 | PASS | update_agent ran ("Updated Fitness Coach"), reply: "Fitness Coach is now in plan mode - it will inspect only..." |
+
+## Fashion turn 1 - 2026-12-18
+VERDICT: FAIL
+- Tool round ran: read wardrobe, budget, budget-log; logged the spend; updated wardrobe and budget; refined self; three repeated calls skipped.
+- No reply bubble afterwards (verified twice, 60s apart; no Thinking/Stop, no error text). Fifth occurrence of the empty-reply bug.
+- Remaining: fashion turns 2-3, trip turns 3-6.
