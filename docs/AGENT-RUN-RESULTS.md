@@ -252,3 +252,13 @@ Still looping identical Exa web searches 20+ minutes after the correction prompt
 ## Open bugs from this run
 - Empty reply bubble after a tool round, three times (fitness 1, 5; fashion 6), no error text, no crash in logcat.
 - Trip agent loops identical Exa searches (15-20+ min per turn); the Stop control does not react to taps.
+
+## Senku turn 4 (delegation) - 2026-12-17 23:5x
+VERDICT: FAIL
+- Ran ~20 minutes. Listed 5 agents, delegated to Fashion Helper (succeeded, result card shown),
+  Bookkeeper delegation failed four times (× Bookkeeper failed), one Repeated call skipped,
+  then Read bookkeeper/reading-list.md.
+- One DELEGATED TO BOOKKEEPER card did appear with two real book ideas (the sub-run produced
+  content but was still reported as failed).
+- No final reply bubble after the tool round - fourth occurrence of this bug.
+- Turns 5 (agent list/model) and 6 (plan mode) not run yet.
