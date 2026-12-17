@@ -1,5 +1,6 @@
 import { Directory, File, Paths } from 'expo-file-system';
 import * as Clipboard from 'expo-clipboard';
+import * as Calendar from 'expo-calendar';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { scheduleReminder, sendNotification } from './notifications';
 import type { Agent, AppState, McpServerConfig, MemoryMode, ScheduledJob, WorkspaceFile } from '../types';
@@ -440,6 +441,22 @@ const BASE_TOOL_DEFINITIONS: ToolDef[] = [
       description:
         'Read the current plain-text clipboard. Only when the user explicitly asks what they copied - it can expose whatever they last copied.',
       parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_calendar',
+      description:
+        "Read the user's upcoming calendar events (read-only, permission-gated). Use it to plan around their schedule; never invent events. If permission is denied, say so and point to the device settings.",
+      parameters: {
+        type: 'object',
+        properties: {
+          days: { type: 'number', description: 'How many days ahead to read (1-30, default 7)' },
+          limit: { type: 'number', description: 'Max events to return (1-20, default 10)' },
+        },
+        additionalProperties: false,
+      },
     },
   },
 ];
@@ -2428,6 +2445,58 @@ export function createToolRunner(params: {
               'Tell the user plainly.',
             ),
             step: { name: call.name, label: 'Clipboard failed', ok: false },
+          };
+        }
+      }
+
+      if (call.name === 'read_calendar') {
+        try {
+          const permission =
+            (await Calendar.getCalendarPermissionsAsync()).granted
+              ? { granted: true }
+              : await Calendar.requestCalendarPermissionsAsync();
+          if (!permission.granted) {
+            return {
+              content: toolError(
+                'blocked',
+                'Calendar access was not granted.',
+                'Ask the user to allow calendar access for SMAR in the device settings, then retry.',
+              ),
+              step: { name: call.name, label: 'Calendar blocked', ok: false },
+            };
+          }
+          const days = Math.min(Math.max(Number(args.days) || 7, 1), 30);
+          const limit = Math.min(Math.max(Number(args.limit) || 10, 1), 20);
+          const start = new Date();
+          const end = new Date(start.getTime() + days * 24 * 3600 * 1000);
+          const calendars = await Calendar.getCalendarsAsync(Calendar.EntityTypes.EVENT);
+          const ids = calendars.map((item) => item.id);
+          const events = ids.length ? await Calendar.getEventsAsync(ids, start, end) : [];
+          const lines = events
+            .slice()
+            .sort((a, b) => new Date(a.startDate).getTime() - new Date(b.startDate).getTime())
+            .slice(0, limit)
+            .map((event) => {
+              const when = event.allDay
+                ? new Date(event.startDate).toLocaleDateString()
+                : new Date(event.startDate).toLocaleString();
+              const calendar = calendars.find((item) => item.id === event.calendarId)?.title;
+              return `- ${when}: ${event.title || '(untitled)'}${calendar ? ` (${calendar})` : ''}`;
+            });
+          return {
+            content: lines.length
+              ? `Upcoming events (next ${days} day${days === 1 ? '' : 's'}):\n${lines.join('\n')}`
+              : `No events in the next ${days} days.`,
+            step: { name: call.name, label: `Read ${events.length} event(s)`, ok: true },
+          };
+        } catch (error) {
+          return {
+            content: toolError(
+              'failed',
+              `Calendar read failed: ${(error as Error)?.message ?? 'unknown error'}`,
+              'Tell the user plainly; do not invent events.',
+            ),
+            step: { name: call.name, label: 'Calendar failed', ok: false },
           };
         }
       }

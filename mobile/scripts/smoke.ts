@@ -1641,6 +1641,42 @@ async function main() {
     console.log('EXTERNAL CHECKS OK');
   }
 
+  // Calendar is read-only and permission-gated.
+  {
+    const calState = createSeedState();
+    const calAgent = calState.agents.find((item) => item.id === 'fashion')!;
+    const calRunner = createToolRunner({
+      state: calState,
+      agent: calAgent,
+      allowWrites: false,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+    const cal = await calRunner.run({
+      id: 'c1',
+      name: 'read_calendar',
+      arguments: JSON.stringify({ days: 7 }),
+    });
+    assert.equal(cal.step.ok, true, cal.content);
+    assert.match(cal.content, /Standup/);
+    assert.match(cal.content, /Dentist/);
+    assert.ok(!/Old event/.test(cal.content), 'past events excluded');
+    assert.ok(
+      cal.content.indexOf('Standup') < cal.content.indexOf('Dentist'),
+      'events sorted by start time',
+    );
+
+    process.env.SMAR_CALENDAR_DENIED = '1';
+    try {
+      const denied = await calRunner.run({ id: 'c2', name: 'read_calendar', arguments: '{}' });
+      assert.equal(denied.step.ok, false);
+      assert.match(denied.content, /Tool error \(blocked\)/);
+    } finally {
+      delete process.env.SMAR_CALENDAR_DENIED;
+    }
+    console.log('CALENDAR CHECKS OK');
+  }
+
   // Clearing memory deletes only files owned by that agent.
   const removed = clearAgentMemory(state, agent.id);
   assert.ok(removed >= 1);

@@ -9,6 +9,7 @@
       "expo-image-manipulator": ["./expo-image-manipulator-stub.mjs"],
       "expo-notifications": ["./expo-notifications-stub.mjs"],
       "expo-clipboard": ["./expo-clipboard-stub.mjs"],
+      "expo-calendar": ["./expo-calendar-stub.mjs"],
       "react-native": ["./rn-stub.mjs"]
     }
   },

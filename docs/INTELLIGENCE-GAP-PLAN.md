@@ -46,8 +46,10 @@ order: G0 → G5, then the separate capability track G6.
       open-link card (nothing opens until the user taps Open), `copy_to_clipboard` is
       gated like other external writes, `read_clipboard` is read-only and capped. All of
       them are enforced in the runner and refused in PLAN mode where they mutate.
-      Open: EAS project link (needs `eas login` / `eas init`), calendar/intents beyond
-      the link card.
+      Calendar: `read_calendar` (expo-calendar) reads upcoming events, read-only,
+      permission-gated in the runner (denied → structured block pointing to device
+      settings), sorted and capped (1-30 days, 1-20 events).
+      Open: EAS project link (needs `eas login` / `eas init`), on-device permission pass.
 
 Gate for every item: `npm run typecheck`, `npm run smoke`, `npm run compaction:test`
 (where relevant) stay green, plus the new checks listed for that item.
@@ -412,7 +414,8 @@ examples of SMAR and OpenCode answers for the same prompt/model.
   resulting state, including "does not exist now" after a delete) and `EXTERNAL CHECKS OK`
   (open_external shows a card and opens nothing by itself, immediate mode opens the URL,
   unsafe schemes are refused, clipboard copy/read round-trips, PLAN mode refuses the
-  external write).
+  external write) and `CALENDAR CHECKS OK` (upcoming events returned sorted, past events
+  excluded, a denied permission is a structured block).
   The EAS project link needs `eas login`/`eas init` (user).
 - G5: _done_ - 2026-12-17 `npm run smoke` → `TOOL-SCHEDULING CHECKS OK` (two read-only
   calls overlap in one round; two writes never overlap and keep call order),
