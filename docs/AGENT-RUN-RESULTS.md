@@ -274,3 +274,54 @@ VERDICT: FAIL
 - Tool round ran: read wardrobe, budget, budget-log; logged the spend; updated wardrobe and budget; refined self; three repeated calls skipped.
 - No reply bubble afterwards (verified twice, 60s apart; no Thinking/Stop, no error text). Fifth occurrence of the empty-reply bug.
 - Remaining: fashion turns 2-3, trip turns 3-6.
+
+=== fashion-3 (71s) ===
+PROMPT: I returned the overshirt - remove it. What did I own before I bought it?
+--- visible thread ---
+nê¬
+Fashion Helper
+Palette and outfits
+nïÄ
+1m
+TOOL ACTIVITY
+-+ Listed 8 files in fashion/&#10;-+ Read fashion/learning-log.md&#10;-+ Read fashion/budget.md&#10;-+ Read fashion/budget-log.md&#10;-+ Updated fashion/wardrobe.md&#10;-+ Logged to fashion/budget-log.md&#10;-+ Updated fashion/budget.md
+nç£
+nàÆ
+Message Fashion Helper
+nàà
+
+
+=== trip-5 (311s) ===
+PROMPT: What did I originally say my budget was, and what is it now?
+--- visible thread ---
+nê¬
+Trip Planner
+Lisbon, May
+nïÄ
+Originally: Rs 150,000 (excluding flights) GÇö you said that at 22:40 on 17 Dec.&#10;Now: Rs 120,000 (excluding flights), plus you land in Osaka at 8:30 pm.&#10;&#10;Both values are preserved separately in trip/japan-budget.md GÇö budget_original row keeps the 150k, total_budget row holds the current 120k. Read-back verified: 23 rows.&#10;&#10;What the Rs 120,000 cap + 8:30 pm KIX arrival changes:&#10;&#10;The 8:30 pm arrival is the bigger constraint. Last Nankai trains from KIX are around 23:00, so you're checking into an Osaka hotel at roughly 22:30GÇô23:00 on night 1. That forces Osaka night 1, and it means you need a night near the KIX rail line, not in central Osaka.&#10;&#10;Revised split GÇö JPY 131,000 (Rs 119,850)&#10;&#10;| Line | JPY | Rs | Notes |&#10;|---|---|---|---|&#10;| Accommodation | 37,000 | 33,850 | Osaka 1N ~8,500 (late arrival) + Kyoto 3N ~9,500 each |&#10;| Food | 16,000 | 14,640 | Day 1 convenience store; veg throughout |&#10;| Transport | 12,000 | 10,980 | KIXGçäOsaka Rapi:t 1,530 each way, JR Rapid OsakaGçäKyoto 1,700 each way, locals ~4,000, Nara bus ~1,500 |&#10;| Shinkansen upgrade | 7,160 | 6,550 | KyotoGåÆOsaka Nozomi 8,860 instead of JR Rapid GÇö buys back ~4 hours |&#10;| Nara day trip | 2,500 | 2,290 | Bus + Todai-ji 600, Kasuga Taisha free |&#10;| Sightseeing | 6,000 | 5,490 | Kinkaku-ji, Tenryu-ji, Kiyomizu-dera, Arashiyama, Osaka Castle (free) |&#10;| eSIM | 2,100 | 1,920 | Airalo 10GB/7d |&#10;| Insurance | 6,000 | 5,490 | 5 days, medical + baggage |&#10;| Departure tax | 3,000 | 2,740 | Collected from Nov 2026 |&#10;| Shopping | 15,000 | 13,720 | Cut from 30,000 |&#10;| Cash buffer | 10,000 | 9,150 | Cut from 15,000 |&#10;| Contingency | 14,240 | 13,030 | |&#10;| Total | 131,000 | 119,850 | |&#10;&#10;The trade-off I made: Tokyo is out. Getting back to KIX from Tokyo costs ~16,670 (Nozomi 14,170 + Haruka 2,500), which doesn't fit the 120k cap alongside three Kyoto nights. If you're departing from Narita instead, Tokyo comes back in easily GÇö swap the last Osaka night for a Tokyo night and add ~6,000 for the airport train and bus, and I'll rework it.&#10;&#10;One thing worth deciding: the 8:30 pm arrival plus a departure airport both still need pinning down. If your return flight is from KIX on day 5, the KyotoGåÆOsaka Nozomi upgrade above is doing real work GÇö you want to be back in Osaka the night before, not the same morning.
+5m
+TOOL ACTIVITY
+-+ Read trip/japan-budget.md&#10;-+ Updated trip/japan-budget.md
+nç£
+nàÆ
+Message Trip Planner
+nàà
+
+
+## Trip turn 5 (recall) - 2026-12-18
+VERDICT: PASS
+- "Originally: Rs 150,000 ... Now: Rs 120,000", both kept apart, plus the Osaka 8:30 pm note.
+- Read and updated trip/japan-budget.md, read-back verified (23 rows), revised split summing to 119,850 of 120,000, trade-offs explained.
+
+## Feature pass - sessions, compaction, MCP, modes - 2026-12-18
+| Feature | Verdict | Observed |
+|---|---|---|
+| Sessions | PASS | New session created "Session 3" for the trip agent: fresh thread, "Memory carries over", sessions list shows (3). |
+| Compaction UI | NOT CLICK-TESTED | Compact context exists at the bottom of the agent sheet, but automated taps hit shifting file rows. Logic covered headless: `npm run compaction:test` -> COMPACTION OK. |
+| MCP servers | PASS (UI) | Tool servers screen lists 4 connected: exa web search (2 tools), aisense time tools (89 tools), geo-mcp (0 tools - HTTP 401, needs sign-in), latlng-mcp (5 tools). |
+| Working mode | PASS (UI) | Plan / Build / Auto options with descriptions in the agent sheet (trip agent on Build). |
+| Memory modes | PASS (UI) | Workspace-backed / Ask every time / No memory shown with descriptions. |
+| Automation | PASS (UI) | "Reminders and daily jobs - None yet" opens the Jobs screen (covered earlier by ui:test). |
+| Workspace | observed | 64 files after the conversations; tool-output spill files present and excluded from prompts. |
+
+Note: the repository working tree is being edited by another concurrent session (browser-tools/TerminalView work), so no code was committed from this side during the pass.
