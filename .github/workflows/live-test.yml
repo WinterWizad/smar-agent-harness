@@ -10,6 +10,11 @@ name: live-test
 
 on:
   workflow_dispatch:
+    inputs:
+      model:
+        description: Model id for the live test
+        required: false
+        default: nvidia/nemotron-3.5-super-vl-120b-a12b
 
 permissions:
   contents: read
@@ -59,6 +64,7 @@ jobs:
       - name: Run live NVIDIA test
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          LIVE_MODEL: ${{ inputs.model }}
           SMAR_LIVE_OUT: ${{ runner.temp }}/smar-live
           CI: '1'
         run: npm run live:test
