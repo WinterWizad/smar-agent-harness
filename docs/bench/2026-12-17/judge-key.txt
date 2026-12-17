@@ -1,0 +1,4 @@
+general: A=smar B=oc
+fashion: A=oc B=smar
+fitness: A=smar B=oc
+trip: A=oc B=smar

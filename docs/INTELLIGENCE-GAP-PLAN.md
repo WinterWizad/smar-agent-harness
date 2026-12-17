@@ -374,6 +374,8 @@ both apps.
 Fill in after each step with the exact command/run and result. Keep before/after
 examples of SMAR and OpenCode answers for the same prompt/model.
 
+Benchmark results are kept in `docs/MODEL-QUALITY-RESULTS.md` (this file is the plan).
+
 - Baseline comparison: _not yet recorded_ (needs the same endpoint/model in both apps;
   procedure above)
 - G0: _partial_ - 2026-12-17 `npm run smoke` → `REQUEST-PROFILE CHECKS OK` (Settings
