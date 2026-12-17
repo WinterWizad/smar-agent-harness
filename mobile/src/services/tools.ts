@@ -1,4 +1,5 @@
 import { Directory, File, Paths } from 'expo-file-system';
+import * as Clipboard from 'expo-clipboard';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { scheduleReminder, sendNotification } from './notifications';
 import type { Agent, AppState, McpServerConfig, MemoryMode, ScheduledJob, WorkspaceFile } from '../types';
@@ -124,6 +125,8 @@ const MUTATING_TOOLS = new Set([
   'schedule_daily_job',
   'cancel_scheduled_job',
   'update_scheduled_job',
+  'open_external',
+  'copy_to_clipboard',
 ]);
 const MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
@@ -399,9 +402,47 @@ const BASE_TOOL_DEFINITIONS: ToolDef[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'open_external',
+      description:
+        "Open a link on the user's device (http/https page or mailto:/tel: app link). Always shows an approval card with the exact target first; nothing opens until the user taps Open.",
+      parameters: {
+        type: 'object',
+        properties: {
+          url: { type: 'string', description: 'Absolute URL or app link, e.g. https://…, mailto:…, tel:+…' },
+          title: { type: 'string', description: 'Optional short label for the card, e.g. "Maps route"' },
+        },
+        required: ['url'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'copy_to_clipboard',
+      description:
+        'Copy plain text to the device clipboard. Gated like other external writes (writes enabled); the user sees no card, so only copy what they asked for.',
+      parameters: {
+        type: 'object',
+        properties: { text: { type: 'string', description: 'Text to copy (plain text, capped at 20000 chars)' } },
+        required: ['text'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_clipboard',
+      description:
+        'Read the current plain-text clipboard. Only when the user explicitly asks what they copied - it can expose whatever they last copied.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
 ];
-
-/** Only the builder gets these: it is the agent that manages other agents. */
 const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
   {
     type: 'function',
@@ -953,6 +994,12 @@ export function createToolRunner(params: {
   suggestDelete?: (input: { fileId: string; path: string }) => void;
   /** Override the confirmation gate (tests/headless). Defaults to card. */
   deleteMode?: 'card' | 'immediate';
+  /** open_external approval card (mirrors suggestDelete). */
+  suggestOpen?: (input: { url: string; title?: string }) => void;
+  /** Override the link card (tests/headless). Defaults to card. */
+  openMode?: 'card' | 'immediate';
+  /** Actually opens a link: the card's button or immediate mode calls this. */
+  openExternal?: (url: string) => Promise<void> | void;
   /** Builder only: expose the agent-management tools. */
   manageAgents?: boolean;
   proposeAgent?: (draft: AgentDraftInput) => void;
@@ -978,6 +1025,9 @@ export function createToolRunner(params: {
     mcpSecrets,
     onMcpChanged,
     delegate,
+    suggestOpen,
+    openMode,
+    openExternal,
   } = params;
   const mode = agent.mode ?? 'build';
   // Enforced here, not in the prompt: AUTO acts without per-save approval
@@ -2273,6 +2323,113 @@ export function createToolRunner(params: {
           content: `Updated ${job.id}: ${formatJobTime(job)} ${job.enabled ? 'on' : 'paused'} - ${job.prompt.slice(0, 80)}`,
           step: { name: call.name, label: `Job ${formatJobTime(job)}`, ok: true },
         };
+      }
+
+      if (call.name === 'open_external') {
+        const url = String(args.url ?? '').trim();
+        if (!/^(https?:\/\/|mailto:|tel:)/i.test(url)) {
+          return {
+            content: toolError(
+              'invalid_arguments',
+              'Only http(s), mailto or tel links can be opened.',
+              'Pass an absolute URL or app link.',
+            ),
+            step: { name: call.name, label: 'Invalid link', ok: false },
+          };
+        }
+        if (!allowExternalWrites) {
+          return {
+            content: toolError(
+              'blocked',
+              'Opening links is disabled (agents cannot act outside the app).',
+              'Tell the user the exact URL so they can open it, or ask them to enable "Agents can write" in Settings.',
+            ),
+            step: { name: call.name, label: 'Open blocked', ok: false },
+          };
+        }
+        const title = typeof args.title === 'string' ? args.title.trim().slice(0, 60) : undefined;
+        if (openMode !== 'immediate') {
+          if (!suggestOpen) {
+            return {
+              content: toolError(
+                'failed',
+                'Link approval is unavailable in this session.',
+                'Tell the user the exact URL instead.',
+              ),
+              step: { name: call.name, label: 'Open unavailable', ok: false },
+            };
+          }
+          suggestOpen({ url, title });
+          return {
+            content: `An open-link card for ${url} is on screen. Nothing opens until the user taps Open. Do not claim it is opened.`,
+            step: { name: call.name, label: 'Asked to open link', ok: true },
+          };
+        }
+        await openExternal?.(url);
+        return {
+          content: `Opened ${url} on the user's device.`,
+          step: { name: call.name, label: `Opened ${url.slice(0, 40)}`, ok: true },
+        };
+      }
+
+      if (call.name === 'copy_to_clipboard') {
+        const text = String(args.text ?? '');
+        if (!text.trim()) {
+          return {
+            content: toolError('invalid_arguments', 'Nothing to copy.', 'Pass the text the user asked for.'),
+            step: { name: call.name, label: 'Empty text', ok: false },
+          };
+        }
+        if (!allowExternalWrites) {
+          return {
+            content: toolError(
+              'blocked',
+              'Clipboard writes are disabled.',
+              'Tell the user to enable "Agents can write" in Settings, or paste the text in chat.',
+            ),
+            step: { name: call.name, label: 'Clipboard blocked', ok: false },
+          };
+        }
+        const capped = text.slice(0, 20000);
+        try {
+          await Clipboard.setStringAsync(capped);
+        } catch (error) {
+          return {
+            content: toolError(
+              'failed',
+              `Clipboard write failed: ${(error as Error)?.message ?? 'unknown error'}`,
+              'Tell the user and paste the text in chat instead.',
+            ),
+            step: { name: call.name, label: 'Clipboard failed', ok: false },
+          };
+        }
+        return {
+          content: `Copied ${capped.length} characters to the clipboard.`,
+          step: { name: call.name, label: 'Copied to clipboard', ok: true },
+        };
+      }
+
+      if (call.name === 'read_clipboard') {
+        try {
+          const text = await Clipboard.getStringAsync();
+          return {
+            content: text ? clip(text) : 'The clipboard is empty or holds no text.',
+            step: {
+              name: call.name,
+              label: text ? `Read ${text.length} chars from clipboard` : 'Clipboard empty',
+              ok: true,
+            },
+          };
+        } catch (error) {
+          return {
+            content: toolError(
+              'failed',
+              `Clipboard read failed: ${(error as Error)?.message ?? 'unknown error'}`,
+              'Tell the user plainly.',
+            ),
+            step: { name: call.name, label: 'Clipboard failed', ok: false },
+          };
+        }
       }
 
       return {

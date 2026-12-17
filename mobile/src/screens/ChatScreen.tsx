@@ -5,6 +5,7 @@ import {
   AppState as NativeAppState,
   Image,
   KeyboardAvoidingView,
+  Linking,
   Platform,
   Pressable,
   ScrollView,
@@ -572,6 +573,26 @@ export default function ChatScreen() {
             });
             scrollToEnd();
           },
+          suggestOpen: (suggestion) => {
+            update((draft) => {
+              const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now() + 4,
+                sessionId,
+                card: {
+                  type: 'open',
+                  url: suggestion.url,
+                  title: suggestion.title,
+                  status: 'suggested',
+                },
+              });
+            });
+            scrollToEnd();
+          },
+          openExternal: (url) => Linking.openURL(url),
           suggestSave: (suggestion) => {
             const scopedName =
               agent.id === 'builder'
@@ -1108,6 +1129,23 @@ export default function ChatScreen() {
     });
   };
 
+  const confirmOpenCard = (message: Message) => {
+    if (message.card?.type !== 'open') return;
+    const url = message.card.url;
+    update((draft) => {
+      const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
+      if (live?.card?.type === 'open') live.card.status = 'opened';
+    });
+    Linking.openURL(url).catch(() => showToast('Could not open that link'));
+  };
+
+  const dismissOpenCard = (message: Message) => {
+    update((draft) => {
+      const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
+      if (live?.card?.type === 'open') live.card.status = 'dismissed';
+    });
+  };
+
   const dismissMemoryCard = (message: Message) => {
     update((draft) => {
       const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
@@ -1374,6 +1412,17 @@ export default function ChatScreen() {
                   colors={colors}
                   onConfirm={() => confirmDeleteCard(message)}
                   onDismiss={() => dismissDeleteCard(message)}
+                />
+              );
+            }
+            if (card.type === 'open') {
+              return (
+                <OpenCardView
+                  key={message.id}
+                  card={card}
+                  colors={colors}
+                  onOpen={() => confirmOpenCard(message)}
+                  onDismiss={() => dismissOpenCard(message)}
                 />
               );
             }
@@ -2314,6 +2363,47 @@ function DeleteCardView({
         <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
           <Button label="Keep file" small onPress={onDismiss} style={{ flex: 1 }} />
           <Button label="Delete" small variant="danger" onPress={onConfirm} style={{ flex: 1.4 }} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function OpenCardView({
+  card,
+  colors,
+  onOpen,
+  onDismiss,
+}: {
+  card: Extract<NonNullable<Message['card']>, { type: 'open' }>;
+  colors: ReturnType<typeof useTheme>['colors'];
+  onOpen: () => void;
+  onDismiss: () => void;
+}) {
+  return (
+    <View style={[styles.card, { backgroundColor: colors.soft }]}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.accent }}>
+          OPEN LINK?
+        </Text>
+        <Text style={{ fontSize: 12, color: colors.muted }} numberOfLines={1}>
+          {card.title ?? 'External link'}
+        </Text>
+      </View>
+      <Text style={{ fontSize: 13, color: colors.text2, marginTop: 6 }} numberOfLines={3}>
+        {card.url}
+      </Text>
+      <Text style={{ fontSize: 14, color: colors.text2, lineHeight: 20, marginTop: 6 }}>
+        {card.status === 'opened'
+          ? 'Opened on this device.'
+          : card.status === 'dismissed'
+            ? 'Dismissed — nothing was opened.'
+            : 'The agent wants to open this on your device.'}
+      </Text>
+      {card.status === 'suggested' ? (
+        <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
+          <Button label="Dismiss" small onPress={onDismiss} style={{ flex: 1 }} />
+          <Button label="Open" small variant="primary" onPress={onOpen} style={{ flex: 1.4 }} />
         </View>
       ) : null}
     </View>

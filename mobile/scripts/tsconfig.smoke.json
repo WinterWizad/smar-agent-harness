@@ -8,6 +8,7 @@
       "expo/fetch": ["./expo-fetch-stub.mjs"],
       "expo-image-manipulator": ["./expo-image-manipulator-stub.mjs"],
       "expo-notifications": ["./expo-notifications-stub.mjs"],
+      "expo-clipboard": ["./expo-clipboard-stub.mjs"],
       "react-native": ["./rn-stub.mjs"]
     }
   },

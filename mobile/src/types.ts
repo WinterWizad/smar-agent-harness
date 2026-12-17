@@ -151,6 +151,13 @@ export type Card =
       fileId: string;
       path: string;
       status: 'suggested' | 'deleted' | 'dismissed';
+    }
+  | {
+      /** Opening an external link/app, waiting for the user's tap. */
+      type: 'open';
+      url: string;
+      title?: string;
+      status: 'suggested' | 'opened' | 'dismissed';
     };
 
 export interface Message {

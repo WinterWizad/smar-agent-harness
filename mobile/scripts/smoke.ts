@@ -1559,6 +1559,88 @@ async function main() {
     console.log('VERIFICATION CHECKS OK');
   }
 
+  // External links are approval-gated; clipboard tools round-trip.
+  {
+    const opsState = createSeedState();
+    const opsAgent = opsState.agents.find((item) => item.id === 'fashion')!;
+    const cards: Array<{ url: string; title?: string }> = [];
+    let opened = '';
+    const opsRunner = createToolRunner({
+      state: opsState,
+      agent: opsAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      allowExternalWrites: true,
+      suggestSave: () => {},
+      suggestOpen: (input) => cards.push(input),
+      openExternal: (url) => {
+        opened = url;
+      },
+    });
+    const asked = await opsRunner.run({
+      id: 'o1',
+      name: 'open_external',
+      arguments: JSON.stringify({ url: 'https://example.com/x', title: 'Example' }),
+    });
+    assert.equal(asked.step.ok, true, asked.content);
+    assert.match(asked.content, /Nothing opens until the user taps Open/);
+    assert.deepEqual(cards, [{ url: 'https://example.com/x', title: 'Example' }]);
+    assert.equal(opened, '', 'card mode does not open by itself');
+
+    const immediate = createToolRunner({
+      state: opsState,
+      agent: opsAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      allowExternalWrites: true,
+      suggestSave: () => {},
+      openMode: 'immediate',
+      openExternal: (url) => {
+        opened = url;
+      },
+    });
+    const didOpen = await immediate.run({
+      id: 'o2',
+      name: 'open_external',
+      arguments: JSON.stringify({ url: 'https://example.com/y' }),
+    });
+    assert.equal(didOpen.step.ok, true, didOpen.content);
+    assert.equal(opened, 'https://example.com/y');
+
+    const bad = await opsRunner.run({
+      id: 'o3',
+      name: 'open_external',
+      arguments: JSON.stringify({ url: 'javascript:alert(1)' }),
+    });
+    assert.equal(bad.step.ok, false, 'unsafe schemes refused');
+
+    const copied = await opsRunner.run({
+      id: 'o4',
+      name: 'copy_to_clipboard',
+      arguments: JSON.stringify({ text: 'hello clipboard' }),
+    });
+    assert.equal(copied.step.ok, true, copied.content);
+    const read = await opsRunner.run({ id: 'o5', name: 'read_clipboard', arguments: '{}' });
+    assert.match(read.content, /hello clipboard/);
+
+    const planRunner = createToolRunner({
+      state: opsState,
+      agent: { ...opsAgent, mode: 'plan' },
+      allowWrites: true,
+      confirmWrites: false,
+      allowExternalWrites: true,
+      suggestSave: () => {},
+      suggestOpen: () => {},
+    });
+    const planOpen = await planRunner.run({
+      id: 'o6',
+      name: 'open_external',
+      arguments: JSON.stringify({ url: 'https://example.com/z' }),
+    });
+    assert.match(planOpen.content, /PLAN mode/);
+    console.log('EXTERNAL CHECKS OK');
+  }
+
   // Clearing memory deletes only files owned by that agent.
   const removed = clearAgentMemory(state, agent.id);
   assert.ok(removed >= 1);
