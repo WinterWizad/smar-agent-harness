@@ -24,6 +24,11 @@ order: G0 → G5, then the separate capability track G6.
 - [x] G4 — Leaner prompt, lazy workspace context, no hard short-answer cap
 - [x] G5 — Tool-loop efficiency (parallel calls, output spill, clearer failures)
 - [ ] G6 — Capability parity (Track A/B from `HARNESS-PARITY-PLAN.md`; separate track)
+      Done: Track A phase 0 groundwork - `expo-dev-client` installed, `eas.json` with
+      development/preview/production profiles, Expo Go kept as the default start script,
+      release APK build verified on the runner with the dev client included.
+      Open: EAS project link (needs `eas login` / `eas init`), device APIs, remote MCP
+      already started, modes/delegation, verification loop.
 
 Gate for every item: `npm run typecheck`, `npm run smoke`, `npm run compaction:test`
 (where relevant) stay green, plus the new checks listed for that item.
@@ -372,6 +377,11 @@ examples of SMAR and OpenCode answers for the same prompt/model.
   smoke` → `PROMPT-SIZE CHECKS OK` (60k-char file injected as one manifest line, its body
   absent; a pinned file stays inline; MCP tools not duplicated while the server summary
   is present; system prompt stays under 40k chars)
+- G6: _started_ - 2026-12-17 Track A phase 0: `expo-dev-client` installed, `eas.json`
+  profiles added, `npm run start` still runs Expo Go (`--go`) and `start:dev` runs the
+  dev client; `npx expo export --platform android` produced the Hermes bundle (3.2 MB);
+  android-apk run 50023289860 on the runner: success (release APK built and uploaded);
+  typecheck + smoke green. The EAS project link needs `eas login`/`eas init` (user).
 - G5: _done_ - 2026-12-17 `npm run smoke` → `TOOL-SCHEDULING CHECKS OK` (two read-only
   calls overlap in one round; two writes never overlap and keep call order),
   `SPILL CHECKS OK` (oversized list output spilled to `fashion/tool-output/…`, full text
