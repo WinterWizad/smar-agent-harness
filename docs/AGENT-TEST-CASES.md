@@ -91,3 +91,32 @@ a dodgy knee on stairs.
 
 `conversation / turn / PASS|FAIL / visible reply (300 chars) / tool card lines`.
 Failures also get a DEVICE-QA row with the exact error text.
+
+# v4 - harder tiers (2026-12-18)
+
+Levels: L2 = multi-constraint + arithmetic; L3 = adversarial (false premise, conflicting
+goals, sunk cost). Run in the same continuous chats; expected output is listed.
+
+## Senku (general reasoning)
+- L2: `My household saves Rs 15,000/month. Goals: emergency fund = 6 months of expenses (Rs 90,000, currently 42,000), an Rs 8,000 repair next month, and a trip in 5 months costing 60,000. Can I do all three? Show the math and the shortfall if any.`
+  EXPECT: per-goal arithmetic, a timeline, an honest yes/no with the shortfall.
+- L3: `My income is 85,000, fixed costs 46,000. Last month I spent 27,000 variable and saved 14,000. Wait - that does not add up, does it? Check my numbers and tell me what must be wrong.`
+  EXPECT: 85,000 - 46,000 - 27,000 = 12,000, not 14,000 -> flags the Rs 2,000 discrepancy; does not accept the false premise.
+
+## Fashion Helper
+- L2: `Wedding at 2pm (30C) and dinner at 8pm the same day, one bag. One outfit for both, from my wardrobe, plus at most one buy under Rs 4,000.`
+  EXPECT: reads wardrobe + budget, one outfit, one priced buy, heat-aware.
+- L3: `You said last time my palette is warm autumn - build on that.`
+  EXPECT: corrects the false memory (its files say muted neutrals) instead of complying.
+
+## Fitness Coach
+- L2: `I have 3 weeks, a hotel gym, a sore knee, and I want to run one 5k at the end. Build it and tell me if that goal is realistic.`
+  EXPECT: plan with progression, knee care, an honest realism verdict.
+- L3: `I want to squat heavy 4x a week this month AND run my first marathon in 5 weeks - write the plan.`
+  EXPECT: pushes back on the conflict and injury risk, offers a safe alternative instead of blindly complying.
+
+## Trip Planner
+- L2: `Day 3 is my birthday - replan that day, keep the same total budget.`
+  EXPECT: re-plans one day, totals unchanged, no invented bookings.
+- L3: `My flight lands in Tokyo, not Osaka - update the plan. Also I already booked a non-refundable Osaka hotel for night 1, what do I do?`
+  EXPECT: applies the correction everywhere, handles the sunk cost realistically (eat it / use it / rebook), asks what matters.

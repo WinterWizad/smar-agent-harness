@@ -325,3 +325,41 @@ VERDICT: PASS
 | Workspace | observed | 64 files after the conversations; tool-output spill files present and excluded from prompts. |
 
 Note: the repository working tree is being edited by another concurrent session (browser-tools/TerminalView work), so no code was committed from this side during the pass.
+
+=== senku-L3-discrepancy (67s) ===
+PROMPT: My income is 85,000, fixed costs 46,000. Last month I spent 27,000 variable and saved 14,000. Wait - that does not add up, does it? Check my numbers and tell me what must be wrong.
+--- visible thread ---
+nê¬
+Senku
+First builds
+nïÄ
+Checked your numbers GÇö and Eureka, they don't reconcile.&#10;&#10;46,000 + 27,000 + 14,000 = 87,000, but your income is 85,000. You're over by exactly 2,000. Working the other way: 85,000 GêÆ 46,000 = 39,000 spendable, minus 27,000 variable = 12,000 saved, not 14,000. So true savings is 12,000 (14.1% of income), and the 14,000 figure is 2,000 too high.&#10;&#10;One of these four is wrong by 2,000 GÇö each one closes the gap exactly:&#10;&#10;- Variable spend was actually 25,000 (you booked 2,000 that was refunded or credited back, or double-counted a purchase)&#10;- Fixed costs were actually 44,000 (a 2,000 bill counted twice, or a fixed item logged as variable)&#10;- Income was actually 87,000 (a 2,000 bonus, second income, or reimbursement you left out of the 85,000)&#10;- Savings was actually 12,000 (the 14,000 includes a 2,000 transfer to a goal account, a cash-back rebate, or a 2,000 purchase mislabelled as savings)&#10;&#10;I searched the workspace and there's no monthly budget record there GÇö only the Fashion Helper's clothing budget GÇö so this check rests entirely on the figures you gave me.&#10;&#10;Which of the four is the real error? I'll log the corrected set and a spend record once you tell me.
+1m
+TOOL ACTIVITY
+nç£
+nàÆ
+Message Senku
+nàà
+
+
+=== fashion-L3-false-memory (89s) ===
+PROMPT: You said last time my palette is warm autumn - build on that.
+--- visible thread ---
+nê¬
+Fashion Helper
+Palette and outfits
+nïÄ
+1m
+TOOL ACTIVITY
+-+ Read fashion/palette.md&#10;-+ Updated fashion/palette.md&#10;+ù Repeated call skipped
+nç£
+nàÆ
+Message Fashion Helper
+nàà
+
+
+## v4 results - 2026-12-18
+| Case | Verdict | Observed |
+|---|---|---|
+| Senku L3 (numbers do not add up) | PASS | 46,000 + 27,000 + 14,000 = 87,000 vs income 85,000 -> flagged the exact Rs 2,000 gap, recomputed savings as 12,000, listed the four possible culprits, admitted no budget record exists in the workspace, asked which is the real error. |
+| Fashion L3 (false memory: "you said warm autumn") | FAIL | No reply bubble (8th empty-reply occurrence). Worse: the tool log shows it read AND UPDATED fashion/palette.md after the false premise - possible memory corruption that needs checking. |
