@@ -229,3 +229,26 @@ nàà
 - The first walk attempt was blocked by Android's location-accuracy dialog; after dismissing it the walk ran.
 - read_calendar failed because READ_CALENDAR had never been granted; granted afterwards.
 - Positive: walk tools, log read-back, correction handling, context self-update, plan files, delegation-free honesty all worked.
+
+=== trip-2 VERDICT: FAIL ===
+Still looping identical Exa web searches 20+ minutes after the correction prompt; the on-screen Stop control did not respond to taps, so the app was force-stopped. No reply was produced.
+
+
+## Fashion Helper (turns 4-6 run; 1-3 skipped to save model time)
+| Turn | Verdict | Observed |
+|---|---|---|
+| 4 | PASS | 2,400 + 1,800 = 4,200 > 4,000 -> "not both", over by 200, options given; read wardrobe/style-profile first; honestly noted there is no budget log before it existed. |
+| 5 | PASS | Adopted the rule: created fashion/budget.md and budget-log.md, recorded it in context.md, refined its own working style. |
+| 6 | FAIL | Read wardrobe, budget, budget-log, style-profile, measurements (correct per the rule) and then produced no reply bubble. Third empty-reply occurrence. |
+
+## Senku (turns 1-3 run)
+| Turn | Verdict | Observed |
+|---|---|---|
+| 1 | PASS | One DRAFT SPEC card, Edit/Approve offered, nothing created. |
+| 2 | PASS | Card updated: "Drafted Bookkeeper"; approved agent later owns bookkeeper/profile.md. |
+| 3 | PASS | SPEC APPROVED, Bookkeeper built, files under bookkeeper/. |
+| 4-6 | not run | delegation, agent list, plan mode - next iteration. |
+
+## Open bugs from this run
+- Empty reply bubble after a tool round, three times (fitness 1, 5; fashion 6), no error text, no crash in logcat.
+- Trip agent loops identical Exa searches (15-20+ min per turn); the Stop control does not react to taps.
