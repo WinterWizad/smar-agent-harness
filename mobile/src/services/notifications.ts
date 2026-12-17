@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
+import type { ScheduledReminder } from '../types';
 
 /**
  * Local notifications for the agent tools (`send_notification`,
@@ -13,16 +14,30 @@ import * as Notifications from 'expo-notifications';
  */
 
 const CHANNEL_ID = 'smar';
+const SILENT_CHANNEL_ID = 'smar-silent';
 
-/** Android 8+ requires a channel before anything can be shown. */
-function ensureChannel(): void {
+/** Android 8+ requires a channel before anything can be shown. The silent
+ *  channel has no sound and no vibration, so Mute all sounds also covers
+ *  reminder notifications. */
+async function ensureChannel(muted: boolean): Promise<void> {
   if (Platform.OS !== 'android') return;
-  void Notifications.setNotificationChannelAsync(CHANNEL_ID, {
-    name: 'SMAR reminders',
-    importance: Notifications.AndroidImportance.DEFAULT,
-  }).catch(() => {
+  try {
+    if (muted) {
+      await Notifications.setNotificationChannelAsync(SILENT_CHANNEL_ID, {
+        name: 'SMAR silent reminders',
+        importance: Notifications.AndroidImportance.HIGH,
+        sound: null,
+        enableVibrate: false,
+      });
+    } else {
+      await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
+        name: 'SMAR reminders',
+        importance: Notifications.AndroidImportance.HIGH,
+      });
+    }
+  } catch {
     // Channel creation failing must not crash a turn; permission below decides.
-  });
+  }
 }
 
 let granted: boolean | null = null;
@@ -37,21 +52,30 @@ async function ensurePermission(): Promise<boolean> {
       allowed = asked.granted;
     }
     granted = allowed;
-    if (allowed) ensureChannel();
     return allowed;
   } catch {
     return false;
   }
 }
 
+function contentFor(title: string, body: string, muted: boolean): Notifications.NotificationContentInput {
+  return {
+    title,
+    body,
+    sound: muted ? false : 'default',
+    ...(Platform.OS === 'android' ? { channelId: muted ? SILENT_CHANNEL_ID : CHANNEL_ID } : {}),
+  };
+}
+
 const deniedMessage =
   'Notifications are blocked on this phone (system settings > SMAR > Notifications). Nothing was scheduled.';
 
 /** Shows a notification immediately. */
-export async function sendNotification(title: string, body: string): Promise<void> {
+export async function sendNotification(title: string, body: string, muted = false): Promise<void> {
   if (!(await ensurePermission())) throw new Error(deniedMessage);
+  await ensureChannel(muted);
   await Notifications.scheduleNotificationAsync({
-    content: { title, body },
+    content: contentFor(title, body, muted),
     trigger: null,
   });
 }
@@ -63,13 +87,15 @@ export async function scheduleReminder(
   body: string,
   when: Date,
   repeat: 'once' | 'daily' | 'weekly' = 'once',
+  muted = false,
 ): Promise<string> {
   if (Number.isNaN(when.getTime())) throw new Error('That is not a valid date.');
   // Only a one-off must be in the future; a daily/weekly reminder only takes
   // its clock time from `when`, so "every day at 8" is fine even if 8 already passed.
   if (repeat === 'once' && when.getTime() <= Date.now() + 5_000) throw new Error('That time is in the past.');
   if (!(await ensurePermission())) throw new Error(deniedMessage);
-  const channel = Platform.OS === 'android' ? { channelId: CHANNEL_ID } : {};
+  await ensureChannel(muted);
+  const channel = Platform.OS === 'android' ? { channelId: muted ? SILENT_CHANNEL_ID : CHANNEL_ID } : {};
   const trigger: Notifications.NotificationTriggerInput =
     repeat === 'once'
       ? { type: Notifications.SchedulableTriggerInputTypes.DATE, date: when, ...channel }
@@ -89,12 +115,47 @@ export async function scheduleReminder(
             ...channel,
           };
   return Notifications.scheduleNotificationAsync({
-    content: { title, body },
+    content: contentFor(title, body, muted),
     trigger,
   });
+}
+
+/** Cancels every OS reminder and schedules the stored list again (used after
+ *  import and when Mute all sounds changes, so channel choice stays true). */
+export async function rescheduleReminders(
+  reminders: ScheduledReminder[],
+  muted = false,
+): Promise<{ restored: ScheduledReminder[]; skipped: number }> {
+  await cancelAllReminders();
+  const restored: ScheduledReminder[] = [];
+  let skipped = 0;
+  for (const reminder of reminders) {
+    try {
+      const id = await scheduleReminder(
+        reminder.title,
+        reminder.body,
+        new Date(reminder.when),
+        reminder.repeat,
+        muted,
+      );
+      restored.push({ ...reminder, id });
+    } catch {
+      skipped += 1;
+    }
+  }
+  return { restored, skipped };
 }
 
 /** Cancels a reminder created by scheduleReminder. */
 export async function cancelReminder(id: string): Promise<void> {
   await Notifications.cancelScheduledNotificationAsync(id);
+}
+
+/** Cancels every OS-scheduled reminder (used by a full app reset). */
+export async function cancelAllReminders(): Promise<void> {
+  try {
+    await Notifications.cancelAllScheduledNotificationsAsync();
+  } catch {
+    // No notification support or nothing scheduled: nothing to cancel.
+  }
 }

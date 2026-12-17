@@ -28,11 +28,23 @@ import {
   pathFolder,
   pathName,
   pathTopFolder,
+  pushAudit,
   readableFiles,
   recordMemory,
   removeWorkspaceFile,
   scopedWritePath,
 } from '../lib/actions';
+
+function localDateISO(date = new Date()): string {
+  const year = date.getFullYear();
+  const month = String(date.getMonth() + 1).padStart(2, '0');
+  const day = String(date.getDate()).padStart(2, '0');
+  return `${year}-${month}-${day}`;
+}
+
+/** Cap MCP tools shown to the model so huge servers do not flood every request. */
+const MAX_MCP_TOOLS_PER_SERVER = 24;
+const MAX_MCP_TOOLS_TOTAL = 32;
 
 export interface ToolStep {
   name: string;
@@ -87,6 +99,8 @@ export interface AgentDraftInput {
 
 const MAX_FETCH_CHARS = 8000;
 const MAX_TOOL_CHARS = 4000;
+/** Largest page read_workspace_file returns when asked for more. */
+const MAX_READ_CHARS = 20000;
 const MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const DOWNLOAD_MIME = /^(image\/(png|jpe?g|gif|webp)|application\/(pdf|json)|text\/(plain|csv|markdown))/i;
@@ -166,11 +180,13 @@ const BASE_TOOL_DEFINITIONS: ToolDef[] = [
     function: {
       name: 'read_workspace_file',
       description:
-        'Read one workspace file by name. Returns key/value rows and notes. Only files this agent may read are available.',
+        'Read one workspace file by name. Returns key/value rows and notes. Only files this agent may read are available. Large files are returned in pages: pass offset/limit to read the next part.',
       parameters: {
         type: 'object',
         properties: {
           name: { type: 'string', description: 'File name, e.g. style-profile.md' },
+          offset: { type: 'number', description: 'Optional character offset to start from (for long files).' },
+          limit: { type: 'number', description: 'Optional max characters to return (default 4000, max 20000).' },
         },
         required: ['name'],
         additionalProperties: false,
@@ -632,6 +648,16 @@ function clip(value: string, limit = MAX_TOOL_CHARS): string {
   return value.length > limit ? `${value.slice(0, limit)}\n… clipped` : value;
 }
 
+type ToolErrorKind = 'invalid_arguments' | 'not_found' | 'blocked' | 'failed';
+
+/**
+ * One shape for tool failures so the model can act on them: what kind of
+ * error, what exactly failed, and the next valid action.
+ */
+function toolError(kind: ToolErrorKind, what: string, next: string): string {
+  return `Tool error (${kind}): ${what}\nNext: ${next}`;
+}
+
 function isBlockedHost(hostname: string): boolean {
   // One shared guard for fetch_url/download and MCP URLs (CGNAT, IPv6, etc.).
   return isPrivateHost(hostname);
@@ -769,6 +795,43 @@ function sanitizeSchema(schema: Record<string, unknown> | undefined): Record<str
   return out;
 }
 
+let baseToolChars: { normal: number; manage: number } | null = null;
+
+/** Estimated token count of the tool definitions sent for this agent. */
+export function toolSchemaTokens(state: AppState, agent: Agent, manageAgents = false): number {
+  if (!baseToolChars) {
+    const chars = (manage: boolean) =>
+      JSON.stringify(
+        manage
+          ? [...BASE_TOOL_DEFINITIONS, ...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS]
+          : BASE_TOOL_DEFINITIONS,
+      ).length;
+    baseToolChars = { normal: chars(false), manage: chars(true) };
+  }
+  let mcpChars = 0;
+  let mcpBudget = MAX_MCP_TOOLS_TOTAL;
+  const servers = (state.mcpServers ?? []).filter(
+    (cfg) => cfg.enabled && (agent.id === GENERAL_AGENT_ID || cfg.agentIds.includes(agent.id)),
+  );
+  for (const cfg of servers) {
+    if (mcpBudget <= 0) break;
+    // Same caps and order as buildDefinitions, so the estimate matches the wire.
+    const ordered = [
+      ...cfg.tools.filter((tool) => tool.readOnlyHint),
+      ...cfg.tools.filter((tool) => !tool.readOnlyHint),
+    ].slice(0, Math.min(MAX_MCP_TOOLS_PER_SERVER, mcpBudget));
+    mcpBudget -= ordered.length;
+    for (const tool of ordered) {
+      mcpChars += JSON.stringify({
+        name: mcpToolName(cfg.id, tool.name),
+        description: `[${cfg.name}] ${tool.title ?? tool.name}${tool.description ? ` — ${tool.description.slice(0, 400)}` : ''}${tool.readOnlyHint ? '' : ' (effectful tool: needs writes enabled and confirmation off)'}`,
+        parameters: sanitizeSchema(tool.inputSchema),
+      }).length;
+    }
+  }
+  return Math.ceil(((manageAgents ? baseToolChars.manage : baseToolChars.normal) + mcpChars) / 4);
+}
+
 function findMcpServer(servers: McpServerConfig[], key: string): McpServerConfig | undefined {
   const k = key.trim().toLowerCase();
   return servers.find(
@@ -848,45 +911,76 @@ export function createToolRunner(params: {
     onMcpChanged,
   } = params;
   const mcpServers: McpServerConfig[] = state.mcpServers ?? (state.mcpServers = []);
+  const seenCalls = new Map<string, number>();
   const canUseServer = (cfg: McpServerConfig) =>
     cfg.enabled && (agent.id === GENERAL_AGENT_ID || cfg.agentIds.includes(agent.id));
   let definitions: ToolDef[] = [];
-  const buildDefinitions = (): ToolDef[] => [
-    ...(manageAgents ? [...BASE_TOOL_DEFINITIONS, ...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS] : BASE_TOOL_DEFINITIONS),
-    ...mcpServers
-      .filter(canUseServer)
-      .flatMap((cfg) =>
-        cfg.tools.map((tool) => {
-          const schema = sanitizeSchema(tool.inputSchema);
-          return {
-            type: 'function' as const,
-            function: {
-              name: mcpToolName(cfg.id, tool.name),
-              description: `[${cfg.name}] ${tool.title ?? tool.name}${tool.description ? ` — ${tool.description.slice(0, 400)}` : ''}${tool.readOnlyHint ? '' : ' (effectful tool: needs writes enabled and confirmation off)'}`,
-              parameters: schema,
-            },
-          };
-        }),
-      ),
-  ];
+  const buildDefinitions = (): ToolDef[] => {
+    let mcpBudget = MAX_MCP_TOOLS_TOTAL;
+    const mcpDefinitions: ToolDef[] = [];
+    for (const cfg of mcpServers.filter(canUseServer)) {
+      if (mcpBudget <= 0) break;
+      // Read-only tools first, then effectful ones, capped per server.
+      const ordered = [
+        ...cfg.tools.filter((tool) => tool.readOnlyHint),
+        ...cfg.tools.filter((tool) => !tool.readOnlyHint),
+      ].slice(0, Math.min(MAX_MCP_TOOLS_PER_SERVER, mcpBudget));
+      mcpBudget -= ordered.length;
+      for (const tool of ordered) {
+        const schema = sanitizeSchema(tool.inputSchema);
+        mcpDefinitions.push({
+          type: 'function' as const,
+          function: {
+            name: mcpToolName(cfg.id, tool.name),
+            description: `[${cfg.name}] ${tool.title ?? tool.name}${tool.description ? ` — ${tool.description.slice(0, 400)}` : ''}${tool.readOnlyHint ? '' : ' (effectful tool: needs writes enabled and confirmation off)'}`,
+            parameters: schema,
+          },
+        });
+      }
+    }
+    return [
+      ...(manageAgents ? [...BASE_TOOL_DEFINITIONS, ...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS] : BASE_TOOL_DEFINITIONS),
+      ...mcpDefinitions,
+    ];
+  };
   definitions = buildDefinitions();
 
-  const run = async (call: ToolCall): Promise<ToolRunResult> => {
+  const runInner = async (call: ToolCall): Promise<ToolRunResult> => {
     let args: any = {};
     try {
       args = call.arguments ? JSON.parse(call.arguments) : {};
     } catch {
       return {
-        content: 'Error: tool arguments were not valid JSON. Retry with valid JSON.',
+        content: toolError(
+          'invalid_arguments',
+          'The arguments were not valid JSON.',
+          'Retry the call with valid JSON that matches the tool schema (check quotes and commas).',
+        ),
         step: { name: call.name, label: 'Invalid arguments', ok: false },
       };
     }
+
+    // Stop loops: an identical call in the same turn returns the previous result
+    // instead of running again and burning another full model round.
+    const callKey = `${call.name}:${call.arguments ?? ''}`;
+    const prior = seenCalls.get(callKey) ?? 0;
+    if (prior >= 1 && !['test_mcp_server'].includes(call.name)) {
+      return {
+        content: `You already called ${call.name} with these exact arguments in this turn. Do not repeat it. Use the result you already have and continue or answer.`,
+        step: { name: call.name, label: 'Repeated call skipped', ok: false },
+      };
+    }
+    seenCalls.set(callKey, prior + 1);
 
     try {
       if (call.name === 'list_workspace') {
         if (agent.memoryMode === 'off') {
           return {
-            content: 'Workspace access is disabled for this agent.',
+            content: toolError(
+              'blocked',
+              'Workspace access is disabled for this agent.',
+              'Tell the user plainly; they can switch this agent to workspace memory in Settings if they want it to read or write files.',
+            ),
             step: { name: call.name, label: 'Workspace blocked', ok: false },
           };
         }
@@ -923,7 +1017,11 @@ export function createToolRunner(params: {
       if (call.name === 'read_workspace_file') {
         if (agent.memoryMode === 'off') {
           return {
-            content: 'Workspace access is disabled for this agent.',
+            content: toolError(
+              'blocked',
+              'Workspace access is disabled for this agent.',
+              'Tell the user plainly; they can switch this agent to workspace memory in Settings if they want it to read or write files.',
+            ),
             step: { name: call.name, label: 'Workspace blocked', ok: false },
           };
         }
@@ -936,7 +1034,11 @@ export function createToolRunner(params: {
         );
         if (!file) {
           return {
-            content: `No readable file named "${name}". Use list_workspace to see what exists.`,
+            content: toolError(
+              'not_found',
+              `No readable file named "${name}".`,
+              'Call list_workspace to see what exists, then retry with an exact path.',
+            ),
             step: { name: call.name, label: `Missing ${name}`, ok: false },
           };
         }
@@ -951,18 +1053,34 @@ export function createToolRunner(params: {
           file.notes ? `Notes: ${file.notes}` : '',
         ]
           .filter(Boolean)
-          .join('\n');
+          .join('\n') || 'The file is empty.';
+        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+        const requestedLimit = Math.floor(Number(args.limit) || 0);
+        const limit = Math.max(1, Math.min(requestedLimit > 0 ? requestedLimit : MAX_TOOL_CHARS, MAX_READ_CHARS));
+        if (offset === 0 && body.length <= limit) {
+          return {
+            content: body,
+            step: { name: call.name, label: `Read ${filePath(file)}`, ok: true },
+          };
+        }
+        const end = Math.min(body.length, offset + limit);
+        const page = body.slice(offset, end);
+        const footer =
+          end < body.length ? `\n[showing chars ${offset}-${end} of ${body.length}; pass offset=${end} to continue]` : '';
         return {
-          content: clip(body || 'The file is empty.'),
-          step: { name: call.name, label: `Read ${filePath(file)}`, ok: true },
+          content: `[${filePath(file)} chars ${offset}-${end} of ${body.length}]\n${page}${footer}`,
+          step: { name: call.name, label: `Read ${filePath(file)} ${offset}-${end}`, ok: true },
         };
       }
 
       if (call.name === 'write_workspace_file') {
         if (!allowWrites || agent.memoryMode === 'off') {
           return {
-            content:
-              'Workspace writes are disabled. Tell the user you could not save and ask them to enable "Agents can write" in Settings.',
+            content: toolError(
+              'blocked',
+              'Workspace writes are disabled.',
+              'Tell the user you could not save and ask them to enable "Agents can write" in Settings.',
+            ),
             step: { name: call.name, label: 'Write blocked', ok: false },
           };
         }
@@ -970,7 +1088,11 @@ export function createToolRunner(params: {
         const scoped = scopedWritePath(agent.id, rawName);
         if (!scoped) {
           return {
-            content: `Refused: "${rawName}" is outside your folder (${agentFolder(agent)}/). Agents may only write inside their own folder; Senku can write anywhere. Tell the user or ask Senku.`,
+            content: toolError(
+              'blocked',
+              `"${rawName}" is outside your folder (${agentFolder(agent)}/).`,
+              'Write inside your own folder, or ask Senku (the general agent) to write there.',
+            ),
             step: { name: call.name, label: 'Outside your folder', ok: false },
           };
         }
@@ -983,7 +1105,7 @@ export function createToolRunner(params: {
           : [];
         if (!rows.length) {
           return {
-            content: 'No valid rows were supplied; nothing was written.',
+            content: 'No valid rows were supplied; nothing was written. Do not retry the same call; ask the user or answer without saving.',
             step: { name: call.name, label: 'Nothing to write', ok: false },
           };
         }
@@ -1020,7 +1142,11 @@ export function createToolRunner(params: {
       if (call.name === 'search_workspace') {
         if (agent.memoryMode === 'off') {
           return {
-            content: 'Workspace access is disabled for this agent.',
+            content: toolError(
+              'blocked',
+              'Workspace access is disabled for this agent.',
+              'Tell the user plainly; they can switch this agent to workspace memory in Settings if they want it to read or write files.',
+            ),
             step: { name: call.name, label: 'Workspace blocked', ok: false },
           };
         }
@@ -1062,7 +1188,11 @@ export function createToolRunner(params: {
         if (!allowWrites || agent.memoryMode === 'off') {
           return {
             content:
-              'Workspace writes are disabled. Tell the user you could not copy and ask them to enable "Agents can write" in Settings.',
+              toolError(
+                'blocked',
+                'Workspace writes are disabled.',
+                'Tell the user you could not copy and ask them to enable "Agents can write" in Settings.',
+              ),
             step: { name: call.name, label: 'Copy blocked', ok: false },
           };
         }
@@ -1134,7 +1264,11 @@ export function createToolRunner(params: {
         if (!allowWrites || agent.memoryMode === 'off') {
           return {
             content:
-              'Workspace writes are disabled. Tell the user you could not move it and ask them to enable "Agents can write" in Settings.',
+              toolError(
+                'blocked',
+                'Workspace writes are disabled.',
+                'Tell the user you could not move it and ask them to enable "Agents can write" in Settings.',
+              ),
             step: { name: call.name, label: 'Move blocked', ok: false },
           };
         }
@@ -1201,8 +1335,11 @@ export function createToolRunner(params: {
         }
         if (!allowWrites || agent.memoryMode === 'off') {
           return {
-            content:
-              'Workspace writes (including deletes) are disabled. Tell the user you could not delete it and ask them to enable "Agents can write" in Settings.',
+            content: toolError(
+              'blocked',
+              'Workspace writes (including deletes) are disabled.',
+              'Tell the user you could not delete it and ask them to enable "Agents can write" in Settings.',
+            ),
             step: { name: call.name, label: 'Delete blocked', ok: false },
           };
         }
@@ -1240,7 +1377,11 @@ export function createToolRunner(params: {
       if (call.name === 'view_workspace_image') {
         if (agent.memoryMode === 'off') {
           return {
-            content: 'Workspace access is disabled for this agent.',
+            content: toolError(
+              'blocked',
+              'Workspace access is disabled for this agent.',
+              'Tell the user plainly; they can switch this agent to workspace memory in Settings if they want it to read or write files.',
+            ),
             step: { name: call.name, label: 'Workspace blocked', ok: false },
           };
         }
@@ -1284,7 +1425,11 @@ export function createToolRunner(params: {
       if (call.name === 'append_workspace_log') {
         if (!allowWrites || agent.memoryMode === 'off') {
           return {
-            content: 'Workspace writes are disabled. Tell the user you could not log that and ask them to enable "Agents can write" in Settings.',
+            content: toolError(
+              'blocked',
+              'Workspace writes are disabled.',
+              'Tell the user you could not log that and ask them to enable "Agents can write" in Settings.',
+            ),
             step: { name: call.name, label: 'Write blocked', ok: false },
           };
         }
@@ -1302,7 +1447,7 @@ export function createToolRunner(params: {
         }
         const safeName = /\.[a-z0-9]{1,6}$/i.test(pathName(scoped)) ? scoped : `${scoped}.md`;
         const resolvedName = scopedWritePath(agent.id, safeName) ?? safeName;
-        const line = `${new Date().toISOString().slice(0, 10)}: ${entry}`;
+        const line = `${localDateISO()}: ${entry}`;
         if (confirmWrites) {
           suggestSave({ fileName: resolvedName, rows: [['Log entry', line]], appendToNotes: line });
           return {
@@ -1335,7 +1480,7 @@ export function createToolRunner(params: {
         const tone = typeof args.tone === 'string' ? args.tone.trim().slice(0, 60) : '';
         if (!role && !tone) {
           return {
-            content: 'No role or tone change was supplied, so nothing changed. Send tone and/or role.',
+            content: 'No role or tone change was supplied, so nothing changed. Do not retry this call; reply to the user.',
             step: { name: call.name, label: 'Nothing to change', ok: false },
           };
         }
@@ -1364,9 +1509,10 @@ export function createToolRunner(params: {
         // Continuous-improvement trail: every self-change is dated in the
         // agent's own learning log so the user can audit how it evolved.
         const log = ensureFile(state, 'learning-log.md', self);
-        const line = `${new Date().toISOString().slice(0, 10)}: self-change — ${changes.join('; ')}${reason ? `. Reason: ${reason}` : ''}`;
+        const line = `${localDateISO()}: self-change — ${changes.join('; ')}${reason ? `. Reason: ${reason}` : ''}`;
         log.notes = log.notes?.trim() ? `${log.notes.trim()}\n${line}` : line;
         log.updatedAt = Date.now();
+        pushAudit(state, agent, 'self-update', `${changes.join('; ')}${reason ? ` — ${reason}` : ''}`);
         return {
           content: `You refined yourself (${changes.join('; ')}). Logged to ${filePath(log)}. The new persona applies from the next turn.`,
           step: { name: call.name, label: 'Refined self', ok: true },
@@ -1377,7 +1523,11 @@ export function createToolRunner(params: {
         if (!allowWrites || agent.memoryMode === 'off') {
           return {
             content:
-              'Workspace writes are disabled. Tell the user you could not save the download and ask them to enable "Agents can write" in Settings.',
+              toolError(
+                'blocked',
+                'Workspace writes are disabled.',
+                'Tell the user you could not save the download and ask them to enable "Agents can write" in Settings.',
+              ),
             step: { name: call.name, label: 'Download blocked', ok: false },
           };
         }
@@ -1546,6 +1696,7 @@ export function createToolRunner(params: {
             }
           });
         }
+        pushAudit(state, agent, 'agent-update', `Updated ${target.name}: ${changes.join('; ')}`);
         return {
           content: `Updated ${target.name}: ${changes.join('; ')}.`,
           step: { name: call.name, label: `Updated ${target.name}`, ok: true },
@@ -1673,6 +1824,12 @@ export function createToolRunner(params: {
           delete cfg.lastError;
           mcpServers.push(cfg);
           onMcpChanged?.();
+          pushAudit(
+            state,
+            agent,
+            'mcp-add',
+            `Connected ${cfg.name}; granted: ${cfg.agentIds.join(', ') || 'Senku only'}`,
+          );
           const toolLines = cfg.tools
             .map((t) => `${t.name}${t.readOnlyHint ? ' (read-only)' : ' (effectful)'}`)
             .join(', ');
@@ -1684,6 +1841,12 @@ export function createToolRunner(params: {
           cfg.lastError = ((error as Error)?.message ?? 'connection failed').slice(0, 200);
           mcpServers.push(cfg);
           onMcpChanged?.();
+          pushAudit(
+            state,
+            agent,
+            'mcp-add',
+            `Saved ${cfg.name} (unreachable); granted: ${cfg.agentIds.join(', ') || 'Senku only'}`,
+          );
           return {
             content: `Saved ${cfg.name} (${redactUrl(cfg.url)}) but connecting failed: ${cfg.lastError}. It is kept so the user can add a token in Settings and retry with test_mcp_server. Do not claim its tools work.`,
             step: { name: call.name, label: `Saved ${cfg.name} (unreachable)`, ok: false },
@@ -1710,6 +1873,12 @@ export function createToolRunner(params: {
         }
         cfg.agentIds = granted.filter((id) => id !== GENERAL_AGENT_ID);
         onMcpChanged?.();
+        pushAudit(
+          state,
+          agent,
+          'mcp-access',
+          `${cfg.name} granted to: ${cfg.agentIds.join(', ') || 'no ordinary agents (Senku only)'}`,
+        );
         return {
           content: `${cfg.name} is now granted to: ${cfg.agentIds.join(', ') || 'no ordinary agents (Senku only)'}.${unknown.length ? ` Unknown agents ignored: ${unknown.join(', ')}.` : ''} Changes apply from the next turn.`,
           step: { name: call.name, label: `MCP access set for ${cfg.name}`, ok: true },
@@ -1758,6 +1927,7 @@ export function createToolRunner(params: {
         // Token deletion happens in the UI/store layer via onMcpChanged consumers;
         // here we only drop the config (secrets are keyed by id, orphan is harmless).
         onMcpChanged?.();
+        pushAudit(state, agent, 'mcp-remove', `Removed ${cfg.name} (${cfg.id})`);
         return {
           content: `Removed ${cfg.name} (${cfg.id}). Its tools are no longer available to any agent.`,
           step: { name: call.name, label: `Removed ${cfg.name}`, ok: true },
@@ -1820,7 +1990,7 @@ export function createToolRunner(params: {
           return { content: 'A notification needs a title.', step: { name: call.name, label: 'Missing title', ok: false } };
         }
         try {
-          await sendNotification(title, body);
+          await sendNotification(title, body, state.settings.muteAll ?? false);
           return {
             content: `Notification shown: "${title}".`,
             step: { name: call.name, label: `Notified: ${title}`, ok: true },
@@ -1849,7 +2019,16 @@ export function createToolRunner(params: {
           };
         }
         try {
-          const id = await scheduleReminder(title, body, when, repeat);
+          const id = await scheduleReminder(title, body, when, repeat, state.settings.muteAll ?? false);
+          (state.reminders ??= []).push({
+            id,
+            agentId: agent.id,
+            title,
+            body,
+            when: rawWhen,
+            repeat,
+            createdAt: Date.now(),
+          });
           const every = repeat === 'once' ? '' : repeat === 'daily' ? ' every day' : ' every week';
           return {
             content: `Reminder "${title}" scheduled${every} from ${when.toLocaleString()} (id ${id}).`,
@@ -1951,16 +2130,56 @@ export function createToolRunner(params: {
       }
 
       return {
-        content: `Unknown tool: ${call.name}`,
+        content: toolError(
+          'not_found',
+          `Unknown tool "${call.name}".`,
+          'Use one of the tools listed in your tool definitions.',
+        ),
         step: { name: call.name, label: 'Unknown tool', ok: false },
       };
     } catch (error) {
       const message = (error as Error)?.message ?? 'Tool failed.';
       return {
-        content: `Error: ${message}`,
+        content: toolError(
+          'failed',
+          message,
+          'Check the arguments and retry once; if it keeps failing, report the exact error to the user.',
+        ),
         step: { name: call.name, label: message.slice(0, 60), ok: false },
       };
     }
+  };
+
+  /**
+   * Oversized tool results go to the workspace instead of being thrown away:
+   * the model gets a head plus the path, and can page through the rest with
+   * read_workspace_file. Spill files are excluded from the per-turn system
+   * prompt injection (see workspaceBlock), so they cost nothing until read.
+   */
+  const spillIfNeeded = (toolName: string, content: string): string => {
+    if (content.length <= MAX_TOOL_CHARS) return content;
+    try {
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+      const file = ensureFile(state, `${agentFolder(agent)}/tool-output/${toolName}-${stamp}.md`, agent);
+      file.rows = [
+        ['Tool', toolName],
+        ['Captured', stamp],
+        ['Size', `${content.length} chars`],
+      ];
+      file.notes = content;
+      file.updatedAt = Date.now();
+      return `${content.slice(0, MAX_TOOL_CHARS)}\n… truncated: full output (${content.length} chars) saved to ${filePath(file)}. Read it with read_workspace_file (offset/limit) or search_workspace.`;
+    } catch {
+      return clip(content);
+    }
+  };
+
+  const run = async (call: ToolCall): Promise<ToolRunResult> => {
+    const outcome = await runInner(call);
+    // A paged read is already bounded, and the file it read already exists:
+    // spilling it would just make a copy that the model re-reads forever.
+    if (call.name === 'read_workspace_file') return outcome;
+    return { ...outcome, content: spillIfNeeded(call.name, outcome.content) };
   };
 
   return {

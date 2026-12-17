@@ -18,10 +18,20 @@ import {
   removeWorkspaceFile,
   scopedWritePath,
 } from '../src/lib/actions';
-import { applyCompaction, estimateTokens, localSummary } from '../src/lib/sessions';
+import {
+  applyCompaction,
+  CONTEXT_BUDGET,
+  contextAllowance,
+  estimateTokens,
+  localSummary,
+  MAX_CONTEXT_BUDGET,
+  MIN_CONTEXT_BUDGET,
+  needsCompaction,
+} from '../src/lib/sessions';
 import { isJobDue, jobStatus, parseTimeOfDay, recordAttempt, MAX_ATTEMPTS } from '../src/lib/jobs';
 import { draftFromSpec, heuristicSpec } from '../src/services/builder';
-import { parseChunk } from '../src/services/llm';
+import { mergeReasoning, parseChunk, reasoningReplayFields, streamReply } from '../src/services/llm';
+import { modelProfileFor, requestProfileLine } from '../src/lib/modelProfile';
 import { createToolRunner } from '../src/services/tools';
 import { createServer } from 'node:http';
 import type { Message } from '../src/types';
@@ -573,6 +583,789 @@ async function main() {
     } finally {
       fake.close();
     }
+  }
+
+  // Reasoning capture/replay and model-aware request fields.
+  {
+    const merged = mergeReasoning(
+      { text: 'a', field: 'reasoning_content', details: [{ type: 'x' }] },
+      { text: 'b', details: [{ type: 'y' }], opaque: 'op' },
+    );
+    assert.equal(merged?.text, 'ab');
+    assert.equal(merged?.field, 'reasoning_content');
+    assert.deepEqual(merged?.details, [{ type: 'x' }, { type: 'y' }]);
+    assert.equal(merged?.opaque, 'op');
+    const replay = reasoningReplayFields({ text: 'think', field: 'reasoning', details: [1] });
+    assert.equal(replay.reasoning, 'think');
+    assert.ok(!('reasoning_content' in replay), 'replays the field the provider used');
+    assert.deepEqual(replay.reasoning_details, [1]);
+    assert.deepEqual(reasoningReplayFields(undefined), {});
+
+    assert.equal(modelProfileFor('openai', 'o3-mini').tokenField, 'max_completion_tokens');
+    assert.equal(modelProfileFor('openai', 'o3-mini').supportsSampling, false);
+    assert.equal(modelProfileFor('openai', 'gpt-4o-mini').supportsSampling, true);
+    assert.equal(modelProfileFor('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b').tokenField, 'max_tokens');
+
+    // Fake provider: round 1 reasons then calls a tool; round 2 must receive
+    // that reasoning back on the assistant tool-call message.
+    const requests: any[] = [];
+    const fake = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => (body += chunk));
+      req.on('end', () => {
+        requests.push(JSON.parse(body));
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const send = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+        if (requests.length === 1) {
+          send({ choices: [{ delta: { reasoning_content: 'Need the file list. ' } }] });
+          send({ choices: [{ delta: { reasoning_content: 'Then read it.' } }] });
+          send({
+            choices: [{
+              delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'list_workspace', arguments: '{}' } }] },
+              finish_reason: 'tool_calls',
+            }],
+          });
+        } else {
+          send({ choices: [{ delta: { content: 'Final answer.' }, finish_reason: 'stop' }] });
+        }
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const address = fake.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const liveState = createSeedState();
+      liveState.settings.provider = 'custom';
+      liveState.settings.baseUrl = `http://127.0.0.1:${port}`;
+      liveState.settings.model = 'test-model';
+      const chatAgent = liveState.agents.find((item) => item.id === 'fashion')!;
+      const history: Message[] = [
+        { id: 'u1', from: 'me', kind: 'text', text: 'What files do I have?', at: Date.now(), sessionId: 's1' },
+      ];
+      let streamed = '';
+      const reply = await streamReply({
+        state: liveState,
+        keys: {},
+        agent: chatAgent,
+        history,
+        onDelta: (delta) => (streamed += delta),
+        tools: {
+          definitions: [],
+          run: async (call) => ({ content: 'ok', step: { name: call.name, label: 'listed', ok: true } }),
+        },
+      });
+      assert.equal(reply, 'Final answer.');
+      assert.equal(streamed, 'Final answer.', 'reasoning never reaches the visible bubble');
+      assert.equal(requests.length, 2, 'two rounds');
+      assert.equal(requests[0].max_tokens, liveState.settings.maxTokens, 'legacy token field for a custom endpoint');
+      assert.equal(requests[0].temperature, liveState.settings.temperature);
+      const assistantIndex = requests[1].messages.findIndex(
+        (message: any) => message.role === 'assistant' && message.tool_calls?.length,
+      );
+      assert.ok(assistantIndex >= 0, 'assistant tool-call message present');
+      assert.equal(
+        requests[1].messages[assistantIndex].reasoning_content,
+        'Need the file list. Then read it.',
+        'reasoning replayed on the tool-call assistant message',
+      );
+      assert.equal(requests[1].messages[assistantIndex + 1]?.role, 'tool', 'tool result follows the assistant message');
+      console.log('REASONING CHECKS OK');
+    } finally {
+      fake.close();
+    }
+  }
+
+  // Output-limit recovery: a truncated reply must continue, a truncated tool
+  // call must never run, and the retry budget must be bounded.
+  {
+    const serveChat = async (responder: (round: number) => string[]) => {
+      const requests: any[] = [];
+      const server = createServer((req, res) => {
+        let raw = '';
+        req.on('data', (chunk) => (raw += chunk));
+        req.on('end', () => {
+          requests.push(JSON.parse(raw));
+          res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+          for (const line of responder(requests.length)) res.write(line);
+          res.end();
+        });
+      });
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const address = server.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const state = createSeedState();
+      state.settings.provider = 'custom';
+      state.settings.model = 'test-model';
+      state.settings.baseUrl = `http://127.0.0.1:${port}`;
+      return {
+        requests,
+        port,
+        state,
+        agent: state.agents.find((item) => item.id === 'fashion')!,
+        close: () => server.close(),
+      };
+    };
+    const sse = (obj: unknown) => `data: ${JSON.stringify(obj)}\n\n`;
+    const history = (): Message[] => [
+      { id: 'u1', from: 'me', kind: 'text', text: 'Write me a plan.', at: Date.now(), sessionId: 's1' },
+    ];
+
+    // Text truncated at the limit: the harness asks the model to continue.
+    const textRun = await serveChat((round) =>
+      round === 1
+        ? [sse({ choices: [{ delta: { content: 'Part one. ' }, finish_reason: 'length' }] }), 'data: [DONE]\n\n']
+        : [sse({ choices: [{ delta: { content: 'Part two.' }, finish_reason: 'stop' }] }), 'data: [DONE]\n\n'],
+    );
+    try {
+      let streamed = '';
+      const reply = await streamReply({
+        state: textRun.state,
+        keys: {},
+        agent: textRun.agent,
+        history: history(),
+        onDelta: (delta) => (streamed += delta),
+      });
+      assert.equal(reply, 'Part one. Part two.', 'truncated text is continued, not returned as complete');
+      assert.equal(streamed, 'Part one. Part two.');
+      assert.equal(textRun.requests.length, 2);
+      const ask = textRun.requests[1].messages.at(-1);
+      assert.equal(ask.role, 'user');
+      assert.match(ask.content, /output token limit/i);
+    } finally {
+      textRun.close();
+    }
+
+    // Truncated tool call: never executed, model told to reissue.
+    const callRun = await serveChat((round) => {
+      if (round === 1) {
+        return [
+          sse({
+            choices: [{
+              delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'list_workspace', arguments: '{"fol' } }] },
+              finish_reason: 'length',
+            }],
+          }),
+          'data: [DONE]\n\n',
+        ];
+      }
+      return [sse({ choices: [{ delta: { content: 'Reissued.' }, finish_reason: 'stop' }] }), 'data: [DONE]\n\n'];
+    });
+    try {
+      let runs = 0;
+      const reply = await streamReply({
+        state: callRun.state,
+        keys: {},
+        agent: callRun.agent,
+        history: history(),
+        onDelta: () => {},
+        tools: {
+          definitions: [],
+          run: async (call) => {
+            runs += 1;
+            return { content: 'ok', step: { name: call.name, label: 'ran', ok: true } };
+          },
+        },
+      });
+      assert.equal(runs, 0, 'truncated tool arguments are never executed');
+      assert.equal(reply, 'Reissued.');
+      assert.match(callRun.requests[1].messages.at(-1).content, /cut off by the output token limit/i);
+    } finally {
+      callRun.close();
+    }
+
+    // Bound: two continuations, then an honest note instead of a silent stop.
+    const capRun = await serveChat(() => [
+      sse({ choices: [{ delta: { content: 'x' }, finish_reason: 'length' }] }),
+      'data: [DONE]\n\n',
+    ]);
+    try {
+      const reply = await streamReply({
+        state: capRun.state,
+        keys: {},
+        agent: capRun.agent,
+        history: history(),
+        onDelta: () => {},
+      });
+      assert.equal(capRun.requests.length, 3, 'initial round + two continuations');
+      assert.match(reply, /Output limit reached/);
+    } finally {
+      capRun.close();
+    }
+
+    // OpenAI reasoning profile: newer token field, no sampling parameters.
+    const profileRun = await serveChat(() => [
+      sse({ choices: [{ delta: { content: 'Ready.' }, finish_reason: 'stop' }] }),
+      'data: [DONE]\n\n',
+    ]);
+    try {
+      profileRun.state.settings.provider = 'openai';
+      profileRun.state.settings.model = 'o3-mini';
+      profileRun.state.settings.baseUrl = `http://127.0.0.1:${profileRun.port}`;
+      const reply = await streamReply({
+        state: profileRun.state,
+        keys: { openai: 'test-key' },
+        agent: profileRun.agent,
+        history: history(),
+        onDelta: () => {},
+      });
+      assert.equal(reply, 'Ready.');
+      assert.equal(profileRun.requests[0].max_completion_tokens, profileRun.state.settings.maxTokens);
+      assert.ok(!('max_tokens' in profileRun.requests[0]), 'no legacy token field for a reasoning model');
+      assert.ok(!('temperature' in profileRun.requests[0]), 'no sampling knobs for a reasoning model');
+      assert.ok(!('top_p' in profileRun.requests[0]));
+    } finally {
+      profileRun.close();
+    }
+    console.log('OUTPUT-LIMIT CHECKS OK');
+  }
+
+  // Tool trace: what a turn actually ran is remembered on later turns.
+  {
+    const requests: any[] = [];
+    let round = 0;
+    const fake = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        requests.push(JSON.parse(raw));
+        round += 1;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const send = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+        if (round === 1) {
+          send({
+            choices: [{
+              delta: { tool_calls: [{ index: 0, id: 'call_1', function: { name: 'list_workspace', arguments: '{}' } }] },
+              finish_reason: 'tool_calls',
+            }],
+          });
+        } else {
+          send({ choices: [{ delta: { content: 'Done.' }, finish_reason: 'stop' }] });
+        }
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const address = fake.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const liveState = createSeedState();
+      liveState.settings.provider = 'custom';
+      liveState.settings.baseUrl = `http://127.0.0.1:${port}`;
+      liveState.settings.model = 'test-model';
+      const chatAgent = liveState.agents.find((item) => item.id === 'fashion')!;
+      let captured = '';
+      let capturedExchanges: Array<{ id: string; name: string; arguments: string; result: string }> = [];
+      await streamReply({
+        state: liveState,
+        keys: {},
+        agent: chatAgent,
+        history: [{ id: 'u1', from: 'me', kind: 'text', text: 'List files', at: Date.now(), sessionId: 's1' }],
+        onDelta: () => {},
+        onTrace: (trace, exchanges) => {
+          captured = trace;
+          capturedExchanges = exchanges;
+        },
+        tools: {
+          definitions: [],
+          run: async (call) => ({
+            content: 'FILE LIST: a.md',
+            step: { name: call.name, label: 'listed', ok: true },
+          }),
+        },
+      });
+      assert.match(captured, /list_workspace/);
+      assert.match(captured, /FILE LIST: a\.md/);
+      assert.equal(capturedExchanges.length, 1, 'structured exchange captured');
+      assert.equal(capturedExchanges[0].name, 'list_workspace');
+      assert.match(capturedExchanges[0].result, /FILE LIST/);
+
+      const withTrace: Message[] = [
+        { id: 'u1', from: 'me', kind: 'text', text: 'List files', at: Date.now(), sessionId: 's1' },
+        {
+          id: 'a1',
+          from: 'agent',
+          kind: 'text',
+          text: 'Done.',
+          trace: captured,
+          toolMessages: capturedExchanges,
+          at: Date.now(),
+          sessionId: 's1',
+        },
+        { id: 'u2', from: 'me', kind: 'text', text: 'What did you find?', at: Date.now(), sessionId: 's1' },
+      ];
+      await streamReply({ state: liveState, keys: {}, agent: chatAgent, history: withTrace, onDelta: () => {} });
+      const replayed = requests.at(-1).messages;
+      const assistantCall = replayed.find(
+        (message: any) => message.role === 'assistant' && message.tool_calls?.length,
+      );
+      assert.ok(assistantCall, 'assistant tool_calls message replayed');
+      const toolResult = replayed.find((message: any) => message.role === 'tool');
+      assert.ok(toolResult, 'tool result message replayed');
+      assert.equal(toolResult.tool_call_id, assistantCall.tool_calls[0].id, 'tool result id matches its call');
+      assert.match(toolResult.content, /FILE LIST: a\.md/);
+      assert.ok(String(assistantCall.tool_calls[0].id).startsWith('h_'), 'replayed ids are rewritten');
+      const sentText = replayed
+        .map((message: any) => (typeof message.content === 'string' ? message.content : ''))
+        .join('\n');
+      assert.ok(!/\[Tool activity this turn/.test(sentText), 'no duplicate text trace beside the structured replay');
+
+      const plain = estimateTokens([{ id: 'a', from: 'agent', kind: 'text', text: 'x', at: 1 }]);
+      const withT = estimateTokens([{ id: 'a', from: 'agent', kind: 'text', text: 'x', trace: 'y'.repeat(400), at: 1 }]);
+      assert.ok(withT > plain, 'trace counts toward the context estimate');
+      const withStructured = estimateTokens([
+        {
+          id: 'a',
+          from: 'agent',
+          kind: 'text',
+          text: 'x',
+          toolMessages: [{ id: 't', name: 'n', arguments: '{}', result: 'z'.repeat(400) }],
+          at: 1,
+        },
+      ]);
+      assert.ok(withStructured > plain, 'structured exchanges count toward the context estimate');
+      console.log('TRACE CHECKS OK');
+    } finally {
+      fake.close();
+    }
+  }
+
+  // Model-aware compaction budget: a big-context model keeps more history,
+  // an unknown window keeps today's conservative budget.
+  {
+    assert.equal(contextAllowance(0), CONTEXT_BUDGET, 'unknown window keeps the fixed budget');
+    assert.equal(contextAllowance(35_000), MIN_CONTEXT_BUDGET, 'huge overhead never goes below the floor');
+    assert.equal(contextAllowance(0, 128_000), MAX_CONTEXT_BUDGET, 'large model capped for the phone');
+    assert.equal(contextAllowance(0, 16_000), 8000, 'window minus reply reserve');
+    assert.equal(contextAllowance(0, 8_000), MIN_CONTEXT_BUDGET, 'tiny window floors at the minimum');
+    const history: Message[] = Array.from({ length: 10 }, (_, index) => ({
+      id: `m${index}`,
+      from: index % 2 ? 'agent' : 'me',
+      kind: 'text',
+      text: 'x'.repeat(4000),
+      at: index,
+    }));
+    // ~10k estimated tokens: over the fixed 9k budget, under a 128k model's 24k.
+    assert.equal(needsCompaction(history), true);
+    assert.equal(needsCompaction(history, 0, 128_000), false);
+    assert.equal(needsCompaction(history, 0, 16_000), true);
+    console.log('CONTEXT-BUDGET CHECKS OK');
+  }
+
+  // Tool scheduling: consecutive read-only calls overlap, writes stay ordered.
+  {
+    const events: string[] = [];
+    let round = 0;
+    const fake = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        round += 1;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const send = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+        if (round === 1) {
+          const calls = [
+            { index: 0, id: 'r1', function: { name: 'read_workspace_file', arguments: '{"name":"a.md"}' } },
+            { index: 1, id: 'r2', function: { name: 'read_workspace_file', arguments: '{"name":"b.md"}' } },
+            { index: 2, id: 'w1', function: { name: 'write_workspace_file', arguments: '{"name":"c.md"}' } },
+            { index: 3, id: 'w2', function: { name: 'write_workspace_file', arguments: '{"name":"d.md"}' } },
+          ];
+          calls.forEach((delta) => send({ choices: [{ delta: { tool_calls: [delta] } }] }));
+          send({ choices: [{ delta: {}, finish_reason: 'tool_calls' }] });
+        } else {
+          send({ choices: [{ delta: { content: 'Done.' }, finish_reason: 'stop' }] });
+        }
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const address = fake.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const liveState = createSeedState();
+      liveState.settings.provider = 'custom';
+      liveState.settings.baseUrl = `http://127.0.0.1:${port}`;
+      liveState.settings.model = 'test-model';
+      const chatAgent = liveState.agents.find((item) => item.id === 'fashion')!;
+      await streamReply({
+        state: liveState,
+        keys: {},
+        agent: chatAgent,
+        history: [{ id: 'u1', from: 'me', kind: 'text', text: 'Go', at: Date.now(), sessionId: 's1' }],
+        onDelta: () => {},
+        tools: {
+          definitions: [],
+          run: async (call) => {
+            events.push(`start:${call.id}`);
+            if (call.name === 'read_workspace_file') await new Promise((resolve) => setTimeout(resolve, 25));
+            events.push(`end:${call.id}`);
+            return { content: `out ${call.id}`, step: { name: call.name, label: call.id, ok: true } };
+          },
+        },
+      });
+      assert.ok(events.indexOf('start:r2') < events.indexOf('end:r1'), 'read-only calls overlap');
+      assert.ok(events.indexOf('end:w1') < events.indexOf('start:w2'), 'writes stay ordered');
+      console.log('TOOL-SCHEDULING CHECKS OK');
+    } finally {
+      fake.close();
+    }
+  }
+
+  // Output spill: an oversized tool result is saved and paged, not discarded.
+  {
+    const spillState = createSeedState();
+    const spillAgent = spillState.agents.find((item) => item.id === 'fashion')!;
+    // Enough files that list_workspace exceeds the 4000-char clip limit.
+    for (let index = 0; index < 120; index += 1) {
+      spillState.files.push({
+        id: `bulk-${index}`,
+        name: `bulk-${index}.md`,
+        path: `fashion/bulk-${index}.md`,
+        owner: spillAgent.name,
+        agent: spillAgent.id,
+        cover: 'person',
+        rows: [['index', String(index)]],
+        notes: 'bulk',
+        updatedAt: Date.now(),
+      });
+    }
+    const runner = createToolRunner({
+      state: spillState,
+      agent: spillAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+    const listed = await runner.run({ id: 'c1', name: 'list_workspace', arguments: '{}' });
+    assert.match(listed.content, /saved to /, 'oversized output is spilled to the workspace');
+    const spilled = spillState.files.find((item) => /(^|\/)tool-output\//.test(filePath(item)));
+    assert.ok(spilled, 'spill file exists in the workspace');
+    assert.ok((spilled!.notes ?? '').length > 4000, 'full output kept on disk');
+
+    // The spilled file pages without spilling again.
+    const page1 = await runner.run({
+      id: 'c2', name: 'read_workspace_file', arguments: JSON.stringify({ name: filePath(spilled!) }),
+    });
+    assert.match(page1.content, /chars 0-4000 of \d+/);
+    const page2 = await runner.run({
+      id: 'c3', name: 'read_workspace_file', arguments: JSON.stringify({ name: filePath(spilled!), offset: 4000 }),
+    });
+    assert.match(page2.content, /chars 4000-/);
+    assert.ok(!/saved to /.test(page2.content), 'paged read does not spill again');
+    console.log('SPILL CHECKS OK');
+  }
+
+  // Structured tool failures: kind, what failed, next action.
+  {
+    const failState = createSeedState();
+    const failAgent = failState.agents.find((item) => item.id === 'fashion')!;
+    const runner = createToolRunner({
+      state: failState,
+      agent: failAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+
+    const badJson = await runner.run({ id: 'e1', name: 'read_workspace_file', arguments: '{not json' });
+    assert.equal(badJson.step.ok, false);
+    assert.match(badJson.content, /Tool error \(invalid_arguments\)/);
+    assert.match(badJson.content, /Next: /);
+
+    const missing = await runner.run({
+      id: 'e2', name: 'read_workspace_file', arguments: JSON.stringify({ name: 'nope.md' }),
+    });
+    assert.match(missing.content, /Tool error \(not_found\)/);
+    assert.match(missing.content, /list_workspace/);
+
+    // A path into another agent's folder is refused with the next action.
+    const outside = await runner.run({
+      id: 'e3',
+      name: 'write_workspace_file',
+      arguments: JSON.stringify({ name: 'trip/evil.md', rows: [['a', 'b']] }),
+    });
+    assert.match(outside.content, /Tool error \(blocked\)/);
+    assert.match(outside.content, /outside your folder/);
+    assert.ok(!fileAtPath(failState, 'trip/evil.md'), 'nothing written outside the folder');
+
+    const noWriteRunner = createToolRunner({
+      state: failState,
+      agent: failAgent,
+      allowWrites: false,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+    const blocked = await noWriteRunner.run({
+      id: 'e4',
+      name: 'write_workspace_file',
+      arguments: JSON.stringify({ name: 'ok.md', rows: [['a', 'b']] }),
+    });
+    assert.match(blocked.content, /Tool error \(blocked\)/);
+    assert.match(blocked.content, /Agents can write/);
+
+    const unknown = await runner.run({ id: 'e5', name: 'no_such_tool', arguments: '{}' });
+    assert.match(unknown.content, /Tool error \(not_found\)/);
+    console.log('TOOL-ERROR CHECKS OK');
+  }
+
+  // Cross-turn reasoning state: persisted details replay to the same
+  // provider/model only, and survive a JSON reload of the message.
+  {
+    const requests: any[] = [];
+    let round = 0;
+    const fake = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        requests.push(JSON.parse(raw));
+        round += 1;
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const send = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+        if (round === 1) {
+          send({ choices: [{ delta: { reasoning_details: [{ type: 'reasoning.text', text: 'plan', signature: 'sig-1' }] } }] });
+          send({ choices: [{ delta: { content: 'First answer.' }, finish_reason: 'stop' }] });
+        } else {
+          send({ choices: [{ delta: { content: 'Second answer.' }, finish_reason: 'stop' }] });
+        }
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const address = fake.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const liveState = createSeedState();
+      liveState.settings.provider = 'custom';
+      liveState.settings.baseUrl = `http://127.0.0.1:${port}`;
+      liveState.settings.model = 'test-model';
+      const chatAgent = liveState.agents.find((item) => item.id === 'fashion')!;
+      let captured: { details?: unknown[]; opaque?: string } | undefined;
+      await streamReply({
+        state: liveState,
+        keys: {},
+        agent: chatAgent,
+        history: [{ id: 'u1', from: 'me', kind: 'text', text: 'Hi', at: Date.now(), sessionId: 's1' }],
+        onDelta: () => {},
+        onReasoningState: (value) => {
+          captured = value;
+        },
+      });
+      assert.equal(captured?.details?.length, 1, 'structured reasoning captured');
+      assert.equal(captured?.opaque, undefined);
+
+      // Simulate an app reload: the message is plain JSON in the snapshot.
+      const persisted = JSON.parse(JSON.stringify(captured));
+      const history: Message[] = [
+        { id: 'u1', from: 'me', kind: 'text', text: 'Hi', at: Date.now(), sessionId: 's1' },
+        {
+          id: 'a1',
+          from: 'agent',
+          kind: 'text',
+          text: 'First answer.',
+          at: Date.now(),
+          sessionId: 's1',
+          providerState: { provider: 'custom', model: 'test-model', ...persisted },
+        },
+        { id: 'u2', from: 'me', kind: 'text', text: 'Again', at: Date.now(), sessionId: 's1' },
+      ];
+      await streamReply({ state: liveState, keys: {}, agent: chatAgent, history, onDelta: () => {} });
+      const sameModel = requests.at(-1).messages.find((message: any) => message.role === 'assistant');
+      assert.deepEqual(sameModel?.reasoning_details, persisted.details, 'details replayed after reload');
+
+      liveState.settings.provider = 'openai';
+      await streamReply({ state: liveState, keys: { openai: 'k' }, agent: chatAgent, history, onDelta: () => {} });
+      const switched = requests.at(-1).messages;
+      assert.ok(!switched.some((message: any) => message.reasoning_details), 'dropped on provider switch');
+      console.log('REASONING-STATE CHECKS OK');
+    } finally {
+      fake.close();
+    }
+  }
+
+  // Workspace context: manifest by default, pinned memory inline, bounded size.
+  {
+    const requests: any[] = [];
+    const fake = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        requests.push(JSON.parse(raw));
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const address = fake.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const liveState = createSeedState();
+      liveState.settings.provider = 'custom';
+      liveState.settings.baseUrl = `http://127.0.0.1:${port}`;
+      liveState.settings.model = 'test-model';
+      const chatAgent = liveState.agents.find((item) => item.id === 'fashion')!;
+      liveState.files.push({
+        id: 'big-1',
+        name: 'big.md',
+        path: 'fashion/big.md',
+        owner: chatAgent.name,
+        agent: chatAgent.id,
+        cover: 'person',
+        rows: [],
+        notes: 'X'.repeat(60_000),
+        updatedAt: Date.now(),
+      });
+      liveState.files.push({
+        id: 'pin-1',
+        name: 'pinned.md',
+        path: 'fashion/pinned.md',
+        owner: chatAgent.name,
+        agent: chatAgent.id,
+        cover: 'person',
+        rows: [],
+        notes: 'PINNED-SECRET',
+        updatedAt: Date.now(),
+      });
+      chatAgent.reads = ['pin-1'];
+      liveState.mcpServers = [
+        {
+          id: 'exa',
+          name: 'Exa',
+          url: 'https://mcp.exa.ai/mcp',
+          preset: 'exa',
+          enabled: true,
+          agentIds: [chatAgent.id],
+          auth: 'none',
+          allowPrivate: false,
+          tools: [{ name: 'web_search_exa', description: 'Search the web with Exa', readOnlyHint: true }],
+          addedAt: Date.now(),
+        },
+      ];
+      await streamReply({
+        state: liveState,
+        keys: {},
+        agent: chatAgent,
+        history: [{ id: 'u1', from: 'me', kind: 'text', text: 'Hi', at: Date.now(), sessionId: 's1' }],
+        onDelta: () => {},
+      });
+      const system = String(requests[0].messages[0].content);
+      assert.match(system, /fashion\/big\.md/, 'manifest lists the path');
+      assert.ok(!system.includes('X'.repeat(1000)), 'huge file body is not injected');
+      assert.match(system, /PINNED-SECRET/, 'pinned memory file stays inline');
+      assert.match(system, /Connected tool servers \(MCP\): Exa/, 'MCP servers summarized by name');
+      assert.ok(!system.includes('web_search_exa'), 'MCP tool names are not duplicated into the prompt');
+      assert.ok(system.length < 40_000, `prompt stays bounded (${system.length} chars)`);
+      console.log('PROMPT-SIZE CHECKS OK');
+    } finally {
+      fake.close();
+    }
+  }
+
+  // Usage measurement: reported tokens drive the compaction trigger.
+  {
+    const requests: any[] = [];
+    const fake = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        requests.push(JSON.parse(raw));
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        const send = (obj: unknown) => res.write(`data: ${JSON.stringify(obj)}\n\n`);
+        send({ choices: [{ delta: { content: 'ok' }, finish_reason: 'stop' }] });
+        // Usage arrives in a final chunk with no choices, like OpenAI.
+        send({ choices: [], usage: { prompt_tokens: 1234, completion_tokens: 56 } });
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const address = fake.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const liveState = createSeedState();
+      liveState.settings.provider = 'openai';
+      liveState.settings.model = 'gpt-4o-mini';
+      liveState.settings.baseUrl = `http://127.0.0.1:${port}`;
+      const chatAgent = liveState.agents.find((item) => item.id === 'fashion')!;
+      let usage: { promptTokens: number; completionTokens: number } | undefined;
+      await streamReply({
+        state: liveState,
+        keys: { openai: 'k' },
+        agent: chatAgent,
+        history: [{ id: 'u1', from: 'me', kind: 'text', text: 'Hi', at: Date.now(), sessionId: 's1' }],
+        onDelta: () => {},
+        onUsage: (value) => {
+          usage = value;
+        },
+      });
+      assert.deepEqual(usage, { promptTokens: 1234, completionTokens: 56 }, 'reported usage captured');
+      assert.deepEqual(requests[0].stream_options, { include_usage: true }, 'usage requested where supported');
+
+      // Measurement is parsed even when not requested.
+      liveState.settings.provider = 'custom';
+      let usage2: typeof usage;
+      await streamReply({
+        state: liveState,
+        keys: {},
+        agent: chatAgent,
+        history: [{ id: 'u1', from: 'me', kind: 'text', text: 'Hi', at: Date.now(), sessionId: 's1' }],
+        onDelta: () => {},
+        onUsage: (value) => {
+          usage2 = value;
+        },
+      });
+      assert.ok(!('stream_options' in requests.at(-1)), 'not requested where unsupported');
+      assert.equal(usage2?.promptTokens, 1234, 'usage still parsed when the provider sends it');
+
+      // A measured prompt above the estimate triggers compaction even when the
+      // character estimate says the history fits.
+      const history: Message[] = Array.from({ length: 10 }, (_, index) => ({
+        id: `m${index}`,
+        from: index % 2 ? 'agent' : 'me',
+        kind: 'text',
+        text: 'x'.repeat(400),
+        at: index,
+      }));
+      const estimated = estimateTokens(history);
+      assert.equal(needsCompaction(history, 0, 128_000), false);
+      assert.equal(needsCompaction(history, 0, 128_000, 30_000), true, 'measured prompt triggers compaction');
+      assert.equal(
+        needsCompaction(history, 0, 128_000, Math.max(0, estimated - 500)),
+        false,
+        'measurement never lowers the estimate',
+      );
+      console.log('USAGE CHECKS OK');
+    } finally {
+      fake.close();
+    }
+  }
+
+  // Effective request profile: key-free, host only, provider-specific fields.
+  {
+    const settings = createSeedState().settings;
+    settings.provider = 'openai';
+    settings.model = 'o3-mini';
+    settings.baseUrl = 'https://user:secret@api.openai.com/v1';
+    const line = requestProfileLine(settings);
+    assert.match(line, /openai · api\.openai\.com/);
+    assert.ok(!line.includes('secret') && !line.includes('user:'), 'never shows credentials');
+    assert.match(line, /max_completion_tokens/);
+    assert.match(line, /sampling fixed/);
+    assert.match(line, /reasoning/);
+
+    settings.provider = 'nvidia';
+    settings.model = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+    settings.baseUrl = 'https://integrate.api.nvidia.com/v1';
+    const nvidiaLine = requestProfileLine(settings);
+    assert.match(nvidiaLine, /nvidia · integrate\.api\.nvidia\.com/);
+    assert.match(nvidiaLine, /max_tokens/);
+    assert.match(nvidiaLine, /sampling set/);
+    console.log('REQUEST-PROFILE CHECKS OK');
   }
 
   // Clearing memory deletes only files owned by that agent.

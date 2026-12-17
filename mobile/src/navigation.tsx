@@ -13,6 +13,7 @@ import ChatScreen from './screens/ChatScreen';
 import BuildScreen from './screens/BuildScreen';
 import WorkspaceScreen from './screens/WorkspaceScreen';
 import FileScreen from './screens/FileScreen';
+import JobsScreen from './screens/JobsScreen';
 import SettingsScreen from './screens/SettingsScreen';
 
 export type TabsParamList = {
@@ -26,6 +27,7 @@ export type RootStackParamList = {
   Tabs: NavigatorScreenParams<TabsParamList> | undefined;
   Chat: { agentId: string };
   File: { fileId: string };
+  Jobs: undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -248,6 +250,7 @@ export function RootNavigator() {
       <Stack.Screen name="Tabs" component={TabsNavigator} />
       <Stack.Screen name="Chat" component={ChatScreen} />
       <Stack.Screen name="File" component={FileScreen} />
+      <Stack.Screen name="Jobs" component={JobsScreen} />
     </Stack.Navigator>
   );
 }

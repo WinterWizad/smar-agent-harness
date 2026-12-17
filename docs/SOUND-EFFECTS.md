@@ -112,12 +112,12 @@ checked inside the module so call sites stay one-liners.
 ## Implementation notes (as built)
 
 - Library: `expo-audio` (SDK 58) — one lazy `createAudioPlayer` per named sound,
-  `playsInSilentMode: false`, `interruptionMode: 'mixWithOthers'`, volume 0.75.
+  `playsInSilentMode: false`, `interruptionMode: 'mixWithOthers'`, volume 0.85.
   Replay is `seekTo(0)` + `play()`; players live for the app's lifetime.
 - Assets: `mobile/assets/sounds/*.wav` (short, mono, 44.1 kHz, 16-bit). Synthesized
   by `mobile/scripts/synthesize-sounds.py` — sine/noise recipes with exponential
   decays, seeded RNG so regeneration is bit-identical. Every asset 8–53 KB,
-  normalized to 0.75 peak; player volume 0.75 (≈0.56 peak at the speaker).
+  normalized to 0.75 peak; player volume 0.85 (≈0.64 peak at the speaker).
 - Module: `mobile/src/services/sound.ts` exporting `playSound(name)`, `haptic(kind)`
   and `setSoundEnabled`, backed by `Settings.soundEnabled` (next to the write/confirm
   switches; old snapshots default to on via the seed merge in `normalize`). Call
@@ -136,3 +136,75 @@ checked inside the module so call sites stay one-liners.
   user's 30-second check — tap the Settings toggle on/off, or send a chat message.
 - `ui:test` unaffected (web no-op guard) — verified, 15 shots, errors none.
 - Add a settings row screenshot to the usual captures when the toggle lands.
+
+## Omni palette v2 (wired 2026-12-14, pending listening)
+
+The seven Tier-1 assets were regenerated toward the Omnitrix's sonic character
+(servo sweep, pitch riser, digital chatter, deep impact, crystal tail) with
+`design/mockups/sound/synthesize.py`. Every waveform is synthesized from
+oscillators and noise; no licensed audio is used. The previous assets are kept in
+`mobile/assets/sounds/legacy/`.
+
+Wiring (same event names, same `sound.ts` map):
+`created -> transform-d` (punch), `send -> slam`, `ting -> ready`,
+`tick -> dial`, `saved -> sample`, `error -> malfunction`, `spec -> data`.
+
+Player volume is now **0.85** (≈0.64 peak at the speaker). The 2026-12-14 pass had
+it at 0.35, which measured ≈0.26 peak (−12 dBFS) and was reported inaudible on the
+test phone: the blips are 60–340 ms, so the speaker barely registers them. Assets
+keep full headroom (peak ≈−3 dBFS), so 0.85 lands near −4 dBFS — clearly audible
+without clipping.
+
+Also fixed in the same pass: the first `play()` raced ExoPlayer's load, and the
+`playbackStatusUpdate` listener replayed the sound while it was still starting,
+which cut the blip at ~20 ms. `sound.ts` now plays once, and only retries a
+player that is still parked at position zero 160 ms after the load completes.
+
+Alternates and the full candidate set are playable in
+`design/mockups/omni-sound-lab.html`. Keep or swap each event by ear.
+
+## Omnitrix SFX pack (MyInstants, added 2026-12-14)
+
+Five Ben 10 sounds downloaded from MyInstants and mixed *quiet* — they are
+voice/loop material, not punctuation marks, so they sit well under the UI
+blips. Assets live in `mobile/assets/sounds/` as MP3 (`core-ready`,
+`omnitrix-ativado`, `quick-transform`, `alien-scrolling`,
+`scanning-new-dna`); the untouched downloads are kept in
+`mobile/assets/sounds/legacy/omnitrix/`.
+
+| Event | Sound | Gain | Wire at |
+| --- | --- | --- | --- |
+| Omnitrix core wakes / dial lifts off the face | `core-ready` | 0.33 | `DeviceDial.openWheel` — the projection unfurls |
+| Wheel is spun through the aliens | `alien-scrolling` | 0.33 | `DeviceDial` pan responder: loops while the hand is on the wheel, pauses on release (own player, `startAlienScroll` / `stopAlienScroll`) |
+| Alien seated / dial locks on | `omnitrix-ativado` | 0.38 | `DeviceDial.choose` and the wheel's release (same moment as the transform flash) |
+| Dial folds back into the watch | `quick-transform` | 0.27 | `DeviceDial.closeWheel` — back to watch form |
+| *(reserved)* Agent share via QR scan | `scanning-new-dna` | 0.36 | **Not wired yet.** Kept in the bundle for the planned "share an agent to another phone" flow: the scanning animation plays this while the other device shows the QR code and receives the agent's config + non-personal files |
+
+Notes:
+
+- **The pack was edited before it shipped.** `alien-scrolling` as downloaded is
+  a 10.7 s montage of *twelve separate blips*, so looping it whole read as
+  several sounds firing at once. Worse, the **first blip is itself two
+  sounds**: a bright scrape (source 0.20-0.44 s, the wheel swish) followed by a
+  steady 2.7 kHz power-up ring that ran for another full second (0.44-1.40 s)
+  — the "dial sound + watch initialise sound" the ear picked up. The asset is
+  now cut to **the scrape alone** (source 0.19-0.45 s) with a 0.30 s gap
+  before the loop point, so spinning gives one swish per 0.56 s and nothing
+  else. Every asset is normalised to ≈ −2 dBFS, so the per-sound gains above
+  are what actually set the loudness at the speaker (effective peaks land
+  around −12 to −14 dBFS, well under the synthesized Tier-1 blips at ≈ −4 dBFS).
+- Cut it with `atrim` + `asetpts=N/SR/TB`, **not** `-ss` with an `afade`: with
+  an output seek the frames keep their source timestamps, so the fade window
+  lands on the wrong part of the audio and wipes most of it.
+- `sound.ts` has a per-sound gain map (`VOLUMES`); the synthesized Tier-1
+  blips keep 0.85, the Omnitrix pack sits between 0.27 and 0.38.
+- One sound per event: the drag bed stops before the activation sound starts,
+  so the wheel never stacks two sounds on the same tap.
+- Master-off now pauses live players (and the scroll bed) the instant
+  `Settings.soundEnabled` goes false, not just future plays.
+- Device-verified on the test phone (Logcat): `core-ready` (1.18 s),
+  `omnitrix-ativado` (1.31 s) and the `alien-scrolling` bed all report
+  `playing: true` with the gains above and no player errors.
+
+
+

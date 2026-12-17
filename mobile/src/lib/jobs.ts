@@ -15,8 +15,6 @@ export const RETRY_COOLDOWN_MS = 45 * 60_000;
 /** After this many failed attempts in one day-cycle, wait for the next cycle. */
 export const MAX_ATTEMPTS = 3;
 
-const DAY_MS = 86_400_000;
-
 /** Midnight (local) of the day `at` falls on. */
 export function dayStart(at: number): number {
   const date = new Date(at);
@@ -29,8 +27,16 @@ export function dayStart(at: number): number {
  * passed, otherwise yesterday's (so a missed run stays due past midnight).
  */
 export function jobDueAt(job: Pick<ScheduledJob, 'hour' | 'minute'>, now: number): number {
-  const today = dayStart(now) + job.hour * 3_600_000 + job.minute * 60_000;
-  return now >= today ? today : today - DAY_MS;
+  // Build times with Date setters, not fixed milliseconds, so DST changes
+  // do not shift a job by an hour.
+  const todayDate = new Date(now);
+  todayDate.setHours(job.hour, job.minute, 0, 0);
+  const today = todayDate.getTime();
+  if (now >= today) return today;
+  const yesterdayDate = new Date(now);
+  yesterdayDate.setDate(yesterdayDate.getDate() - 1);
+  yesterdayDate.setHours(job.hour, job.minute, 0, 0);
+  return yesterdayDate.getTime();
 }
 
 /** Is it time for a (re)try? Pure - the worker calls this on every wake. */

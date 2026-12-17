@@ -979,10 +979,9 @@ export function DeviceDial({ agents, query, onSelect, onOpen }: Props) {
                   transform: [{ rotate: faceTwist }, { scale: facePulse }],
                 }}
               >
-              {/* the face: the Omnitrix badge - a grey field, a black
-                  diamond standing on its corner, the green diamond inside it
-                  and the alien in the green. It twists and flares before the
-                  plate lifts off it. */}
+              {/* the face: the Omnitrix screen in its idle state - the green
+                  with the black hourglass cut into it. It twists and flares
+                  before the plate lifts off it. */}
               <OmnitrixFace size={core * 0.8} glow={glow} />
               </Animated.View>
 

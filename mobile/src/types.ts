@@ -32,6 +32,10 @@ export interface Agent {
    * folder. Empty/undefined = no folder grants.
    */
   readFolders?: string[];
+  /** False when the agent spec had no Photo input capability. Undefined = allowed (old snapshots). */
+  photoInput?: boolean;
+  /** Seed/demo agent that can be removed with "Clear demo data". */
+  demo?: boolean;
   createdAt: number;
 }
 
@@ -53,6 +57,8 @@ export interface WorkspaceFile {
   notes: string;
   updatedAt: number;
   locked?: boolean;
+  /** Seed/demo file that can be removed with "Clear demo data". */
+  demo?: boolean;
 }
 
 export interface Attachment {
@@ -91,6 +97,8 @@ export interface Session {
   title: string;
   createdAt: number;
   updatedAt: number;
+  /** Seed/demo session that can be removed with "Clear demo data". */
+  demo?: boolean;
 }
 
 export type Card =
@@ -149,6 +157,33 @@ export interface Message {
   at: number;
   /** Optional for seed/migration; falls back to the agent's active session. */
   sessionId?: string;
+  /** Turn state for agent replies. Failed/stopped turns are never sent back to the model. */
+  status?: 'streaming' | 'failed' | 'stopped';
+  /** Error text for a failed turn (shown in the bubble, not sent to the model). */
+  error?: string;
+  /**
+   * Compact record of the tool calls and results from this turn, replayed to
+   * the model on later turns so it remembers what it read and changed.
+   */
+  trace?: string;
+  /**
+   * Structured form of `trace`: the actual tool calls and results, replayed as
+   * assistant tool_calls + tool messages. Capped; `trace` covers old snapshots.
+   */
+  toolMessages?: Array<{ id: string; name: string; arguments: string; result: string }>;
+  /**
+   * Provider reasoning state (structured details/opaque only - never the
+   * chain-of-thought text) kept for replay on later turns. Only replayed to
+   * the same provider and model that produced it.
+   */
+  providerState?: {
+    provider: string;
+    model: string;
+    details?: unknown[];
+    opaque?: string;
+  };
+  /** Seed/demo message that can be removed with "Clear demo data". */
+  demo?: boolean;
 }
 
 export type ProviderId = 'nvidia' | 'openai' | 'anthropic' | 'google' | 'ollama' | 'custom';
@@ -170,6 +205,8 @@ export interface Settings {
   confirm: boolean;
   /** UI blips + haptics gate (see services/sound.ts). Default on, respects silent mode. */
   soundEnabled: boolean;
+  /** Master mute: no app sound at all, including warnings, haptics and reminder notifications. */
+  muteAll: boolean;
   /** Omni device layer: rings, flash, dial, spine, compaction read. Off = plain app. */
   omniEffects: boolean;
   /** Home renders the agent dial instead of the conversation list. */
@@ -227,8 +264,35 @@ export interface AppState {
   mcpServers?: McpServerConfig[];
   /** Daily agent jobs run by the background worker. Optional for old snapshots. */
   scheduledJobs?: ScheduledJob[];
+  /** OS reminder notifications scheduled by agents, so the user can see and cancel them. */
+  reminders?: ScheduledReminder[];
+  /** Recent permission changes (MCP grants, agent updates, self-updates). */
+  auditLog?: AuditEntry[];
   /** Ids of message cards the user has dismissed, so they stay dismissed. */
   dismissedCards: string[];
+}
+
+/** One change to who can use what, recorded so the user can review it. */
+export interface AuditEntry {
+  id: string;
+  at: number;
+  actorId: string;
+  actorName: string;
+  action: 'mcp-add' | 'mcp-access' | 'mcp-remove' | 'agent-update' | 'self-update';
+  summary: string;
+}
+
+/** A reminder notification scheduled on this device (once, daily or weekly). */
+export interface ScheduledReminder {
+  /** OS-side notification id returned by expo-notifications. */
+  id: string;
+  agentId: string;
+  title: string;
+  body: string;
+  /** ISO 8601 time the user/agent asked for. */
+  when: string;
+  repeat: 'once' | 'daily' | 'weekly';
+  createdAt: number;
 }
 
 /** A recurring agent job: at hour:minute each day, `agent` runs `prompt`.

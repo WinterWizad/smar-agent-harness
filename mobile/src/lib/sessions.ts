@@ -36,6 +36,30 @@ export function switchSession(state: AppState, agentId: string, sessionId: strin
   state.activeSessions[agentId] = sessionId;
 }
 
+export function renameSession(state: AppState, agentId: string, sessionId: string, title: string): void {
+  const session = (state.sessions[agentId] ?? []).find((item) => item.id === sessionId);
+  const clean = title.trim().slice(0, 60);
+  if (!session || !clean) return;
+  session.title = clean;
+  session.updatedAt = Date.now();
+}
+
+/** Removes one session and its messages. Starts a fresh session when none remain. */
+export function deleteSession(state: AppState, agentId: string, sessionId: string): void {
+  const list = state.sessions[agentId] ?? [];
+  const remaining = list.filter((item) => item.id !== sessionId);
+  state.messages[agentId] = (state.messages[agentId] ?? []).filter((message) => message.sessionId !== sessionId);
+  if (!remaining.length) {
+    state.sessions[agentId] = [];
+    startSession(state, agentId);
+    return;
+  }
+  state.sessions[agentId] = remaining;
+  if (state.activeSessions[agentId] === sessionId) {
+    state.activeSessions[agentId] = remaining[0].id;
+  }
+}
+
 /** Rough token estimate: ~4 characters per token, with a floor per message. */
 export function estimateTokens(messages: Message[]): number {
   return messages.reduce((total, message) => {
@@ -48,25 +72,103 @@ export function estimateTokens(messages: Message[]): number {
       if (message.card?.type === 'info') return total + Math.ceil(message.card.text.length / 4);
       return total + 40;
     }
-    return total + Math.max(8, Math.ceil((message.text?.length ?? 0) / 4));
+    const trace = message.trace?.length ?? 0;
+    const toolMessages =
+      message.toolMessages?.reduce((sum, entry) => sum + entry.arguments.length + entry.result.length, 0) ?? 0;
+    return total + Math.max(8, Math.ceil(((message.text?.length ?? 0) + trace + toolMessages) / 4));
   }, 0);
 }
 
-export const CONTEXT_BUDGET = 5200;
+export const CONTEXT_BUDGET = 9000;
+/** Whole-request target: chat history + system prompt + workspace + tool schemas. */
+export const TOTAL_CONTEXT_BUDGET = 36000;
+/** Chat history never shrinks below this during compaction. */
+export const MIN_CONTEXT_BUDGET = 4000;
+/** Ceiling for the history allowance on large-context models (phone memory/cost). */
+export const MAX_CONTEXT_BUDGET = 24000;
+/** Room kept for the reply when fitting history to a known model window. */
+export const REPLY_RESERVE = 8000;
 export const KEEP_RECENT = 6;
 
-export function needsCompaction(messages: Message[]): boolean {
-  return estimateTokens(messages) > CONTEXT_BUDGET && messages.length > KEEP_RECENT + 2;
+/**
+ * Chat-history allowance when the request has `overheadTokens` of fixed
+ * context. With a known `contextWindowTokens` the allowance follows the
+ * model's real window (minus overhead and reply room), capped for the phone;
+ * without one, the conservative fixed budget is used.
+ */
+export function contextAllowance(overheadTokens = 0, contextWindowTokens?: number): number {
+  const overhead = Math.max(0, overheadTokens);
+  if (!contextWindowTokens || contextWindowTokens <= 0) {
+    return Math.max(MIN_CONTEXT_BUDGET, Math.min(CONTEXT_BUDGET, TOTAL_CONTEXT_BUDGET - overhead));
+  }
+  return Math.max(
+    MIN_CONTEXT_BUDGET,
+    Math.min(MAX_CONTEXT_BUDGET, contextWindowTokens - overhead - REPLY_RESERVE),
+  );
+}
+
+/** Error/placeholder texts never belong in summaries. */
+export function isFailureText(text?: string): boolean {
+  const value = (text ?? '').trim();
+  if (!value) return true;
+  return /^I could not answer\./i.test(value) || /^No reply\.?$/i.test(value) || /^Stopped\.?$/i.test(value);
+}
+
+function isUsableAgentText(message: Message): boolean {
+  if (message.from !== 'agent' || message.kind !== 'text') return false;
+  if (message.status === 'failed' || message.status === 'stopped') return false;
+  return !isFailureText(message.text);
+}
+
+/** Strip old compaction boilerplate so summaries never nest inside summaries. */
+export function cleanSummaryText(text: string): string {
+  return text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter((line) => line && !/^Earlier turns were compacted on this device\.?$/i.test(line) && !/^Already summarized:$/i.test(line))
+    .map((line) => line.replace(/^-\s*Earlier:\s*/i, '').replace(/^Earlier summary:\s*/i, '').replace(/^Earlier notes:\s*/i, ''))
+    .join(' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function needsCompaction(
+  messages: Message[],
+  overheadTokens = 0,
+  contextWindowTokens?: number,
+  measuredHistoryTokens?: number,
+): boolean {
+  const estimated = estimateTokens(messages);
+  // A provider-reported prompt count is ground truth for the last request;
+  // it can only raise the estimate for the (larger) current history.
+  const historyTokens =
+    measuredHistoryTokens && measuredHistoryTokens > estimated ? measuredHistoryTokens : estimated;
+  return (
+    historyTokens > contextAllowance(overheadTokens, contextWindowTokens) &&
+    messages.length > KEEP_RECENT + 2
+  );
 }
 
 export function transcriptForSummary(messages: Message[]): string {
   return messages
-    .filter((message) => message.kind === 'text' || message.card?.type === 'summary')
-    .map((message) =>
-      message.card?.type === 'summary'
-        ? `Earlier summary: ${message.card.text}`
-        : `${message.from === 'me' ? 'User' : 'Agent'}: ${message.text}`,
+    .filter(
+      (message) =>
+        message.card?.type === 'summary' ||
+        (message.from === 'me' && message.kind === 'text' && !isFailureText(message.text)) ||
+        isUsableAgentText(message),
     )
+    .map((message) => {
+      if (message.card?.type === 'summary') return `Earlier notes: ${cleanSummaryText(message.card.text)}`;
+      const tools =
+        message.from === 'agent' && message.toolMessages?.length
+          ? `\nTool results: ${message.toolMessages
+              .map((entry) => `${entry.name}: ${entry.result.slice(0, 200)}`)
+              .join(' | ')}`
+          : message.from === 'agent' && message.trace
+            ? `\nTool trace: ${message.trace.slice(0, 1200)}`
+            : '';
+      return `${message.from === 'me' ? 'User' : 'Agent'}: ${message.text}${tools}`;
+    })
     .join('\n')
     .slice(0, 8000);
 }
@@ -111,21 +213,20 @@ export function applyCompaction(
 /** Deterministic fallback used when no model is configured or the call fails. */
 export function localSummary(messages: Message[]): string {
   const userPoints = messages
-    .filter((message) => message.from === 'me' && message.text)
+    .filter((message) => message.from === 'me' && message.text && !isFailureText(message.text))
     .slice(-8)
     .map((message) => `- ${message.text?.trim().slice(0, 160)}`);
   const agentPoints = messages
-    .filter((message) => message.from === 'agent' && message.text)
+    .filter(isUsableAgentText)
     .slice(-4)
     .map((message) => `- ${message.text?.trim().slice(0, 160)}`);
-  const earlierSummaries = messages
+  const earlierNotes = messages
     .filter((message) => message.card?.type === 'summary')
-    .slice(-2)
-    .map((message) => `- Earlier: ${(message.card as { text: string }).text.trim().slice(0, 160)}`);
+    .map((message) => cleanSummaryText((message.card as { text: string }).text).slice(0, 400))
+    .filter(Boolean);
   return [
     'Earlier turns were compacted on this device.',
-    earlierSummaries.length ? 'Already summarized:' : '',
-    ...earlierSummaries,
+    earlierNotes.length ? `- Earlier: ${earlierNotes.join(' ')}` : '',
     userPoints.length ? 'What you asked:' : '',
     ...userPoints,
     agentPoints.length ? 'What I concluded:' : '',

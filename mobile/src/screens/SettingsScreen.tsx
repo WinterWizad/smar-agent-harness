@@ -4,11 +4,15 @@ import {
   Linking,
   Pressable,
   ScrollView,
+  Share,
   StyleSheet,
   Text,
   TextInput,
   View,
 } from 'react-native';
+import * as DocumentPicker from 'expo-document-picker';
+import { File } from 'expo-file-system';
+import * as FileSystemLegacy from 'expo-file-system/legacy';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -16,8 +20,12 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useStore } from '../store/AppStore';
 import { useTheme, radius, space, ENERGY } from '../theme';
 import { PROVIDERS, providerById } from '../lib/providers';
+import { requestProfileLine } from '../lib/modelProfile';
+import { clearDemoData, hasDemoData } from '../lib/actions';
+import { buildDiagnostics, exportBackup, MAX_SHARE_CHARS, parseBackup } from '../lib/backup';
 import { pingProvider } from '../services/llm';
 import { haptic, playSound, setSoundEnabled } from '../services/sound';
+import { rescheduleReminders } from '../services/notifications';
 import type { EnergyHue, ProviderId } from '../types';
 import { Avatar, Button, Divider, IconButton, SectionLabel, Segmented, Sheet, Switch } from '../components/ui';
 import type { RootStackParamList } from '../navigation';
@@ -34,18 +42,27 @@ type SheetKind =
   | 'endpoint'
   | 'params'
   | 'custom-model'
+  | 'audit'
   | null;
+
+const AUDIT_LABEL: Record<string, string> = {
+  'mcp-add': 'Tool server added',
+  'mcp-access': 'Tool server access changed',
+  'mcp-remove': 'Tool server removed',
+  'agent-update': 'Agent updated',
+  'self-update': 'Agent updated itself',
+};
 
 const PARAM_META = {
   temperature: { label: 'Temperature', min: 0, max: 2, step: 0.1, decimals: 1 },
   topP: { label: 'Top P', min: 0, max: 1, step: 0.05, decimals: 2 },
-  maxTokens: { label: 'Max tokens', min: 128, max: 8192, step: 128, decimals: 0 },
+  maxTokens: { label: 'Max tokens', min: 128, max: 32768, step: 128, decimals: 0 },
 } as const;
 
 type ParamKey = keyof typeof PARAM_META;
 
 export default function SettingsScreen() {
-  const { state, apiKeys, mcpSecrets, setMcpSecret, update, setSetting, setApiKey, showToast, resetAll } = useStore();
+  const { state, apiKeys, mcpSecrets, setMcpSecret, update, setSetting, setApiKey, showToast, resetAll, importSnapshot } = useStore();
   const { colors, mode, setMode, energy } = useTheme();
   const insets = useSafeAreaInsets();
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -138,6 +155,114 @@ export default function SettingsScreen() {
     setSetting(key, rounded);
   };
 
+  const confirmClearDemo = () => {
+    Alert.alert(
+      'Clear demo data?',
+      'This removes the sample agents, files and chats. Your own agents, files and chats stay.',
+      [
+        { text: 'Cancel', style: 'cancel' },
+        {
+          text: 'Clear demo data',
+          style: 'destructive',
+          onPress: () => {
+            update((draft) => clearDemoData(draft));
+            showToast('Demo data cleared');
+          },
+        },
+      ],
+    );
+  };
+
+  const saveBackupFile = async (json: string, redacted: boolean) => {
+    try {
+      const permissions = await FileSystemLegacy.StorageAccessFramework.requestDirectoryPermissionsAsync();
+      if (!permissions.granted) return;
+      const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+      const name = `smar-${redacted ? 'redacted-' : ''}backup-${stamp}.json`;
+      const uri = await FileSystemLegacy.StorageAccessFramework.createFileAsync(
+        permissions.directoryUri,
+        name,
+        'application/json',
+      );
+      await FileSystemLegacy.StorageAccessFramework.writeAsStringAsync(uri, json, {
+        encoding: FileSystemLegacy.EncodingType.UTF8,
+      });
+      showToast('Backup saved to the chosen folder');
+    } catch {
+      showToast('Could not save the backup file');
+    }
+  };
+
+  const changeMuteAll = async (muted: boolean) => {
+    setSetting('muteAll', muted);
+    setSoundEnabled((state.settings.soundEnabled ?? true) && !muted);
+    const { restored, skipped } = await rescheduleReminders(state.reminders ?? [], muted);
+    update((draft) => {
+      draft.reminders = restored;
+    });
+    if (muted) showToast('All sounds are off');
+    else if (skipped) showToast(`Sounds are on; ${skipped} reminder${skipped === 1 ? '' : 's'} could not be rescheduled`);
+    else showToast('Sounds are on');
+  };
+
+  const shareBackup = async (redacted: boolean) => {
+    const json = exportBackup(state, redacted);
+    if (json.length > MAX_SHARE_CHARS) {
+      showToast('Backup is large. Choose a folder to save it.');
+      await saveBackupFile(json, redacted);
+      return;
+    }
+    try {
+      await Share.share({
+        title: redacted ? 'SMAR redacted backup' : 'SMAR backup',
+        message: json,
+      });
+    } catch {
+      showToast('Could not open the share sheet');
+    }
+  };
+
+  const shareDiagnostics = async () => {
+    try {
+      await Share.share({ title: 'SMAR diagnostics', message: buildDiagnostics(state) });
+    } catch {
+      showToast('Could not open the share sheet');
+    }
+  };
+
+  const pickImport = async () => {
+    try {
+      const result = await DocumentPicker.getDocumentAsync({
+        type: ['application/json', 'text/plain', '*/*'],
+        copyToCacheDirectory: true,
+        multiple: false,
+      });
+      if (result.canceled || !result.assets?.length) return;
+      const raw = await new File(result.assets[0].uri).text();
+      const parsed = parseBackup(raw);
+      if (!parsed.ok) {
+        Alert.alert('Backup not loaded', parsed.error);
+        return;
+      }
+      Alert.alert(
+        'Replace current data?',
+        `This replaces the chats, agents, files and settings on this phone with the backup.${parsed.warning ? ` ${parsed.warning}` : ''} API keys and tool tokens stay on this phone.`,
+        [
+          { text: 'Cancel', style: 'cancel' },
+          {
+            text: 'Import',
+            style: 'destructive',
+            onPress: () => {
+              void importSnapshot(parsed.state);
+            },
+          },
+        ],
+      );
+    } catch (error) {
+      Alert.alert('Backup not loaded', (error as Error)?.message ?? 'Could not read that file.');
+    }
+  };
+
   const confirmReset = () => {
     Alert.alert('Reset all app data?', 'Chats, agents, files and saved keys on this device are removed and the demo restored.', [
       { text: 'Cancel', style: 'cancel' },
@@ -190,6 +315,17 @@ export default function SettingsScreen() {
             <Text style={styles.rowValue}>{state.files.length} files</Text>
             <Ionicons name="chevron-forward" size={16} color={colors.muted} />
           </Pressable>
+          {hasDemoData(state) ? (
+            <>
+              <Divider />
+              <Pressable style={styles.row} onPress={confirmClearDemo} accessibilityRole="button">
+                <Ionicons name="sparkles-outline" size={18} color={colors.text2} />
+                <Text style={styles.rowLabel}>Clear demo data</Text>
+                <Text style={styles.rowValue}>Sample agents and files</Text>
+                <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+              </Pressable>
+            </>
+          ) : null}
           <Divider />
           <View style={styles.row}>
             <Ionicons name="arrow-up-circle-outline" size={18} color={colors.text2} />
@@ -215,6 +351,19 @@ export default function SettingsScreen() {
           </View>
           <Divider />
           <View style={styles.row}>
+            <Ionicons name="volume-mute-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Mute all sounds</Text>
+            <Switch
+              label="Mute all sounds"
+              value={state.settings.muteAll ?? false}
+              onChange={(value) => void changeMuteAll(value)}
+            />
+          </View>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 2, paddingBottom: 4 }}>
+            Turns off every app sound: effects, error and warning tones, vibrations, and reminder notifications.
+          </Text>
+          <Divider />
+          <View style={styles.row}>
             <Ionicons name={state.settings.soundEnabled ? 'volume-high-outline' : 'volume-mute-outline'} size={18} color={colors.text2} />
             <Text style={styles.rowLabel}>Sound effects & vibration</Text>
             <Switch
@@ -222,8 +371,8 @@ export default function SettingsScreen() {
               value={state.settings.soundEnabled}
               onChange={(value) => {
                 setSetting('soundEnabled', value);
-                setSoundEnabled(value);
-                if (value) {
+                setSoundEnabled(value && !(state.settings.muteAll ?? false));
+                if (value && !(state.settings.muteAll ?? false)) {
                   playSound('spec');
                   haptic('select');
                 }
@@ -231,7 +380,7 @@ export default function SettingsScreen() {
             />
           </View>
           <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 2, paddingBottom: 4 }}>
-            Short UI sounds for sends, replies, saves and approvals. The device silent switch still silences them.
+            Short UI sounds for sends, replies, saves and approvals. The device silent switch still silences them. Mute all sounds overrides this.
           </Text>
         </View>
 
@@ -277,6 +426,14 @@ export default function SettingsScreen() {
             </Text>
             <Ionicons name="chevron-forward" size={16} color={colors.muted} />
           </Pressable>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="pulse-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Effective</Text>
+            <Text style={styles.rowValue} numberOfLines={3}>
+              {requestProfileLine(state.settings)}
+            </Text>
+          </View>
           <Divider />
           <Pressable style={styles.row} onPress={() => setSheet('keys')} accessibilityRole="button">
             <Ionicons name="key-outline" size={18} color={colors.text2} />
@@ -325,6 +482,32 @@ export default function SettingsScreen() {
           </Pressable>
           <Text style={{ fontSize: 12, color: colors.muted, paddingVertical: 8, lineHeight: 17 }}>
             Senku connects tool servers (one per job: search, email, files…) from chat. Tokens live only here, in the device secure store — never in chat.
+          </Text>
+        </View>
+
+        <SectionLabel>Automation</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          <Pressable style={styles.row} onPress={() => navigation.navigate('Jobs')} accessibilityRole="button">
+            <Ionicons name="alarm-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Reminders and daily jobs</Text>
+            <Text style={styles.rowValue}>
+              {(state.reminders ?? []).length + (state.scheduledJobs ?? []).length
+                ? `${(state.reminders ?? []).length + (state.scheduledJobs ?? []).length} scheduled`
+                : 'None yet'}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <Pressable style={styles.row} onPress={() => setSheet('audit')} accessibilityRole="button">
+            <Ionicons name="shield-checkmark-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Permission audit</Text>
+            <Text style={styles.rowValue}>
+              {(state.auditLog ?? []).length ? `${(state.auditLog ?? []).length} changes` : 'None yet'}
+            </Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingVertical: 8, lineHeight: 17 }}>
+            See, pause, edit or delete what agents scheduled. Review MCP grant changes and agent updates.
           </Text>
         </View>
 
@@ -421,6 +604,41 @@ export default function SettingsScreen() {
           </View>
         </View>
 
+        <SectionLabel>Backup & diagnostics</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          <Pressable style={styles.row} onPress={() => void shareBackup(false)} accessibilityRole="button">
+            <Ionicons name="cloud-upload-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Export backup</Text>
+            <Text style={styles.rowValue}>Share JSON file</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <Pressable style={styles.row} onPress={() => void shareBackup(true)} accessibilityRole="button">
+            <Ionicons name="eye-off-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Export redacted backup</Text>
+            <Text style={styles.rowValue}>No personal text</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <Pressable style={styles.row} onPress={() => void pickImport()} accessibilityRole="button">
+            <Ionicons name="cloud-download-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Import backup</Text>
+            <Text style={styles.rowValue}>Replace current data</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <Pressable style={styles.row} onPress={() => void shareDiagnostics()} accessibilityRole="button">
+            <Ionicons name="pulse-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Share diagnostics</Text>
+            <Text style={styles.rowValue}>Counts and errors</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingVertical: 8, lineHeight: 17 }}>
+            Backups hold chats, agents, settings and workspace text. API keys, tool tokens, chat photos
+            and downloaded file bytes stay on this phone.
+          </Text>
+        </View>
+
         <SectionLabel>About</SectionLabel>
         <View style={[styles.panel, { backgroundColor: colors.soft }]}>
           <View style={styles.row}>
@@ -446,6 +664,38 @@ export default function SettingsScreen() {
           between. API keys are kept in the device secure store.
         </Text>
       </ScrollView>
+
+      <Sheet visible={sheet === 'audit'} onClose={() => setSheet(null)} title="Permission audit" scroll>
+        <Text style={styles.sheetCopy}>
+          MCP access changes and agent updates made by agents, newest first. Kept on this phone only.
+        </Text>
+        {(state.auditLog ?? []).length === 0 ? (
+          <Text style={{ fontSize: 13, color: colors.muted, lineHeight: 19 }}>
+            No changes recorded yet.
+          </Text>
+        ) : (
+          [...(state.auditLog ?? [])].reverse().map((entry, index) => (
+            <View
+              key={entry.id}
+              style={{
+                paddingVertical: 10,
+                borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth,
+                borderTopColor: colors.line,
+              }}
+            >
+              <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text }}>
+                {AUDIT_LABEL[entry.action] ?? entry.action}
+              </Text>
+              <Text style={{ fontSize: 12, color: colors.text2, marginTop: 2, lineHeight: 17 }}>
+                {entry.summary}
+              </Text>
+              <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>
+                {new Date(entry.at).toLocaleString()} · {entry.actorName}
+              </Text>
+            </View>
+          ))
+        )}
+      </Sheet>
 
       <Sheet visible={sheet === 'provider'} onClose={() => setSheet(null)} title="Provider">
         <Text style={styles.sheetCopy}>Which OpenAI-compatible endpoint agents talk to.</Text>

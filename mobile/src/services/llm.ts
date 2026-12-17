@@ -1,8 +1,8 @@
 import { fetch as expoFetch } from 'expo/fetch';
 import type { Agent, AppState, Message, Settings, WorkspaceFile } from '../types';
 import { providerById } from '../lib/providers';
-import type { ToolCall, ToolRunner, ToolStep } from './tools';
-import { mcpToolName } from './mcp';
+import { toolSchemaTokens, type ToolCall, type ToolRunner, type ToolStep } from './tools';
+
 import {
   agentFolder,
   filePath,
@@ -12,15 +12,38 @@ import {
   scopedWritePath,
 } from '../lib/actions';
 import type { ApiKeyMap } from '../lib/persistence';
+import { effectiveModelFor, modelProfileFor } from '../lib/modelProfile';
 
 export class LlmError extends Error {
   status?: number;
+  retryAfterMs?: number;
 
-  constructor(message: string, status?: number) {
+  constructor(message: string, status?: number, retryAfterMs?: number) {
     super(message);
     this.name = 'LlmError';
     this.status = status;
+    this.retryAfterMs = retryAfterMs;
   }
+}
+
+function timeLine(): string {
+  const now = new Date();
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
+  return `Now: ${now.toLocaleString()} (${tz}). Use this clock for all times, dates, durations and reminders.`;
+}
+
+const BASE_CAPABILITY_TOOLS =
+  'list_workspace, read_workspace_file, write_workspace_file, fetch_url, move_workspace_file, copy_workspace_file, search_workspace, delete_workspace_file, view_workspace_image, append_workspace_log, update_self, download_file';
+
+/** Real tool names this agent has, stated plainly so the model does not guess. */
+function capabilityLine(state: AppState, agent: Agent, builder: boolean): string {
+  const mcpCount = (state.mcpServers ?? [])
+    .filter((cfg) => cfg.enabled && (agent.id === GENERAL_AGENT_ID || cfg.agentIds.includes(agent.id)))
+    .reduce((total, cfg) => total + cfg.tools.length, 0);
+  const builderExtra = builder
+    ? ' Plus Senku-only tools: agent tools (list_agents, update_agent, draft_agent) and tools for servers, notifications, reminders and daily jobs. All agents, including you, have download_file and view_workspace_image.'
+    : ' Agent-management tools (draft_agent, update_agent, list_agents) belong only to Senku; you do not have them.';
+  return `Your real tools are the function definitions sent with this request. Always available base tools: ${BASE_CAPABILITY_TOOLS}.${builderExtra}${mcpCount ? ` Granted MCP tools are also in the function definitions (${mcpCount}).` : ''} If a tool is not in the definitions, you do not have it.`;
 }
 
 export interface SpecSuggestion {
@@ -56,6 +79,66 @@ interface ApiMessage {
   }>;
   tool_call_id?: string;
   name?: string;
+  /**
+   * Reasoning state replayed back to the provider on assistant messages.
+   * OpenAI-compatible APIs accept different spellings; we replay the field
+   * the provider itself used (see ReasoningState).
+   */
+  reasoning_content?: string;
+  reasoning?: string;
+  reasoning_text?: string;
+  reasoning_details?: unknown[];
+  reasoning_opaque?: string;
+}
+
+/** Provider reasoning captured from a stream or completion, for replay. */
+export interface ReasoningState {
+  /** Concatenated reasoning text. */
+  text: string;
+  /** Which scalar field carried the text, replayed in kind. */
+  field?: 'reasoning_content' | 'reasoning' | 'reasoning_text';
+  /** Raw structured reasoning entries (OpenRouter-style), replayed unmodified. */
+  details?: unknown[];
+  /** Opaque reasoning state some providers require back (e.g. Copilot). */
+  opaque?: string;
+}
+
+/** One tool call and its result, persisted for replay on later turns. */
+export interface ToolExchange {
+  id: string;
+  name: string;
+  arguments: string;
+  result: string;
+}
+
+/** Merge reasoning captured from successive rounds of one turn. */
+export function mergeReasoning(
+  current: ReasoningState | undefined,
+  next: ReasoningState | undefined,
+): ReasoningState | undefined {
+  if (!next) return current;
+  if (!current) return next;
+  return {
+    text: current.text + next.text,
+    field: next.field ?? current.field,
+    details: next.details?.length ? [...(current.details ?? []), ...next.details] : current.details,
+    opaque: next.opaque ?? current.opaque,
+  };
+}
+
+/**
+ * Fields to attach to an assistant message so the provider sees its own
+ * reasoning again. Scalar text only goes back on tool-call rounds: providers
+ * like DeepSeek reject old reasoning_content across turns, while structured
+ * details are designed to be replayed.
+ */
+export function reasoningReplayFields(state: ReasoningState | undefined): Partial<ApiMessage> {
+  if (!state) return {};
+  const out: Partial<ApiMessage> = {};
+  if (state.details?.length) out.reasoning_details = state.details;
+  if (state.opaque) out.reasoning_opaque = state.opaque;
+  if (state.text) out[state.field ?? 'reasoning_content'] = state.text;
+  return out;
 }
 
 export function baseUrlFor(settings: Settings): string {
@@ -97,57 +180,95 @@ function headers(settings: Settings, keys: ApiKeyMap, stream: boolean): Record<s
   return result;
 }
 
-/** Characters of workspace text injected per turn. At ~4 chars/token this is
- *  roughly 30k tokens: plenty for a large-context model (e.g. 1M-token
- *  Nemotron) while still bounded for smaller ones. */
-const WORKSPACE_CONTEXT_BUDGET = 120_000;
-/** Per-file cap inside that budget; a big context.md or brief stays whole. */
-const WORKSPACE_FILE_CLIP = 24_000;
+/** Characters of pinned file bodies injected per turn. */
+const PINNED_CONTEXT_BUDGET = 48_000;
+/** Per-file cap for pinned content. */
+const PINNED_FILE_CLIP = 24_000;
+/** Manifest lines listed before summarizing the rest. */
+const MANIFEST_MAX_ENTRIES = 300;
 
-function workspaceBlock(files: WorkspaceFile[]): string {
+/**
+ * The workspace as the model sees it: a manifest of every readable file
+ * (path, owner, size) that it can read on demand, plus the bodies of the few
+ * files the user pinned (agent.reads) or the agent owns as standing memory
+ * (context.md, expertise.md). Bodies are capped; everything else costs a line.
+ */
+function workspaceBlock(files: WorkspaceFile[], pinned: Set<string> = new Set()): string {
   if (!files.length) return 'The workspace is empty.';
-  let budget = WORKSPACE_CONTEXT_BUDGET;
-  const blocks: string[] = [];
-  const skipped: string[] = [];
+  let budget = PINNED_CONTEXT_BUDGET;
+  const inline: string[] = [];
+  const manifest: string[] = [];
   for (const file of files) {
     const path = file.path ?? file.name;
-    if (file.binary) {
-      const line = `--- ${path} (binary, ${file.mime ?? 'file'}, ${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB) ---`;
-      if (line.length > budget) {
-        skipped.push(path);
-        continue;
-      }
-      budget -= line.length;
-      blocks.push(line);
-      continue;
-    }
+    // Spilled tool output is readable on demand; injecting it every turn
+    // would undo the point of spilling it.
+    if (/(^|\/)tool-output\//.test(path)) continue;
     const body = [
       ...file.rows.map(([key, value]) => `${key}: ${value}`),
       file.notes ? `Notes: ${file.notes}` : '',
     ]
       .filter(Boolean)
       .join('\n');
-    if (!body) continue;
-    const clipped =
-      body.length > WORKSPACE_FILE_CLIP
-        ? `${body.slice(0, WORKSPACE_FILE_CLIP)}\n… (truncated; use read_workspace_file to read the rest)`
-        : body;
-    if (clipped.length > budget) {
-      skipped.push(path);
-      continue;
+    const size = file.binary
+      ? `${file.mime ?? 'file'}, ${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB`
+      : `${body.length} chars`;
+    if (pinned.has(file.id) && !file.binary && body) {
+      const clipped =
+        body.length > PINNED_FILE_CLIP
+          ? `${body.slice(0, PINNED_FILE_CLIP)}\n… (truncated; use read_workspace_file to read the rest)`
+          : body;
+      if (clipped.length <= budget) {
+        budget -= clipped.length;
+        inline.push(`--- ${path} (owner: ${file.owner}) ---\n${clipped}`);
+        continue;
+      }
     }
-    budget -= clipped.length;
-    blocks.push(`--- ${path} (owner: ${file.owner}) ---\n${clipped}`);
+    manifest.push(`- ${path} (${file.owner}, ${size})`);
   }
-  // Never hide files silently: the model can still read them on demand.
-  if (skipped.length) {
-    blocks.push(`Not shown (context budget): ${skipped.join(', ')}. Use read_workspace_file to read any of them.`);
+  const parts: string[] = [];
+  if (manifest.length) {
+    parts.push(
+      [
+        'Workspace files (read them on demand with read_workspace_file; search_workspace finds content inside):',
+        ...manifest.slice(0, MANIFEST_MAX_ENTRIES),
+        ...(manifest.length > MANIFEST_MAX_ENTRIES
+          ? [`… and ${manifest.length - MANIFEST_MAX_ENTRIES} more (use list_workspace)`]
+          : []),
+      ].join('\n'),
+    );
   }
-  return blocks.join('\n\n') || 'The workspace is empty.';
+  if (inline.length) parts.push(`Pinned memory files (loaded every turn):\n${inline.join('\n\n')}`);
+  return parts.join('\n\n') || 'The workspace is empty.';
 }
 
 /** Tool rounds a single turn may use before the harness stops it. */
-export const DEFAULT_MAX_ROUNDS = 12;
+export const DEFAULT_MAX_ROUNDS = 32;
+/** Output-limit continuations allowed per turn. */
+const MAX_LENGTH_CONTINUATIONS = 2;
+/** Longest tool trace replayed to the model on later turns. */
+export const MAX_TRACE_CHARS = 4000;
+/** Per tool result inside the trace. */
+const TRACE_ENTRY_CHARS = 800;
+/** Largest persisted reasoning state (details/opaque) per reply. */
+export const MAX_REASONING_STATE_CHARS = 16000;
+/** Structured tool exchanges kept per reply and replayed on later turns. */
+export const MAX_TOOL_EXCHANGES = 8;
+/** Per result kept inside a structured exchange. */
+const TOOL_EXCHANGE_RESULT_CHARS = 2000;
+/**
+ * Tools that only inspect state. Consecutive calls of these run together;
+ * anything else (writes, deletes, downloads, agent changes) stays ordered.
+ */
+const READ_ONLY_TOOLS = new Set([
+  'list_workspace',
+  'read_workspace_file',
+  'search_workspace',
+  'fetch_url',
+  'view_workspace_image',
+  'list_agents',
+  'list_mcp_servers',
+  'list_scheduled_jobs',
+]);
 
 function builderPrompt(state: AppState, agent: Agent): string {
   const { settings } = state;
@@ -160,10 +281,10 @@ function builderPrompt(state: AppState, agent: Agent): string {
       .join(', ') || 'none';
   const lengthGuide =
     settings.length === 'Short'
-      ? 'Keep answers to 1–3 sentences.'
+      ? 'Be brief: lead with the result. Expand only when the task needs it.'
       : settings.length === 'Detailed'
-        ? 'Explain what you changed and why, briefly.'
-        : 'Keep answers short: what you did, and what is next.';
+        ? 'Be thorough: explain what you changed, why, and what is next.'
+        : 'Answer at the length the task needs - no filler.';
 
   return [
     `You are Senku — the general agent-benchmark operator inside SMAR (Small Harness) on the user's phone. A little scientist, a lot of operator.`,
@@ -172,16 +293,16 @@ function builderPrompt(state: AppState, agent: Agent): string {
     lengthGuide,
     '',
     'What you can do:',
+    capabilityLine(state, agent, true),
     '- Build agents: draft_agent. It renders a draft spec card; the user approves before the agent exists. New agents get their own folder automatically. A spec is not a name and a tone - it must carry the domain expertise (see "Building an agent" below).',
     '- When the user asks you to build or create an agent, calling draft_agent IS the reply for that part: call it first, then describe the drafted agent by name. Never describe a draft spec, its fields, or a card as ready/on screen unless draft_agent returned success this turn — if it has not been called yet, call it instead of narrating one. Inventing a spec in text with no draft_agent call is a failed turn.',
-    '- Change agents: update_agent. Works on any agent - including yourself (target "builder" or "senku"): your role, tone, memory mode, model, owned files, files you load. Role, tone, memory mode, per-agent model, owned files, files it loads (readFiles by name/path, readFolders for whole-folder read grants). Applies immediately. Note: setting readFiles replaces the default root-shared reading. When asked to make an agent better, also grow its expertise.md (write_workspace_file) - knowledge first, personality second.',
+    '- Change agents: update_agent. Works on any agent - including yourself (target "builder" or "senku"). Its schema lists the fields; setting readFiles replaces the default root-shared reading. When asked to make an agent better, also grow its expertise.md - knowledge first, personality second.',
     '- Inspect agents: list_agents. It is the only trustworthy source of what exists.',
-    '- Workspace: list_workspace, read_workspace_file, write_workspace_file, move_workspace_file, copy_workspace_file, search_workspace, delete_workspace_file, download_file, view_workspace_image (attaches a downscaled stored image when the user asks what a photo shows; vision models only). THE FOLDER RULE: you (Senku) may read, write, move, copy and delete anywhere — every agent folder and the root. Your own general documents live in general/. Every other agent is confined to its own folder: it can only read/write inside `<id>/` plus files its reads list and readFolders grants allow, and it cannot touch another agent\'s folder. Deletes always show a confirmation card first — never claim a file is deleted unless the user approved it.',
-    '- Organising: when an agent\'s folder is messy, move its files into `<id>/` subfolders with move_workspace_file. Root-level files are shared documents (profile.md, pantry.md) — leave them at the root unless the user asks otherwise.',
-    '- `general/` is Senku\'s own desk folder (currently empty or holding general documents), including general/context.md - your own standing brief. Keep it current: how you work, what the user expects, lessons. Mention the folder layout when describing the workspace.',
-    '- Downloads: download_file saves an image, PDF or text file from a URL into the workspace and previews it in the chat.',
-    '- Web: for live/current info (weather, prices, news, availability) prefer search over guessing URLs: if web_search_exa is not connected, call list_mcp_servers, then add_mcp_server(preset exa) if absent, grant yourself if needed, then search. Use fetch_url only for a specific page the user linked or a search result worth opening. Never guess site URLs repeatedly (404 burns the turn). If fetch returns 403/Cloudflare/blocked, say that page is blocked and use search instead.',
-    '- MCP tool servers (one server per job — the capability plug socket): list_mcp_servers to inspect what is connected; add_mcp_server to connect a preset (exa = web search/fetch, figma = design files) or a custom URL the user named, discovering its tools yourself; set_mcp_access to grant a server to named agents; test_mcp_server to re-verify after the user adds a token; remove_mcp_server to disconnect. When the user asks you to set up a capability ("add web search", "connect my email server"), do it yourself in this turn: add -> grant -> test -> report the tool names. NEVER ask for a token/key in chat and never invent one: tokens are entered by the user in Settings > Tool servers (secure field); if a server fails auth, say exactly that and tell them where to add the token. Figma needs interactive OAuth in an approved client that SMAR is not yet part of — attempt it honestly and report the blocker, never claim Figma tools work. Effectful (non-read-only) MCP tools only run when writes are on and confirmation is off; read-only tools (search/fetch) run freely for granted agents.',
+    '- Workspace tools cover read/write/move/copy/search/delete/download and images (schemas are the source of truth). THE FOLDER RULE: you (Senku) may read, write, move, copy and delete anywhere — every agent folder and the root. Your own general documents live in general/. Every other agent is confined to its own folder plus its reads list and readFolders grants, and cannot touch another agent\'s folder. Deletes always show a confirmation card first — never claim a file is deleted unless the user approved it.',
+    '- Organising: when an agent\'s folder is messy, move its files into `<id>/` subfolders. Root-level files are shared documents (profile.md, pantry.md) — leave them at the root unless the user asks otherwise.',
+    '- `general/` is Senku\'s own desk folder, including general/context.md - your standing brief. Keep it current: how you work, what the user expects, lessons.',
+    '- Web: for live info prefer a connected search MCP; never guess site URLs repeatedly (a 404 burns the turn). If a page is blocked (403/Cloudflare), say so and use search instead.',
+    '- MCP servers (one per job): when the user asks for a capability, set it up yourself this turn - connect, grant, test, then report the tool names. NEVER ask for a token in chat: the user enters it in Settings > Tool servers. Figma needs interactive OAuth SMAR cannot do yet - report that blocker honestly. Effectful MCP tools run only with writes on and confirmation off.',
     '',
     'Building an agent - the method:',
     'An agent is an expert, not a form. Name, role, tone and tools are the shell; the thing that makes it good is what the expert knows. So before you draft:',
@@ -213,7 +334,7 @@ function builderPrompt(state: AppState, agent: Agent): string {
     `\nFolders in the workspace: general/ (Senku's desk)\n${[...new Set(state.files.map((file) => pathTopFolder(filePath(file))).filter(Boolean))]
       .map((folder) => `${folder}/`)
       .join(', ') || 'none yet'}`,
-    `\nToday: ${new Date().toDateString()}.`,
+    `\n${timeLine()}`,
   ].join('\n');
 }
 
@@ -221,19 +342,11 @@ function mcpPromptLines(state: AppState, agent: Agent): string[] {
   const servers = (state.mcpServers ?? []).filter(
     (cfg) => cfg.enabled && (agent.id === GENERAL_AGENT_ID || cfg.agentIds.includes(agent.id)),
   );
-  if (!servers.length) return [];
-  const lines = servers.flatMap((cfg) =>
-    cfg.tools.map(
-      (tool) =>
-        `- ${mcpToolName(cfg.id, tool.name)} (${cfg.name}${tool.readOnlyHint ? ', read-only' : ', effectful — may change things'}): ${(tool.description ?? tool.name).slice(0, 300)}`,
-    ),
-  );
-  if (!lines.length) return [];
+  const toolCount = servers.reduce((total, cfg) => total + cfg.tools.length, 0);
+  if (!toolCount) return [];
   return [
     '',
-    'Connected tool servers (MCP) — use these tools when they fit the request:',
-    ...lines,
-    '- These tools were granted by Senku/the user. Read-only ones run freely; effectful ones may be refused by the safety gate. If a tool fails auth, say so plainly and point the user to Settings > Tool servers.',
+    `Connected tool servers (MCP): ${servers.map((cfg) => cfg.name).join(', ')} provide ${toolCount} tool${toolCount === 1 ? '' : 's'}, sent as function definitions in this request. Read-only tools run freely; effectful ones may be refused by the safety gate. If a tool fails auth, say so plainly and point the user to Settings > Tool servers.`,
   ];
 }
 
@@ -244,23 +357,29 @@ function systemPrompt(state: AppState, agent: Agent): string {
   const folder = agentFolder(agent);
   const lengthGuide =
     settings.length === 'Short'
-      ? 'Answer in 1–3 sentences. No preamble.'
+      ? 'Be brief: answer first, no preamble.'
       : settings.length === 'Detailed'
         ? 'Be thorough: give the recommendation, the reasons, and one alternative.'
-        : 'Answer in 3–6 sentences unless the question needs more.';
+        : 'Answer at the length the question needs - no filler.';
+
+  const collectionRelevant = /fashion|wardrobe|styl|outfit|pantr|meal|food|cook|shop|budget|expense|ledger|finance|library|book/i.test(
+    `${agent.name} ${agent.role} ${files.map((file) => filePath(file)).join(' ')}`,
+  );
 
   return [
     `You are ${agent.name}, an agent inside SMAR (Small Harness), a personal agent app on the user's phone.`,
     `Role: ${agent.role}.`,
+    `Tone: ${agent.tone ?? 'Direct and concrete'}.`,
     agent.memoryMode === 'off'
       ? 'You are not allowed to read or write the workspace in this conversation.'
-      : `Tone: ${agent.tone ?? 'Direct and concrete'}.`,
+      : '',
     lengthGuide,
     '',
     'What you can do:',
+    capabilityLine(state, agent, false),
     agent.memoryMode === 'off'
       ? '- Answer from this conversation only. You have no workspace access.'
-            : `- Read the workspace files below, write to them with write_workspace_file, append dated history with append_workspace_log (never overwrites), organise them with move_workspace_file and copy_workspace_file, search them with search_workspace, save images from links with download_file, look at stored images with view_workspace_image — pass paths[] (up to 4) to compare several, e.g. dress A vs dress B (vision models only), and fetch page text with fetch_url. delete_workspace_file shows the user a confirmation card first. When the user corrects you or asks you to change how you work ('be more concise', 'always check my budget first'), record the lesson in your own memory files AND refine yourself with update_self (tone/role only, yourself only — it asks for approval when confirmation is on, and logs the change with its reason to your learning-log.md). Never try to edit another agent, your name, your model or your memory mode; Senku (Build tab) handles those.`,
+      : '- Use the tools in this request: the workspace tools (read/write/move/copy/search/delete, downloads, images, logs) and update_self. Their descriptions are the source of truth for what each does. Only when the user explicitly asks you to change how you work (\'be more concise\', \'always check my budget first\'), record the lesson in your own memory files AND refine yourself with update_self (tone/role only, yourself only, approval-gated, logged). Do not call it for an ordinary fact correction. Never try to edit another agent, your name, your model or your memory mode; Senku handles those.',
     '',
     'Your folder:',
     agent.memoryMode === 'off'
@@ -274,10 +393,10 @@ function systemPrompt(state: AppState, agent: Agent): string {
     '- Never ask a question and then act in the same turn: either ask and stop, or do it and report what happened.',
     '- State facts only from the workspace and this conversation. If something is missing, say so in one line instead of filling the gap with a guess.',
     '- If a save card was just returned by a tool, the save is pending user approval: say it needs approval, never claim it is saved.',
-    '- If the user asks what you can do or which tools you have, answer from the tool list above in their words and stop. Do not fall back to your usual role answer for a capability question.',
+    '- If the user asks what you can do or which tools you have, answer from the real tool list stated above and your function definitions. Never claim a tool you do not have, and never say another agent lacks a tool that every agent has.',
               '- If a tool refuses a path as outside your folder, tell the user plainly that only Senku (the general agent in the Build tab) can write there, and offer the in-folder alternative.',
     ...mcpPromptLines(state, agent),
-    ...(agent.memoryMode !== 'off'
+    ...(agent.memoryMode !== 'off' && collectionRelevant
       ? [
           '',
           'Keeping collections (wardrobe, pantry, library, budget — whatever your role tracks):',
@@ -291,21 +410,49 @@ function systemPrompt(state: AppState, agent: Agent): string {
         ]
       : []),
     agent.memoryMode !== 'off'
-      ? `\nWorkspace (only these files are readable):\n${workspaceBlock(files)}`
+      ? `\nWorkspace (only these files are readable):\n${workspaceBlock(
+          files,
+          new Set([
+            // The user's explicit selection is the pin list...
+            ...(agent.reads ?? []),
+            // ...plus the agent's own standing memory, which is meant to load
+            // every turn.
+            ...files
+              .filter(
+                (file) =>
+                  file.agent === agent.id && /(^|\/)(context|expertise)\.md$/i.test(filePath(file)),
+              )
+              .map((file) => file.id),
+          ]),
+        )}`
       : '',
-    `Today: ${new Date().toDateString()}.`,
+    `\n${timeLine()}`,
   ]
     .filter(Boolean)
     .join('\n');
 }
 
-function historyToApi(history: Message[]): ApiMessage[] {
+/**
+ * Estimated tokens of everything in one request besides chat history: the
+ * system prompt (including the workspace block) and the tool definitions.
+ * Compaction uses this so a big workspace or many MCP tools shrink the chat
+ * allowance before the whole request gets too large for the model.
+ */
+export function requestOverheadTokens(state: AppState, agent: Agent): number {
+  const promptTokens = Math.ceil(systemPrompt(state, agent).length / 4);
+  return promptTokens + toolSchemaTokens(state, agent, agent.id === GENERAL_AGENT_ID);
+}
+
+function historyToApi(history: Message[], target?: { provider: string; model: string }): ApiMessage[] {
   const messages: ApiMessage[] = [];
   // Some providers reject a window that starts on an assistant turn.
   const windowed = history.slice(-24);
   const firstUser = windowed.findIndex((message) => message.from === 'me');
   if (firstUser > 0) windowed.splice(0, firstUser);
   for (const message of windowed) {
+    // Failed/stopped agent turns are UI state, not model context. Sending them
+    // back teaches the model to repeat errors and "No reply." answers.
+    if (message.from === 'agent' && (message.status === 'failed' || message.status === 'stopped')) continue;
     if (message.kind === 'card') {
       if (message.card?.type === 'draft') {
         messages.push({
@@ -329,7 +476,7 @@ function historyToApi(history: Message[]): ApiMessage[] {
           content: `[Earlier conversation was compacted. Summary of ${message.card.archivedCount} earlier messages:\n${message.card.text}]`,
         });
       } else if (message.card?.type === 'info') {
-        messages.push({ role: 'assistant', content: message.card.text });
+        // Tool activity and guard notes are UI records, not things the agent said.
       } else if (message.card?.type === 'file') {
         messages.push({
           role: 'assistant',
@@ -348,11 +495,48 @@ function historyToApi(history: Message[]): ApiMessage[] {
       }
       continue;
     }
-    if (!message.text?.trim() && !message.attachments?.length) continue;
+    const hasExchanges = message.from === 'agent' && !!message.toolMessages?.length;
+    if (!message.text?.trim() && !message.attachments?.length && !message.trace && !hasExchanges) continue;
+    const body = message.text?.trim() || (message.attachments?.length ? 'Sent an attachment' : '');
+    const stamp = message.at ? new Date(message.at).toLocaleString() : '';
+    // Structured replay: each exchange is a self-contained assistant
+    // tool_calls message plus its tool result, sent before the turn's final
+    // answer. Ids are rewritten per message so turns can never collide.
+    if (hasExchanges) {
+      const prefix = `h_${message.id}`;
+      message.toolMessages!.slice(-MAX_TOOL_EXCHANGES).forEach((entry, index) => {
+        const id = `${prefix}_${index}`;
+        messages.push({
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            { id, type: 'function', function: { name: entry.name, arguments: entry.arguments || '{}' } },
+          ],
+        });
+        messages.push({ role: 'tool', tool_call_id: id, name: entry.name, content: entry.result });
+      });
+    }
+    const withTrace =
+      message.from === 'agent' && message.trace && !hasExchanges
+        ? `${body}${body ? '\n' : ''}[Tool activity this turn - what actually ran, so you remember it]\n${message.trace.slice(0, MAX_TRACE_CHARS)}`.trim()
+        : body;
     messages.push({
       role: message.from === 'me' ? 'user' : 'assistant',
       // Some providers reject an empty user message (attachment-only sends).
-      content: message.text?.trim() || (message.attachments?.length ? 'Sent an attachment' : ''),
+      content: message.from === 'me' && stamp ? `[${stamp}] ${withTrace}` : withTrace,
+      // Structured reasoning is replayed only to the provider/model that
+      // produced it; a switch would feed one model another's state.
+      ...(message.from === 'agent' &&
+      target &&
+      message.providerState?.provider === target.provider &&
+      message.providerState?.model === target.model
+        ? {
+            ...(message.providerState.details?.length
+              ? { reasoning_details: message.providerState.details }
+              : {}),
+            ...(message.providerState.opaque ? { reasoning_opaque: message.providerState.opaque } : {}),
+          }
+        : {}),
     });
   }
   return messages;
@@ -389,12 +573,25 @@ function withImages(history: Message[], apiMessages: ApiMessage[], visionImages?
 function initialMessages(state: AppState, agent: Agent, history: Message[], visionImages?: string[]): ApiMessage[] {
   const apiMessages: ApiMessage[] = [
     { role: 'system', content: systemPrompt(state, agent) },
-    ...historyToApi(history),
+    ...historyToApi(history, {
+      provider: state.settings.provider,
+      model: effectiveModelFor(state.settings, agent),
+    }),
   ];
   return withImages(history, apiMessages, visionImages);
 }
 
-function errorFromResponse(status: number, body: string): LlmError {
+function retryAfterMsFrom(header: string | null): number | undefined {
+  if (!header) return undefined;
+  const trimmed = header.trim();
+  const seconds = Number(trimmed);
+  if (Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds * 1000, 15_000);
+  const date = Date.parse(trimmed);
+  if (Number.isFinite(date)) return Math.min(Math.max(date - Date.now(), 0), 15_000);
+  return undefined;
+}
+
+function errorFromResponse(status: number, body: string, retryAfterMs?: number): LlmError {
   let detail = body.trim();
   try {
     const parsed = JSON.parse(body);
@@ -415,7 +612,8 @@ function errorFromResponse(status: number, body: string): LlmError {
     return new LlmError('Model or endpoint not found. Check the model id and base URL.', status);
   }
   if (status === 429) {
-    return new LlmError('The provider is rate-limiting this key. Try again in a moment.', status);
+    const wait = retryAfterMs ? ` Wait about ${Math.ceil(retryAfterMs / 1000)}s.` : '';
+    return new LlmError(`The provider is rate-limiting this key.${wait} Try again in a moment.`, status, retryAfterMs);
   }
   return new LlmError(clipped || `Request failed (${status}).`, status);
 }
@@ -423,6 +621,8 @@ function errorFromResponse(status: number, body: string): LlmError {
 const REQUEST_TIMEOUT_MS = 60_000;
 /** Max silence allowed once the reply has started streaming. */
 const STREAM_IDLE_TIMEOUT_MS = 45_000;
+/** Reasoning models can think a long time before the first visible token. */
+const REASONING_STREAM_IDLE_TIMEOUT_MS = 90_000;
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 
 function abortError(): Error {
@@ -447,7 +647,8 @@ async function post(
   const url = `${base}/chat/completions`;
   let lastError: Error | null = null;
   // Two retries for rate limits and transient server/network failures, plus a
-  // watchdog so a stalled provider cannot hang the turn forever.
+  // watchdog so a stalled provider cannot hang the turn forever. Retry-After
+  // is honoured so a 429 with a short window can recover in the same attempt.
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (signal?.aborted) throw abortError();
     const controller = new AbortController();
@@ -462,8 +663,10 @@ async function post(
         signal: controller.signal,
       });
       if (RETRYABLE_STATUS.has(response.status) && attempt < 2) {
+        const retryAfter = retryAfterMsFrom(response.headers.get('retry-after'));
         await response.text().catch(() => undefined);
-        await delay(700 * (attempt + 1));
+        const backoff = Math.min(700 * 2 ** attempt + Math.random() * 250, 4000);
+        await delay(Math.max(backoff, Math.min(retryAfter ?? 0, 6000)));
         continue;
       }
       return response;
@@ -471,10 +674,10 @@ async function post(
       const aborted = (error as Error)?.name === 'AbortError';
       if (aborted && signal?.aborted) throw error;
       lastError = aborted
-        ? new LlmError(`No response from ${base} within 60s. Check the network and the endpoint URL.`)
-        : new LlmError(`Could not reach ${base}. Check the network and the endpoint URL.`);
+        ? new LlmError('No response from the provider within 60s. Check the network and the endpoint URL.')
+        : new LlmError('Could not reach the provider. Check the network and the endpoint URL.');
       if (attempt >= 2) break;
-      await delay(700 * (attempt + 1));
+      await delay(Math.min(700 * 2 ** attempt + Math.random() * 250, 4000));
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', onAbort);
@@ -499,13 +702,14 @@ async function nonStreamingFull(
   keys: ApiKeyMap,
   payload: Record<string, unknown>,
   signal?: AbortSignal,
-): Promise<{ text: string; calls: ToolCall[] }> {
+): Promise<{ text: string; calls: ToolCall[]; reasoning?: ReasoningState; finishReason?: string | null }> {
   const response = await post(state, keys, { ...payload, stream: false }, signal);
   const body = await response.text();
-  if (!response.ok) throw errorFromResponse(response.status, body);
+  if (!response.ok) throw errorFromResponse(response.status, body, retryAfterMsFrom(response.headers.get('retry-after')));
   try {
     const json = JSON.parse(body);
-    const message = json?.choices?.[0]?.message;
+    const choice = json?.choices?.[0];
+    const message = choice?.message;
     const calls: ToolCall[] = Array.isArray(message?.tool_calls)
       ? message.tool_calls
           .filter((call: any) => call?.function?.name)
@@ -518,10 +722,29 @@ async function nonStreamingFull(
                 : JSON.stringify(call.function.arguments ?? {}),
           }))
       : [];
-    return { text: textFromCompletion(json), calls };
+    return {
+      text: textFromCompletion(json),
+      calls,
+      reasoning: reasoningFromMessage(message),
+      finishReason: choice?.finish_reason ?? null,
+    };
   } catch {
     throw new LlmError('The provider returned an unreadable response.');
   }
+}
+
+/** Reasoning fields carried on a non-streaming assistant message. */
+function reasoningFromMessage(message: any): ReasoningState | undefined {
+  if (!message || typeof message !== 'object') return undefined;
+  const details = Array.isArray(message.reasoning_details) ? message.reasoning_details : undefined;
+  const opaque = typeof message.reasoning_opaque === 'string' ? message.reasoning_opaque : undefined;
+  for (const field of ['reasoning_content', 'reasoning', 'reasoning_text'] as const) {
+    if (typeof message[field] === 'string' && message[field]) {
+      return { text: message[field], field, details, opaque };
+    }
+  }
+  if (details?.length || opaque) return { text: '', details, opaque };
+  return undefined;
 }
 
 async function nonStreaming(
@@ -553,6 +776,15 @@ export function parseChunk(buffer: string): { events: string[]; rest: string } {
 interface StreamOnceResult {
   text: string;
   calls: ToolCall[];
+  reasoning?: ReasoningState;
+  finishReason?: string | null;
+  usage?: TokenUsage;
+}
+
+/** Token counts the provider reported for one request. */
+export interface TokenUsage {
+  promptTokens: number;
+  completionTokens: number;
 }
 
 async function streamOnce(
@@ -561,23 +793,26 @@ async function streamOnce(
   payload: Record<string, unknown>,
   signal: AbortSignal | undefined,
   onDelta: (delta: string) => void,
+  idleTimeoutMs = STREAM_IDLE_TIMEOUT_MS,
 ): Promise<StreamOnceResult> {
   // post() only guards until the response HEADERS arrive: a connection that
   // dies mid-body would leave reader.read() pending forever. The stream body
-  // gets its own idle watchdog, bumped on every chunk.
+  // gets its own idle watchdog, bumped on every chunk. Reasoning models can
+  // think for a long time before the first visible token, so the caller can
+  // widen the window.
   const idle = new AbortController();
   const onOuterAbort = () => idle.abort();
   signal?.addEventListener('abort', onOuterAbort);
-  let idleTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => idle.abort(), STREAM_IDLE_TIMEOUT_MS);
+  let idleTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => idle.abort(), idleTimeoutMs);
   const bumpIdle = () => {
     if (idleTimer) clearTimeout(idleTimer);
-    idleTimer = setTimeout(() => idle.abort(), STREAM_IDLE_TIMEOUT_MS);
+    idleTimer = setTimeout(() => idle.abort(), idleTimeoutMs);
   };
   try {
     const response = await post(state, keys, payload, idle.signal);
     if (!response.ok) {
       const body = await response.text();
-      throw errorFromResponse(response.status, body);
+      throw errorFromResponse(response.status, body, retryAfterMsFrom(response.headers.get('retry-after')));
     }
 
     if (!response.body) {
@@ -592,17 +827,28 @@ async function streamOnce(
     const pending = new Map<number, { id: string; name: string; arguments: string }>();
     let buffer = '';
     let full = '';
+    let reasoning: ReasoningState | undefined;
+    let finishReason: string | null = null;
+    let usage: TokenUsage | undefined;
 
     const consume = (event: string) => {
       if (event === '[DONE]') return;
       try {
         const json = JSON.parse(event);
+        if (json?.usage) {
+          const promptTokens = Number(json.usage.prompt_tokens ?? 0);
+          const completionTokens = Number(json.usage.completion_tokens ?? 0);
+          if (promptTokens > 0) usage = { promptTokens, completionTokens };
+        }
         const choice = json?.choices?.[0];
+        if (choice?.finish_reason) finishReason = String(choice.finish_reason);
+        const message = choice?.delta ?? choice?.message;
         const delta = choice?.delta?.content ?? choice?.message?.content ?? '';
         if (typeof delta === 'string' && delta) {
           full += delta;
           onDelta(delta);
         }
+        reasoning = mergeReasoning(reasoning, reasoningFromMessage(message));
         const toolDeltas = choice?.delta?.tool_calls ?? choice?.message?.tool_calls;
         if (Array.isArray(toolDeltas)) {
           toolDeltas.forEach((toolCall: any, fallbackIndex: number) => {
@@ -646,11 +892,11 @@ async function streamOnce(
         arguments: entry.arguments || '{}',
       }));
 
-    return { text: full, calls };
+    return { text: full, calls, reasoning, finishReason, usage };
   } catch (error) {
     if ((error as Error)?.name === 'AbortError' && !signal?.aborted && idle.signal.aborted) {
       throw new LlmError(
-        `The reply stalled - the provider sent nothing for ${STREAM_IDLE_TIMEOUT_MS / 1000}s. Check the connection and try again.`,
+        `The reply stalled - the provider sent nothing for ${Math.round(idleTimeoutMs / 1000)}s. Check the connection and try again.`,
       );
     }
     throw error;
@@ -676,19 +922,70 @@ export async function streamReply(params: {
   onToolSteps?: (steps: ToolStep[]) => void;
   /** Called when streamed narration is discarded because the round used tools. */
   onReset?: () => void;
+  /** A harness notice for the user (for example tools were dropped by the provider). */
+  onNotice?: (note: string) => void;
+  /** Called with the compact tool trace once this turn's tools have run. */
+  onTrace?: (trace: string, exchanges: ToolExchange[]) => void;
+  /**
+   * Called at the end of a turn with structured reasoning state (details or
+   * opaque only - never the chain-of-thought text) for replay on later turns.
+   */
+  onReasoningState?: (state: { details?: unknown[]; opaque?: string } | undefined) => void;
+  /** Called with provider-reported token counts when the endpoint sends them. */
+  onUsage?: (usage: TokenUsage) => void;
   maxRounds?: number;
   /** Data URIs of photos for this turn (stored on disk, resolved at send time). */
   visionImages?: string[];
 }): Promise<string> {
-  const { state, keys, agent, history, signal, onDelta, onToolSteps, onReset } = params;
+  const { state, keys, agent, history, signal, onDelta, onToolSteps, onReset, onNotice } = params;
   const maxRounds = params.maxRounds ?? DEFAULT_MAX_ROUNDS;
   const { settings } = state;
   let tools = params.tools;
   const messages = initialMessages(state, agent, history, params.visionImages);
   const steps: ToolStep[] = [];
-  const effectiveModel =
-    state.settings.agentModels[agent.id] || agent.model || settings.model;
+  const effectiveModel = effectiveModelFor(settings, agent);
+  const profile = modelProfileFor(settings.provider, effectiveModel);
+  const idleTimeoutMs = profile.supportsReasoning ? REASONING_STREAM_IDLE_TIMEOUT_MS : STREAM_IDLE_TIMEOUT_MS;
   let text = '';
+  // Reasoning accumulates across every round of this turn and is replayed on
+  // assistant tool-call messages, so a reasoning model keeps its own state.
+  let reasoningState: ReasoningState | undefined;
+  let continuations = 0;
+  // Compact record of tool calls and results, persisted on the reply so later
+  // turns can remember what this one did.
+  const trace: string[] = [];
+  let traceLength = 0;
+  const exchanges: ToolExchange[] = [];
+  let exchangeChars = 0;
+  const pushTrace = (entry: string) => {
+    const clipped = entry.slice(0, TRACE_ENTRY_CHARS);
+    if (traceLength + clipped.length > MAX_TRACE_CHARS) return;
+    trace.push(clipped);
+    traceLength += clipped.length;
+  };
+  /** Structured exchange, capped so one turn cannot bloat the snapshot. */
+  const pushExchange = (call: ToolCall, result: string) => {
+    const clipped = result.slice(0, TOOL_EXCHANGE_RESULT_CHARS);
+    if (exchanges.length >= MAX_TOOL_EXCHANGES || exchangeChars + clipped.length > MAX_TRACE_CHARS * 2) return;
+    exchanges.push({ id: call.id, name: call.name, arguments: call.arguments.slice(0, 500), result: clipped });
+    exchangeChars += clipped.length;
+  };
+  // Structured reasoning only (details/opaque), capped: the text itself is
+  // turn-local and must not be replayed across turns.
+  const reasoningDetails = (): { details?: unknown[]; opaque?: string } | undefined => {
+    const details = reasoningState?.details?.length ? reasoningState.details : undefined;
+    const opaque = reasoningState?.opaque;
+    if (!details && !opaque) return undefined;
+    const value = { details, opaque };
+    if (JSON.stringify(value).length > MAX_REASONING_STATE_CHARS) {
+      return opaque ? { opaque } : undefined;
+    }
+    return value;
+  };
+  const finish = (value: string): string => {
+    params.onReasoningState?.(reasoningDetails());
+    return value;
+  };
 
   for (let round = 0; round < maxRounds; round += 1) {
     let toolDefinitions = tools?.definitions;
@@ -702,16 +999,16 @@ export async function streamReply(params: {
     const payload: Record<string, unknown> = {
       model: effectiveModel,
       messages,
-      temperature: settings.temperature,
-      top_p: settings.topP,
-      max_tokens: settings.maxTokens,
+      ...(profile.supportsSampling ? { temperature: settings.temperature, top_p: settings.topP } : {}),
+      [profile.tokenField]: settings.maxTokens,
       stream: true,
+      ...(profile.supportsUsageStreamOptions ? { stream_options: { include_usage: true } } : {}),
       ...(tools ? { tools: toolDefinitions, tool_choice: 'auto' } : {}),
     };
 
     let result: StreamOnceResult;
     try {
-      result = await streamOnce(state, keys, payload, signal, onDelta);
+      result = await streamOnce(state, keys, payload, signal, onDelta, idleTimeoutMs);
     } catch (error) {
       const message = (error as Error)?.message ?? '';
       const status = (error as LlmError)?.status;
@@ -719,9 +1016,41 @@ export async function streamReply(params: {
         tools && (status === 400 || status === 422) && /tool|function/i.test(message);
       if (toolRejected) {
         tools = undefined;
+        onNotice?.('This provider rejected tool definitions. Tools were turned off for this turn, so no action can run; the reply is plain chat.');
         continue;
       }
       throw error;
+    }
+    reasoningState = mergeReasoning(reasoningState, result.reasoning);
+    if (result.usage) params.onUsage?.(result.usage);
+
+    // The provider stopped at the output token limit. Never treat a truncated
+    // response as complete: ask the model to continue (text) or reissue
+    // (tool calls whose arguments may be cut mid-JSON).
+    if (result.finishReason === 'length') {
+      if (continuations < MAX_LENGTH_CONTINUATIONS) {
+        continuations += 1;
+        if (result.calls.length > 0) {
+          if (result.text.trim() && onReset) onReset();
+          messages.push({ role: 'assistant', content: result.text || null });
+          messages.push({
+            role: 'user',
+            content:
+              'Your last tool call was cut off by the output token limit, so it was NOT run. Reissue it with shorter arguments, or split it into smaller calls.',
+          });
+        } else {
+          text += result.text;
+          messages.push({ role: 'assistant', content: result.text || null });
+          messages.push({
+            role: 'user',
+            content:
+              'Your last response hit the output token limit. Do not apologize, recap or repeat yourself. Continue exactly where you stopped, in smaller pieces.',
+          });
+        }
+        continue;
+      }
+      text += result.text;
+      return finish(`${text}\n\n(Output limit reached - the reply may be cut off. Ask me to continue.)`);
     }
 
     const runCalls = async (calls: ToolCall[], assistantText: string) => {
@@ -733,16 +1062,17 @@ export async function streamReply(params: {
           type: 'function' as const,
           function: { name: call.name, arguments: call.arguments },
         })),
+        ...reasoningReplayFields(reasoningState),
       });
 
       // Images from tool results are queued and appended AFTER every tool
       // message: OpenAI-compatible APIs require tool messages to directly
       // follow the assistant tool_calls message.
       const imageTurns: ApiMessage[] = [];
-      for (const call of calls) {
-        const outcome = await tools!.run(call);
+      const record = (call: ToolCall, outcome: Awaited<ReturnType<ToolRunner['run']>>) => {
         steps.push(outcome.step);
-        onToolSteps?.([...steps]);
+        pushTrace(`${call.name}(${call.arguments.slice(0, 120)}) -> ${outcome.content}`);
+        pushExchange(call, outcome.content);
         messages.push({
           role: 'tool',
           tool_call_id: call.id,
@@ -760,8 +1090,27 @@ export async function streamReply(params: {
             ],
           });
         }
+      };
+      let index = 0;
+      while (index < calls.length) {
+        const call = calls[index];
+        if (READ_ONLY_TOOLS.has(call.name)) {
+          // Consecutive read-only calls inspect state, so run them together.
+          const batch: ToolCall[] = [];
+          while (index < calls.length && READ_ONLY_TOOLS.has(calls[index].name)) batch.push(calls[index++]);
+          const outcomes = await Promise.all(batch.map((item) => tools!.run(item)));
+          outcomes.forEach((outcome, offset) => record(batch[offset], outcome));
+          onToolSteps?.([...steps]);
+        } else {
+          // Writes, deletes, downloads and agent changes stay strictly ordered.
+          const outcome = await tools!.run(call);
+          record(call, outcome);
+          onToolSteps?.([...steps]);
+          index += 1;
+        }
       }
       messages.push(...imageTurns);
+      if (trace.length) params.onTrace?.(trace.join('\n'), exchanges);
     };
 
     if (!tools || result.calls.length === 0) {
@@ -770,14 +1119,15 @@ export async function streamReply(params: {
         // Some gateways ignore stream:true; retry as a normal request,
         // including any tool calls it returns.
         const fallback = await nonStreamingFull(state, keys, { ...payload, stream: false }, signal);
+        reasoningState = mergeReasoning(reasoningState, fallback.reasoning);
         if (tools && fallback.calls.length) {
           await runCalls(fallback.calls, fallback.text);
           continue;
         }
         onDelta(fallback.text);
-        return fallback.text;
+        return finish(fallback.text);
       }
-      return text;
+      return finish(text);
     }
 
     // Text emitted before a tool call was narration ("let me save that"), and
@@ -788,9 +1138,9 @@ export async function streamReply(params: {
     await runCalls(result.calls, result.text);
   }
 
-  return (
+  return finish(
     text.trim() ||
-    `I stopped after ${maxRounds} tool steps this turn without finishing. Tell me to continue and I will pick up from the last result.`
+      `I stopped after ${maxRounds} tool steps this turn without finishing. Tell me to continue and I will pick up from the last result.`,
   );
 }
 
@@ -814,11 +1164,13 @@ async function complete(
   maxTokens: number,
   model?: string,
 ): Promise<string> {
+  const effectiveModel = model || state.settings.model;
+  const profile = modelProfileFor(state.settings.provider, effectiveModel);
   const payload = {
-    model: model || state.settings.model,
+    model: effectiveModel,
     messages,
-    temperature: 0.3,
-    max_tokens: maxTokens,
+    ...(profile.supportsSampling ? { temperature: 0.3 } : {}),
+    [profile.tokenField]: maxTokens,
     stream: false,
   };
   return nonStreaming(state, keys, payload);
@@ -855,7 +1207,7 @@ export async function extractMemory(
       },
     ],
     320,
-    state.settings.agentModels[agent.id] || agent.model || state.settings.model,
+    effectiveModelFor(state.settings, agent),
   );
   const parsed = extractJson(raw);
   if (!parsed || parsed.save !== true) return null;
@@ -898,15 +1250,17 @@ export async function summarizeHistory(
         role: 'system',
         content: [
           'You compact a conversation for an agent that must keep working after context is trimmed.',
-          'Return plain text, max 120 words, no markdown headings.',
-          'Keep: decisions, facts the user stated, open tasks, the user\'s preferences and corrections.',
-          'Drop: pleasantries, repeated phrasing, anything already stored in the workspace.',
+          'Return plain text, max 300 words, no markdown headings.',
+          'Use three labelled lines when possible: Facts: ...; Decisions: ...; Open tasks: ...',
+          'Keep: decisions, facts the user stated, open tasks, the user\'s preferences and corrections, file paths touched, pending approvals, and important tool findings.',
+          'Drop: pleasantries, repeated phrasing, errors, and anything already stored in the workspace.',
+          'Never write meta text such as "Earlier turns were compacted" or nest a previous summary as a quote.',
         ].join('\n'),
       },
       { role: 'user', content: transcript },
     ],
-    400,
-    state.settings.agentModels[agent.id] || agent.model || state.settings.model,
+    800,
+    effectiveModelFor(state.settings, agent),
   ).catch(() => '');
   return raw.trim();
 }

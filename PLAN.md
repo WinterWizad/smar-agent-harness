@@ -158,6 +158,10 @@ a different security model; they are not part of this app.
    Track A (EAS dev build → device APIs → remote MCP → mini-shell 2.0 → modes/delegation)
    is the ship-safe path; Track B (bundled PRoot/Shizuku/SSH backend, sideload only)
    is an optional, separately-gated power mode. Decision gate after Phase 1.
+0c. Model-intelligence gap plan (OpenCode comparison): `docs/INTELLIGENCE-GAP-PLAN.md` —
+   G0–G5 close reasoning replay, output/truncation limits, model-aware compaction/tool
+   history, prompt/context load and tool-loop efficiency; G6 tracks capability parity.
+   Status: open, none implemented.
 1. Add device-level assertions for the new tools to `scripts/`, then icon/splash identity
    and an encrypted workspace export.
 2. Phone live-chat pass for Senku (web live tests cover the model path; DEVICE-QA D is a

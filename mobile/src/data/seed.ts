@@ -1,7 +1,11 @@
 import { DEFAULT_BASE_URL, DEFAULT_MODEL, DEFAULT_PROVIDER } from '../lib/providers';
 import type { Agent, AppState, Draft, Message, Session, WorkspaceFile } from '../types';
 
-export const SNAPSHOT_VERSION = 2;
+export const SNAPSHOT_VERSION = 3;
+
+/** One-time onboarding flag: user has seen that seed data is demo data. */
+export const DEMO_NOTICE_TEXT =
+  'This workspace starts with demo data (Fashion, Fitness, Trip, Senku, sample files). It is not your real information. Edit or clear it before use.';
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -110,7 +114,7 @@ function msg(
   text: string,
   at: number,
 ): Message {
-  return { id, from, kind: 'text', text, at };
+  return { id, from, kind: 'text', text, at, demo: true };
 }
 
 const now = Date.now();
@@ -171,6 +175,7 @@ export function createSeedAgents(): Agent[] {
       type: 'agent',
       memory: 3,
       memoryMode: 'workspace',
+      demo: true,
       createdAt: now - 21 * DAY,
     },
     {
@@ -185,6 +190,7 @@ export function createSeedAgents(): Agent[] {
       type: 'agent',
       memory: 1,
       memoryMode: 'workspace',
+      demo: true,
       createdAt: now - 18 * DAY,
     },
     {
@@ -199,6 +205,7 @@ export function createSeedAgents(): Agent[] {
       type: 'agent',
       memory: 2,
       memoryMode: 'ask',
+      demo: true,
       createdAt: now - 12 * DAY,
     },
   ];
@@ -224,6 +231,7 @@ export function createSeedFiles(): WorkspaceFile[] {
       ],
       notes:
         'Updated from the chat on 9 Dec. Palette narrowed to muted neutrals after the navy overshirt.',
+      demo: true,
     },
     {
       id: 'measurements',
@@ -242,6 +250,7 @@ export function createSeedFiles(): WorkspaceFile[] {
         ['Shoe', '9 UK'],
       ],
       notes: 'Taken from the measuring guide the user shared. Re-measure if the fit changes.',
+      demo: true,
     },
     {
       id: 'wardrobe',
@@ -258,6 +267,7 @@ export function createSeedFiles(): WorkspaceFile[] {
         ['Laundry state', 'All clean as of 6 Dec'],
       ],
       notes: 'Index of what the user already owns, so suggestions do not repeat purchases.',
+      demo: true,
     },
     {
       id: 'profile',
@@ -274,6 +284,7 @@ export function createSeedFiles(): WorkspaceFile[] {
         ['Default agent', 'Fashion Helper'],
       ],
       notes: 'Written by hand. Agents read this first.',
+      demo: true,
     },
     {
       id: 'trip-notes',
@@ -290,6 +301,7 @@ export function createSeedFiles(): WorkspaceFile[] {
         ['Open', 'Taste tour on the 14th'],
       ],
       notes: 'Keeps bookings and open decisions in one place.',
+      demo: true,
     },
     {
       id: 'pantry',
@@ -306,6 +318,7 @@ export function createSeedFiles(): WorkspaceFile[] {
         ['Cooking time', 'Under 30 minutes on weekdays'],
       ],
       notes: 'Manual list. The Meal Coach reads it before planning.',
+      demo: true,
     },
   ];
 }
@@ -331,14 +344,14 @@ export function createSeedMessages(): Record<string, Message[]> {
         'Three questions, then a draft. Here is what I inferred — correct anything that is wrong.',
         now - 3 * DAY + 2 * MINUTE,
       ),
-      { id: 'b4', from: 'agent', kind: 'card', card: { type: 'draft', draft: fashionDraft }, at: now - 3 * DAY + 3 * MINUTE },
+      { id: 'b4', from: 'agent', kind: 'card', card: { type: 'draft', draft: fashionDraft }, at: now - 3 * DAY + 3 * MINUTE, demo: true },
       msg(
         'b5',
         'me',
         'Good. Now make one that watches my grocery list and plans meals around my goals.',
         now - 2 * DAY,
       ),
-      { id: 'b6', from: 'agent', kind: 'card', card: { type: 'draft', draft: mealDraft }, at: now - 2 * DAY + MINUTE },
+      { id: 'b6', from: 'agent', kind: 'card', card: { type: 'draft', draft: mealDraft }, at: now - 2 * DAY + MINUTE, demo: true },
     ],
     fashion: [
       msg(
@@ -364,6 +377,7 @@ export function createSeedMessages(): Record<string, Message[]> {
         from: 'agent',
         kind: 'card',
         at: now - 2 * DAY + 2 * MINUTE,
+        demo: true,
         card: {
           type: 'memory',
           title: 'Saved to workspace',
@@ -379,7 +393,7 @@ export function createSeedMessages(): Record<string, Message[]> {
         },
       },
       msg('f5', 'me', 'Would this olive overshirt work with my navy chinos?', now - 1 * DAY),
-      { id: 'f6', from: 'agent', kind: 'card', at: now - 1 * DAY + MINUTE, card: {
+      { id: 'f6', from: 'agent', kind: 'card', at: now - 1 * DAY + MINUTE, demo: true, card: {
         type: 'info',
         label: 'Verdict',
         text: 'Yes — with one swap. The olive and navy sit in the same muted register, so the shape is doing the work, not the colour.',
@@ -425,10 +439,10 @@ export function createSeedMessages(): Record<string, Message[]> {
 export function createSeedSessions(): Record<string, Session[]> {
   const now = Date.now();
   return {
-    builder: [{ id: 'sess-builder-1', title: 'First builds', createdAt: now - 3 * DAY, updatedAt: now - 2 * DAY }],
-    fashion: [{ id: 'sess-fashion-1', title: 'Palette and outfits', createdAt: now - 2 * DAY, updatedAt: now - DAY }],
-    trip: [{ id: 'sess-trip-1', title: 'Lisbon, May', createdAt: now - 2 * DAY, updatedAt: now - 2 * DAY }],
-    fitness: [{ id: 'sess-fitness-1', title: 'Weekly log', createdAt: now - 3 * DAY, updatedAt: now - 3 * DAY }],
+    builder: [{ id: 'sess-builder-1', title: 'First builds', createdAt: now - 3 * DAY, updatedAt: now - 2 * DAY, demo: true }],
+    fashion: [{ id: 'sess-fashion-1', title: 'Palette and outfits', createdAt: now - 2 * DAY, updatedAt: now - DAY, demo: true }],
+    trip: [{ id: 'sess-trip-1', title: 'Lisbon, May', createdAt: now - 2 * DAY, updatedAt: now - 2 * DAY, demo: true }],
+    fitness: [{ id: 'sess-fitness-1', title: 'Weekly log', createdAt: now - 3 * DAY, updatedAt: now - 3 * DAY, demo: true }],
   };
 }
 
@@ -448,6 +462,8 @@ export function createSeedState(): AppState {
     dismissedCards: [],
     mcpServers: [],
     scheduledJobs: [],
+    reminders: [],
+    auditLog: [],
     settings: {
       theme: 'light',
       length: 'Balanced',
@@ -456,11 +472,12 @@ export function createSeedState(): AppState {
       model: DEFAULT_MODEL,
       baseUrl: DEFAULT_BASE_URL,
       temperature: 0.7,
-      maxTokens: 2048,
+      maxTokens: 8192,
       topP: 1,
       writes: true,
       confirm: false,
       soundEnabled: true,
+      muteAll: false,
       omniEffects: true,
       deviceMode: false,
       energy: 'green',

@@ -72,8 +72,19 @@ async function runJob(
       tools: runner,
       maxRounds: 6,
     });
-    placeholder.text = reply || placeholder.text || 'No reply.';
-    return placeholder.text.replace(/\s+/g, ' ').slice(0, 140);
+    const finalText = (reply || placeholder.text || '').trim();
+    if (!finalText) throw new Error('The model returned an empty reply.');
+    placeholder.text = finalText;
+    placeholder.status = undefined;
+    placeholder.error = undefined;
+    return finalText.replace(/\s+/g, ' ').slice(0, 140);
+  } catch (error) {
+    // Never save error text as a normal agent message. Mark the turn failed so
+    // the job is retried with real bookkeeping and the chat stays clean.
+    placeholder.text = '';
+    placeholder.status = (error as Error)?.name === 'AbortError' ? 'stopped' : 'failed';
+    placeholder.error = (error as Error)?.message ?? 'Job failed.';
+    throw error;
   } finally {
     clearTimeout(timer);
   }
@@ -95,10 +106,11 @@ TaskManager.defineTask(SCHEDULER_TASK, async () => {
 
     const keys = await loadApiKeys();
     if (!isConfigured(state.settings, keys)) {
-      await sendNotification('SMAR daily job skipped', 'No model API key is configured.').catch(() => {});
+      await sendNotification('SMAR daily job skipped', 'No model API key is configured.', state.settings.muteAll ?? false).catch(() => {});
       return BackgroundTask.BackgroundTaskResult.Success;
     }
     const secrets = await loadMcpSecrets();
+    const runStarted = Date.now();
     const lines: string[] = [];
     for (const job of due) {
       let outcome: { ok: true; result: string } | { ok: false; result: string };
@@ -112,8 +124,56 @@ TaskManager.defineTask(SCHEDULER_TASK, async () => {
       const agent = state.agents.find((item) => item.id === job.agentId)?.name ?? job.agentId;
       lines.push(`${agent} ${formatJobTime(job)} - ${outcome.ok ? 'done' : `attempt ${job.attempts}/${MAX_ATTEMPTS} failed`}`);
     }
-    await saveSnapshot(state);
-    await sendNotification('SMAR daily job', lines.join('\n').slice(0, 240)).catch(() => {});
+    // Merge into a fresh snapshot: the app may have saved new messages while
+    // the job was running (last-write-wins used to drop one side's changes).
+    const fresh = await loadSnapshot();
+    if (fresh) {
+      const merged: AppState = { ...fresh };
+      merged.messages = { ...fresh.messages };
+      for (const [agentId, list] of Object.entries(state.messages)) {
+        const existing = [...(merged.messages[agentId] ?? [])];
+        const known = new Set(existing.map((message) => message.id));
+        for (const message of list) {
+          if (!known.has(message.id)) existing.push(message);
+        }
+        merged.messages[agentId] = existing;
+      }
+      const filesById = new Map(fresh.files.map((file) => [file.id, file]));
+      for (const file of state.files) {
+        const old = filesById.get(file.id);
+        if (!old || file.updatedAt >= old.updatedAt) filesById.set(file.id, file);
+      }
+      merged.files = [...filesById.values()];
+      const freshJobs = new Map((fresh.scheduledJobs ?? []).map((job) => [job.id, job]));
+      for (const job of state.scheduledJobs ?? []) {
+        const target = freshJobs.get(job.id);
+        if (target) {
+          Object.assign(target, {
+            lastAttemptAt: job.lastAttemptAt,
+            attempts: job.attempts,
+            attemptsCycle: job.attemptsCycle,
+            lastDoneAt: job.lastDoneAt,
+            lastResult: job.lastResult,
+          });
+        } else {
+          freshJobs.set(job.id, job);
+        }
+      }
+      merged.scheduledJobs = [...freshJobs.values()];
+      // Reminders created by a job must not vanish; keep existing ones and add
+      // only the new ids from this run so a cancel in the app is not undone.
+      const freshReminders = new Map((fresh.reminders ?? []).map((reminder) => [reminder.id, reminder]));
+      for (const reminder of state.reminders ?? []) {
+        if (reminder.createdAt >= runStarted && !freshReminders.has(reminder.id)) {
+          freshReminders.set(reminder.id, reminder);
+        }
+      }
+      merged.reminders = [...freshReminders.values()];
+      await saveSnapshot(merged);
+    } else {
+      await saveSnapshot(state);
+    }
+    await sendNotification('SMAR daily job', lines.join('\n').slice(0, 240), state.settings.muteAll ?? false).catch(() => {});
     return BackgroundTask.BackgroundTaskResult.Success;
   } catch {
     return BackgroundTask.BackgroundTaskResult.Failed;

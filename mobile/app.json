@@ -19,6 +19,9 @@
       },
       "predictiveBackGestureEnabled": false,
       "edgeToEdgeEnabled": true,
+      "softwareKeyboardLayoutMode": "resize",
+      "allowBackup": false,
+      "permissions": ["android.permission.SCHEDULE_EXACT_ALARM"],
       "package": "com.smar.harness"
     },
     "web": {

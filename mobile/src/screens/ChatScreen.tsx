@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Animated,
+  AppState as NativeAppState,
   Image,
   KeyboardAvoidingView,
   Platform,
@@ -25,17 +26,21 @@ import { useTheme, radius, space } from '../theme';
 import {
   activeSessionId,
   applyCompaction,
-  CONTEXT_BUDGET,
+  contextAllowance,
+  deleteSession,
   estimateTokens,
   KEEP_RECENT,
   localSummary,
   needsCompaction,
+  renameSession,
   sessionMessages,
   sessionsFor,
   startSession,
   switchSession,
   transcriptForSummary,
 } from '../lib/sessions';
+import { effectiveModelFor, modelProfileFor } from '../lib/modelProfile';
+import { likelyVisionModel } from '../lib/providers';
 import {
   agentById,
   agentFolder,
@@ -56,6 +61,7 @@ import {
   configHint,
   extractMemory,
   isConfigured,
+  requestOverheadTokens,
   streamReply,
   summarizeHistory,
 } from '../services/llm';
@@ -97,6 +103,9 @@ const QUICK: Record<string, string[]> = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Errors worth retrying automatically when the app returns or the network recovers. */
+const AUTO_RETRYABLE = /network|reach|timeout|60s|stalled|rate-limit|try again|connection|empty reply|429|502|503|504/i;
+
 export default function ChatScreen() {
   const route = useRoute<ChatRoute>();
   const navigation = useNavigation<Nav>();
@@ -114,6 +123,7 @@ export default function ChatScreen() {
   const [sheet, setSheet] = useState<'agent' | 'sessions' | 'edit' | 'attach' | null>(null);
   const [editingDraft, setEditingDraft] = useState<Draft | null>(null);
   const [compactBusy, setCompactBusy] = useState(false);
+  const [, forceRetryRender] = useState(0);
 
   // The drain read: a bar that empties while compaction runs, then refills.
   const [drainVisible, setDrainVisible] = useState(false);
@@ -139,8 +149,23 @@ export default function ChatScreen() {
   const [viewer, setViewer] = useState<{ uri: string; title?: string } | null>(null);
   const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const abortRef = useRef<AbortController | null>(null);
+  // Last provider-reported prompt size, per session: ground truth for the
+  // compaction trigger between requests.
+  const usageRef = useRef<{ sessionId: string; promptTokens: number } | null>(null);
   const toolStepsRef = useRef<ToolStep[]>([]);
   const sendingRef = useRef(false);
+  const sendRef = useRef<
+    ((preset?: string, options?: { retry?: boolean; auto?: boolean }) => Promise<void>) | null
+  >(null);
+  const retryRef = useRef<{
+    placeholderId: string;
+    userMessageId: string;
+    text: string;
+    attachments: Attachment[];
+    error: string;
+  } | null>(null);
+  const autoRetryRef = useRef(0);
+  const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
 
   const sessionId = activeSessionId(state, agentId);
   const messages = sessionMessages(state, agentId);
@@ -162,6 +187,56 @@ export default function ChatScreen() {
     const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
     return () => clearTimeout(timer);
   }, [messages.length, sending, toolSteps.length]);
+
+  // Return to the app: if a retryable turn failed, try it again now.
+  useEffect(() => {
+    const sub = NativeAppState.addEventListener('change', (next) => {
+      if (next !== 'active') return;
+      const failed = retryRef.current;
+      if (!failed || !AUTO_RETRYABLE.test(failed.error)) return;
+      void sendRef.current?.(undefined, { retry: true, auto: true });
+    });
+    return () => sub.remove();
+  }, []);
+
+  // While the app is open and a retryable failure is pending, retry slowly.
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const failed = retryRef.current;
+      if (!failed || !AUTO_RETRYABLE.test(failed.error)) return;
+      void sendRef.current?.(undefined, { retry: true, auto: true });
+    }, 15000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // Reopening a chat or the app must not lose the Retry action: rebuild the
+  // pending turn from its failed bubble and the user message just before it.
+  useEffect(() => {
+    if (retryRef.current || sendingRef.current) return;
+    let failedIndex = -1;
+    for (let index = messages.length - 1; index >= 0; index--) {
+      const item = messages[index];
+      if (item.from === 'agent' && item.kind === 'card' && item.card?.type === 'info') continue;
+      if (item.from === 'agent' && item.status === 'failed') failedIndex = index;
+      break;
+    }
+    if (failedIndex < 0) return;
+    const failed = messages[failedIndex];
+    for (let index = failedIndex - 1; index >= 0; index--) {
+      const user = messages[index];
+      if (user.from !== 'me') continue;
+      retryRef.current = {
+        placeholderId: failed.id,
+        userMessageId: user.id,
+        text: user.text ?? '',
+        attachments: user.attachments ?? [],
+        error: failed.error ?? 'The reply failed.',
+      };
+      forceRetryRender((value) => value + 1);
+      return;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [agentId, sessionId]);
 
   const scrollToEnd = () => {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
@@ -214,29 +289,47 @@ export default function ChatScreen() {
     );
   }
 
+  // The model's real context window (when known) drives the compaction budget.
+  const modelContextWindow = modelProfileFor(
+    state.settings.provider,
+    effectiveModelFor(state.settings, agent),
+  ).contextWindow;
+
   const persistToolWrites = (
     workingFiles: typeof state.files,
     workingAgents: typeof state.agents,
     workingMcp?: typeof state.mcpServers,
     workingJobs?: typeof state.scheduledJobs,
+    workingReminders?: typeof state.reminders,
   ) => {
     update((draft) => {
       draft.files = workingFiles;
       draft.agents = workingAgents;
       if (workingMcp) draft.mcpServers = workingMcp;
       if (workingJobs) draft.scheduledJobs = workingJobs;
+      if (workingReminders) draft.reminders = workingReminders;
     });
   };
 
-  const send = async (preset?: string) => {
+  const send = async (preset?: string, options?: { retry?: boolean; auto?: boolean }) => {
     // `sending` is async state: two fast taps could both pass that guard.
     if (sendingRef.current) return;
-    const text = (preset ?? input).trim();
-    if (!text && !attachments.length) return;
+    const failed = options?.retry ? retryRef.current : null;
+    if (options?.auto) {
+      if (!failed || autoRetryRef.current >= 3 || !AUTO_RETRYABLE.test(failed.error)) return;
+    }
+    const retrying = Boolean(failed);
+    const text = retrying ? failed!.text : (preset ?? input).trim();
+    const outgoing = retrying ? failed!.attachments : attachments;
+    if (!text && !outgoing.length) return;
+    if (!retrying && agent.photoInput === false && outgoing.some((item) => item.kind === 'image')) {
+      showToast('Photos are off for this agent (Photo input). Edit the agent spec to turn them on.');
+      return;
+    }
     sendingRef.current = true;
-    setInput('');
-    const outgoing = attachments;
-    setAttachments([]);
+    if (!retrying) setInput('');
+    // Attachments stay in the composer until the reply succeeds, so a failed
+    // photo turn can be retried without picking the photo again.
     // Photos live on disk now; resolve them to data URIs for vision models
     // while this turn's attachments are still at hand.
     const visionImages = outgoing
@@ -255,41 +348,60 @@ export default function ChatScreen() {
     playSound('send');
     haptic('select');
 
-    const userMessage: Message = {
-      id: uid('msg'),
-      from: 'me',
-      kind: 'text',
-      text,
-      attachments: outgoing.length ? outgoing : undefined,
-      at: Date.now(),
-      sessionId,
-    };
-
-    update((draft) => {
-      const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
-      list.push(userMessage);
-      const session = draft.sessions[agentId]?.find((item) => item.id === sessionId);
-      if (session) {
-        session.updatedAt = Date.now();
-        if (/^Session \d+$/.test(session.title) && text) {
-          session.title = text.slice(0, 40);
-        }
-      }
-    });
-
-    const placeholderId = uid('msg');
+    const placeholderId = retrying ? failed!.placeholderId : uid('msg');
     const placeholderMessage: Message = {
       id: placeholderId,
       from: 'agent',
       kind: 'text',
       text: '',
-      at: Date.now() + 1,
+      at: retrying ? Date.now() + 1 : Date.now() + 1,
       sessionId,
+      status: 'streaming',
     };
-    update((draft) => {
-      const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
-      list.push(placeholderMessage);
-    });
+    let userMessage: Message;
+    if (retrying) {
+      userMessage =
+        messages.find((message) => message.id === failed!.userMessageId) ?? {
+          id: failed!.userMessageId,
+          from: 'me',
+          kind: 'text',
+          text,
+          attachments: outgoing.length ? outgoing : undefined,
+          at: Date.now(),
+          sessionId,
+        };
+      patchMessage(agentId, placeholderId, (item) => {
+        item.text = '';
+        item.status = 'streaming';
+        item.error = undefined;
+      });
+    } else {
+      userMessage = {
+        id: uid('msg'),
+        from: 'me',
+        kind: 'text',
+        text,
+        attachments: outgoing.length ? outgoing : undefined,
+        at: Date.now(),
+        sessionId,
+      };
+
+      update((draft) => {
+        const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+        list.push(userMessage);
+        const session = draft.sessions[agentId]?.find((item) => item.id === sessionId);
+        if (session) {
+          session.updatedAt = Date.now();
+          if (/^Session \d+$/.test(session.title) && text) {
+            session.title = text.slice(0, 40);
+          }
+        }
+      });
+      update((draft) => {
+        const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+        list.push(placeholderMessage);
+      });
+    }
     scrollToEnd();
 
     const setPlaceholder = (patch: (message: Message) => void) => {
@@ -299,8 +411,17 @@ export default function ChatScreen() {
     // The placeholder is part of the history being compacted: compactSession
     // replaces the session's stored messages, so anything not in this list
     // (including the reply bubble) would be dropped from the store.
-    let history = [...messages, userMessage, placeholderMessage];
-    if (needsCompaction(history)) {
+    let history = retrying
+      ? [...messages.filter((message) => message.id !== placeholderId), placeholderMessage]
+      : [...messages, userMessage, placeholderMessage];
+    // Fixed request context (system prompt, workspace block, tool schemas)
+    // shares the model window with the chat, so count it in the trigger.
+    const overhead = requestOverheadTokens(state, agent);
+    const measured =
+      usageRef.current?.sessionId === sessionId
+        ? Math.max(0, usageRef.current.promptTokens - overhead)
+        : undefined;
+    if (needsCompaction(history, overhead, modelContextWindow, measured)) {
       history = await compactSession(history);
     }
 
@@ -308,13 +429,16 @@ export default function ChatScreen() {
     // tools changed even when the turn is stopped or the provider errors.
     let working: typeof state | null = null;
     let persistedWorking = false;
+    let streamed = '';
+    let traceText = '';
+    let toolExchanges: Message['toolMessages'] = [];
+    let reasoningState: { details?: unknown[]; opaque?: string } | undefined;
 
     try {
       if (configured) {
         working = JSON.parse(JSON.stringify(state)) as typeof state;
         const controller = new AbortController();
         abortRef.current = controller;
-        let streamed = '';
         let draftedThisTurn = 0;
         const runner = createToolRunner({
           state: working,
@@ -327,7 +451,7 @@ export default function ChatScreen() {
           mcpSecrets,
           onMcpChanged: () => {
             // A tool is running, so the working copy is always assigned here.
-            persistToolWrites(working!.files, working!.agents, working!.mcpServers, working!.scheduledJobs);
+            persistToolWrites(working!.files, working!.agents, working!.mcpServers, working!.scheduledJobs, working!.reminders);
             // A removed server must not leave its token in SecureStore: it
             // would be silently reused if the same id is added again.
             const liveIds = new Set((working!.mcpServers ?? []).map((server) => server.id));
@@ -420,20 +544,67 @@ export default function ChatScreen() {
               message.text = '';
             });
           },
+          onNotice: (note) => {
+            showToast('Tools were turned off for this turn');
+            update((draft) => {
+              const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now() + 2,
+                sessionId,
+                card: { type: 'info', label: 'Tools off', text: note },
+              });
+            });
+          },
           onDelta: (delta) => {
             streamed += delta;
             setPlaceholder((message) => {
               message.text = streamed;
             });
           },
+          onTrace: (trace, exchanges) => {
+            traceText = trace;
+            toolExchanges = exchanges;
+          },
+          onReasoningState: (reasoning) => {
+            reasoningState = reasoning;
+          },
+          onUsage: (usage) => {
+            usageRef.current = { sessionId, promptTokens: usage.promptTokens };
+          },
         });
 
+        const finalText = (reply || streamed || '').trim();
+        if (!finalText) {
+          throw new Error('The model returned an empty reply.');
+        }
         setPlaceholder((message) => {
-          message.text = reply || streamed || 'No reply.';
+          message.text = finalText;
+          message.status = undefined;
+          message.error = undefined;
+          // Replayed on later turns so the model remembers what actually ran.
+          if (traceText) message.trace = traceText;
+          if (toolExchanges?.length) message.toolMessages = toolExchanges;
+          // Structured reasoning state, replayed only to the same provider/model.
+          if (reasoningState) {
+            message.providerState = {
+              provider: state.settings.provider,
+              model: effectiveModelFor(state.settings, agent),
+              ...reasoningState,
+            };
+          }
         });
+        retryRef.current = null;
+        autoRetryRef.current = 0;
+        setError(null);
+        // Success: now the sent attachments can leave the composer.
+        const sentIds = new Set(outgoing.map((item) => item.id));
+        setAttachments((current) => current.filter((item) => !sentIds.has(item.id)));
         playSound('ting');
         // Guard: never let Senku narrate a draft card that was never created.
-        if (agent.id === 'builder' && !draftedThisTurn && /\bdraft\b|spec card/i.test(reply || streamed)) {
+        if (agent.id === 'builder' && !draftedThisTurn && /\bdraft\b|spec card/i.test(finalText)) {
           update((draft) => {
             const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
             list.push({
@@ -453,7 +624,7 @@ export default function ChatScreen() {
         }
         // Guard: never let a reply claim a file was logged/saved when no write tool succeeded this turn.
         {
-          const claim = (reply || streamed || '').match(/(?:logged|saved) to [`']?([\w./-]+\.md)/i);
+          const claim = finalText.match(/(?:logged|saved) to [`']?([\w./-]+\.md)/i);
           if (claim) {
             const base = claim[1].split('/').pop()?.toLowerCase() ?? '';
             const wrote = toolStepsRef.current.some(
@@ -479,7 +650,7 @@ export default function ChatScreen() {
             }
           }
         }
-        persistToolWrites(working.files, working.agents, working.mcpServers, working.scheduledJobs);
+        persistToolWrites(working.files, working.agents, working.mcpServers, working.scheduledJobs, working.reminders);
         persistedWorking = true;
 
         // Anything the agent downloaded becomes a preview card in the thread.
@@ -517,7 +688,7 @@ export default function ChatScreen() {
         const suggestion =
           !agentWroteFile &&
           agent.id !== 'builder' && state.settings.writes && agent.memoryMode !== 'off'
-            ? await extractMemory(state, apiKeys, agent, userText, reply).catch(() => null)
+            ? await extractMemory(state, apiKeys, agent, userText, finalText).catch(() => null)
             : null;
         if (suggestion) {
           if (agent.memoryMode === 'workspace' && !state.settings.confirm) {
@@ -583,7 +754,12 @@ export default function ChatScreen() {
         }
         setPlaceholder((message) => {
           message.text = agentId === 'builder' ? demoSpecReply(text) : reply;
+          message.status = undefined;
+          message.error = undefined;
         });
+        retryRef.current = null;
+        setError(null);
+        setAttachments([]);
         playSound('ting');
         if (agentId === 'builder') {
           // Offline only: show a draft card so the builder flow stays explorable.
@@ -601,6 +777,43 @@ export default function ChatScreen() {
           });
           setTimeout(scrollToEnd, 120);
         }
+      }
+    } catch (caught) {
+      const message = (caught as Error)?.message ?? 'Something went wrong.';
+      const partial = streamed.trim();
+      if ((caught as Error)?.name === 'AbortError') {
+        // Keep whatever streamed before Stop; never replace it with error text.
+        setPlaceholder((item) => {
+          item.text = partial;
+          item.status = 'stopped';
+          item.error = undefined;
+        });
+        retryRef.current = null;
+      } else {
+        // Keep partial text, but mark the turn as failed. The error is shown in
+        // the bubble and is never stored as normal agent text.
+        setPlaceholder((item) => {
+          item.text = partial;
+          item.status = 'failed';
+          item.error = message;
+        });
+        retryRef.current = {
+          placeholderId,
+          userMessageId: userMessage.id,
+          text,
+          attachments: outgoing,
+          error: message,
+        };
+        autoRetryRef.current = options?.auto ? autoRetryRef.current + 1 : 0;
+        playSound('error');
+        haptic('error');
+      }
+    } finally {
+      // Stop or provider error after a tool ran: keep its side effects and
+      // show the tool card so the user knows what changed.
+      if (working && !persistedWorking) {
+        persistToolWrites(working.files, working.agents, working.mcpServers, working.scheduledJobs, working.reminders);
+        persistedWorking = true;
       }
       if (toolStepsRef.current.length) {
         const steps = toolStepsRef.current;
@@ -620,31 +833,13 @@ export default function ChatScreen() {
           });
         });
       }
-    } catch (caught) {
-      const message = (caught as Error)?.message ?? 'Something went wrong.';
-      if ((caught as Error)?.name === 'AbortError') {
-        setPlaceholder((item) => {
-          item.text = 'Stopped.';
-        });
-      } else {
-        setPlaceholder((item) => {
-          item.text = `I could not answer. ${message}`;
-        });
-        setError(message);
-        playSound('error');
-        haptic('error');
-      }
-    } finally {
-      // Stop or provider error after a tool ran: keep its side effects.
-      if (working && !persistedWorking) {
-        persistToolWrites(working.files, working.agents, working.mcpServers, working.scheduledJobs);
-      }
       abortRef.current = null;
       sendingRef.current = false;
       setSending(false);
       scrollToEnd();
     }
   };
+  sendRef.current = send;
 
   const takePhoto = async () => {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -672,6 +867,14 @@ export default function ChatScreen() {
   };
 
   const addPickedImages = async (assets: ImagePicker.ImagePickerAsset[]) => {
+    if (agent.photoInput === false) {
+      showToast('Photos are off for this agent (Photo input). Edit the agent spec to turn them on.');
+      return;
+    }
+    const activeModel = state.settings.agentModels[agentId] || agent.model || state.settings.model;
+    if (!likelyVisionModel(activeModel)) {
+      showToast('This model may not read photos. Pick a vision model in Settings if the reply misses the photo.');
+    }
     // Resize, then store on DISK: base64 inside app state would blow the
     // snapshot budget (see photoStore.ts). The URI is enough to show the
     // thumbnail and to re-read the bytes when the photo is sent.
@@ -946,12 +1149,36 @@ export default function ChatScreen() {
     setTimeout(scrollToEnd, 80);
   };
 
+  const applyRename = () => {
+    if (!renaming) return;
+    update((draft) => renameSession(draft, agentId, renaming.id, renaming.title));
+    setRenaming(null);
+    showToast('Session renamed');
+  };
+
+  const removeSession = (targetId: string) => {
+    Alert.alert('Delete this session?', 'Its messages in this session are removed from this phone.', [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete',
+        style: 'destructive',
+        onPress: () => {
+          const removed = (state.messages[agentId] ?? []).filter((item) => item.sessionId === targetId);
+          deleteChatPhotos(photoUrisIn(removed));
+          update((draft) => deleteSession(draft, agentId, targetId));
+          if (targetId === sessionId) setSheet(null);
+          showToast('Session deleted');
+        },
+      },
+    ]);
+  };
+
   const activeSession = sessions.find((item) => item.id === sessionId);
 
   return (
     <KeyboardAvoidingView
       style={{ flex: 1, backgroundColor: colors.canvas }}
-      behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
       keyboardVerticalOffset={0}
     >
       <View style={{ paddingTop: insets.top, backgroundColor: colors.canvas }}>
@@ -1127,7 +1354,13 @@ export default function ChatScreen() {
           }
 
           const mine = message.from === 'me';
-          if (!message.text && !message.attachments?.length) {
+          if (
+            !message.text &&
+            !message.attachments?.length &&
+            !message.error &&
+            message.status !== 'failed' &&
+            message.status !== 'stopped'
+          ) {
             // streaming placeholder
             return (
               <View key={message.id} style={{ alignSelf: 'flex-start', marginVertical: 6 }}>
@@ -1190,12 +1423,41 @@ export default function ChatScreen() {
                     }}
                   />
                 ) : null}
+                {!mine && message.status === 'failed' ? (
+                  <View style={{ marginTop: message.text ? 6 : 0 }}>
+                    <Text style={{ fontSize: 12, lineHeight: 17, color: colors.accent }}>
+                      {message.error ?? 'The reply failed.'}
+                    </Text>
+                    {retryRef.current?.placeholderId === message.id ? (
+                      <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel="Retry reply"
+                        onPress={() => void send(undefined, { retry: true })}
+                        style={{ marginTop: 6 }}
+                      >
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: colors.accent }}>Retry</Text>
+                      </Pressable>
+                    ) : null}
+                  </View>
+                ) : null}
+                {!mine && message.status === 'stopped' ? (
+                  <Text style={{ fontSize: 11, color: colors.muted, marginTop: message.text ? 4 : 0 }}>
+                    Stopped
+                  </Text>
+                ) : null}
               </View>
-              {mine ? null : (
-                <Text style={{ fontSize: 10, color: colors.muted, marginTop: 3, marginLeft: 4 }}>
-                  {formatRelative(message.at)}
-                </Text>
-              )}
+              <Text
+                style={{
+                  fontSize: 10,
+                  color: colors.muted,
+                  marginTop: 3,
+                  marginLeft: mine ? 0 : 4,
+                  marginRight: mine ? 4 : 0,
+                  textAlign: mine ? 'right' : 'left',
+                }}
+              >
+                {formatRelative(message.at)}
+              </Text>
             </View>
           );
         })}
@@ -1263,6 +1525,14 @@ export default function ChatScreen() {
           <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: space.md }}>
             <Ionicons name="alert-circle-outline" size={16} color={colors.accent} />
             <Text style={{ flex: 1, fontSize: 12, color: colors.text2, lineHeight: 17 }}>{error}</Text>
+            {retryRef.current ? (
+              <Text
+                onPress={() => void send(undefined, { retry: true })}
+                style={{ fontSize: 12, color: colors.accent, fontWeight: '600' }}
+              >
+                Retry
+              </Text>
+            ) : null}
             <Text
               onPress={() => setError(null)}
               style={{ fontSize: 12, color: colors.accent, fontWeight: '600' }}
@@ -1598,12 +1868,29 @@ export default function ChatScreen() {
         <Text style={{ fontSize: 13, color: colors.muted, lineHeight: 19 }}>
           Memory carries across sessions. Conversation context does not.
         </Text>
+        {renaming ? (
+          <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: space.md }}>
+            <TextInput
+              value={renaming.title}
+              onChangeText={(title) => setRenaming({ ...renaming, title })}
+              style={[styles.input, { flex: 1, color: colors.text, backgroundColor: colors.soft }]}
+              accessibilityLabel="Session name"
+              maxLength={60}
+            />
+            <Button label="Save" variant="primary" onPress={applyRename} />
+            <Button label="Cancel" onPress={() => setRenaming(null)} />
+          </View>
+        ) : null}
         <Button label="Start a new session" icon="add" variant="primary" onPress={newSession} style={{ marginTop: space.md }} />
         <View style={{ marginTop: space.md }}>
           {sessions.map((session) => {
             const active = session.id === sessionId;
             const sessionMsgs = (state.messages[agentId] ?? []).filter((item) => item.sessionId === session.id);
-            const fill = Math.min(1, estimateTokens(sessionMsgs) / CONTEXT_BUDGET);
+            const fill = Math.min(
+              1,
+              estimateTokens(sessionMsgs) /
+                contextAllowance(requestOverheadTokens(state, agent), modelContextWindow),
+            );
             return (
               <Pressable
                 key={session.id}
@@ -1653,6 +1940,22 @@ export default function ChatScreen() {
                     </View>
                   ) : null}
                 </View>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Rename ${session.title}`}
+                  onPress={() => setRenaming({ id: session.id, title: session.title })}
+                  style={{ padding: 6 }}
+                >
+                  <Ionicons name="pencil-outline" size={16} color={colors.muted} />
+                </Pressable>
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel={`Delete ${session.title}`}
+                  onPress={() => removeSession(session.id)}
+                  style={{ padding: 6 }}
+                >
+                  <Ionicons name="trash-outline" size={16} color={colors.accent} />
+                </Pressable>
               </Pressable>
             );
           })}

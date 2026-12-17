@@ -18,6 +18,7 @@ import {
 } from '../lib/actions';
 import { FileCover } from '../components/FileCover';
 import { Button, IconButton, SectionLabel, Sheet } from '../components/ui';
+import { DemoBanner } from '../components/DemoBanner';
 import type { RootStackParamList } from '../navigation';
 import { uid, slugify } from '../lib/id';
 
@@ -97,9 +98,16 @@ export default function WorkspaceScreen() {
     >
       <FileCover cover={file.cover} size={40} />
       <View style={{ flex: 1 }}>
-        <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }} numberOfLines={1}>
-          {file.name}
-        </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+          <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text, flexShrink: 1 }} numberOfLines={1}>
+            {file.name}
+          </Text>
+          {file.demo ? (
+            <View style={{ backgroundColor: colors.soft2, borderRadius: 99, paddingHorizontal: 6, paddingVertical: 1 }}>
+              <Text style={{ fontSize: 10, fontWeight: '600', color: colors.text2 }}>Demo</Text>
+            </View>
+          ) : null}
+        </View>
         <Text style={{ fontSize: 13, color: colors.muted, marginTop: 2 }} numberOfLines={1}>
           {pathFolder(filePath(file)) ? `${pathFolder(filePath(file))}/ · ` : ''}
           {file.owner} · {formatRelative(file.updatedAt)}
@@ -124,6 +132,7 @@ export default function WorkspaceScreen() {
       </View>
 
       <ScrollView contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.xl }}>
+        <DemoBanner />
         <View style={[styles.figures, { backgroundColor: colors.soft }]}>
           <View style={{ flex: 1 }}>
             <Text style={[styles.figureNum, { color: colors.text }]}>{state.files.length}</Text>

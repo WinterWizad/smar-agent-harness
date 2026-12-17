@@ -82,17 +82,30 @@ one non-streaming request. HTTP errors are mapped to human messages (401/403 →
 
 ### Context construction
 
-1. System prompt: agent name/role/tone, response-length rule, behavioural rules, and the
-   readable workspace (owned files, granted readFolders, and explicit/default shared
-   files per `readableFiles`), clipped to ~7 KB.
+1. System prompt: agent name/role/tone, response-length guidance, behavioural rules, and
+   the readable workspace (owned files, granted readFolders, and explicit/default shared
+   files per `readableFiles`) as a manifest of path/owner/size. Pinned files
+   (`agent.reads` plus the agent's own `context.md`/`expertise.md`) are inlined instead,
+   under a capped budget.
 2. The last 24 messages of the **active session** (cards summarised to one line each).
+   Assistant turns carry their persisted tool trace back to the model, so it remembers
+   what earlier turns actually ran.
 3. At most the two most recent user photos, attached as `image_url` content parts to the
    last user turn (only for vision-capable models).
+
+Request fields are chosen per model (`lib/modelProfile.ts`): the token field
+(`max_tokens` vs `max_completion_tokens`) and whether `temperature`/`top_p` are sent.
+Reasoning models keep their reasoning within a turn: captured from the stream and
+replayed on assistant tool-call messages. Structured details/opaque state (never the
+chain-of-thought text) is stored on the reply, capped, and replayed on later turns only
+to the provider/model that produced it. A reply cut off at the output limit is
+continued (up to two times) instead of being returned as complete, and truncated tool
+arguments are never executed.
 
 ### Tool loop
 
 Tools are offered as OpenAI function definitions. The loop is agentic: it keeps running
-until the model answers without a tool call, capped at `DEFAULT_MAX_ROUNDS = 12` per turn
+until the model answers without a tool call, capped at `DEFAULT_MAX_ROUNDS = 32` per turn
 (`streamReply({ maxRounds })` overrides it). When the cap is hit the agent says so and the
 user can tell it to continue.
 

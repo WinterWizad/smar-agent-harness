@@ -14,14 +14,19 @@ import { chromium } from 'playwright';
 
 const root = path.resolve(import.meta.dirname, '../..');
 const envFile = path.join(root, '.env.testing');
-const key = fs
-  .readFileSync(envFile, 'utf8')
-  .split(/\r?\n/)
-  .find((line) => line.startsWith('NVIDIA_API_KEY='))
-  ?.slice('NVIDIA_API_KEY='.length)
-  .trim();
+// CI provides the key through the environment (a repo secret); locally it is
+// read from the git-ignored .env.testing file. It is never logged.
+const fileKey = fs.existsSync(envFile)
+  ? fs
+      .readFileSync(envFile, 'utf8')
+      .split(/\r?\n/)
+      .find((line) => line.startsWith('NVIDIA_API_KEY='))
+      ?.slice('NVIDIA_API_KEY='.length)
+      .trim()
+  : undefined;
+const key = process.env.NVIDIA_API_KEY?.trim() || fileKey;
 if (!key) {
-  console.error('No NVIDIA_API_KEY in .env.testing');
+  console.error('No NVIDIA_API_KEY (set the env var or put it in .env.testing)');
   process.exit(2);
 }
 
@@ -126,8 +131,18 @@ try {
   await page.getByText('Save endpoint', { exact: true }).click();
   await page.waitForTimeout(500);
 
+  // --- pick the model under test (default: MiniMax M3.1 Flash on NIM)
+  const liveModel = process.env.LIVE_MODEL?.trim() || 'minimaxai/minimax-m3.1-flash';
+  await page.getByText('Model', { exact: true }).first().click();
+  await page.waitForTimeout(400);
+  await page.getByText('Add a custom model id', { exact: true }).click();
+  await page.waitForTimeout(300);
+  await page.getByPlaceholder('e.g. nvidia/new-model-id').fill(liveModel);
+  await page.getByText('Use model', { exact: true }).click();
+  await page.waitForTimeout(600);
+
   const settingsText = await page.evaluate(() => document.body.innerText);
-  console.log('model-defaulted:', settingsText.includes('nvidia/nemotron-3.5-super-vl-120b-a12b'));
+  console.log('model-selected:', settingsText.includes(liveModel));
   await shot('01-settings-configured');
 
   // --- real chat reply

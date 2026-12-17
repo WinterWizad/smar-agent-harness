@@ -1,0 +1,78 @@
+name: live-test
+
+# Real-model end-to-end test through the app UI on the Expo web harness.
+# Needs the NVIDIA_API_KEY repo secret (Settings > Secrets and variables >
+# Actions, or: gh secret set NVIDIA_API_KEY). Manual only, so it does not
+# spend NIM credits on every push.
+#
+# The key is injected as an env var, typed into the app by the script like a
+# user would, and never printed (see mobile/scripts/live-test.mjs).
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: live-test-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  live-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: mobile/package-lock.json
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+
+      # live-test.mjs drives the app at http://localhost:8081.
+      - name: Start Expo web server
+        run: |
+          nohup npx expo start --web --port 8081 > expo-web.log 2>&1 &
+          echo $! > expo-web.pid
+          for i in $(seq 1 120); do
+            if curl -sf http://localhost:8081 > /dev/null; then
+              echo "web server ready"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "web server did not start in time"
+          cat expo-web.log
+          exit 1
+
+      - name: Run live NVIDIA test
+        env:
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          CI: '1'
+        run: npm run live:test
+
+      - name: Upload test screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-test-artifacts
+          path: |
+            mobile/expo-web.log
+            ${{ runner.temp }}/smar-live
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Stop Expo web server
+        if: always()
+        run: kill "$(cat expo-web.pid)" 2>/dev/null || true

@@ -30,8 +30,19 @@ export async function loadSnapshot(): Promise<AppState | null> {
   try {
     const raw = await AsyncStorage.getItem(STATE_KEY);
     if (!raw) return null;
-    const parsed: unknown = JSON.parse(raw);
-    if (!isAppState(parsed)) return null;
+    let parsed: unknown;
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      // Corrupt or truncated save: keep the raw text in the backup key so a
+      // later fix or export can still recover it, then fall back to seed data.
+      await AsyncStorage.setItem(STATE_BACKUP_KEY, raw).catch(() => undefined);
+      return null;
+    }
+    if (!isAppState(parsed)) {
+      await AsyncStorage.setItem(STATE_BACKUP_KEY, raw).catch(() => undefined);
+      return null;
+    }
     if (parsed.version !== SNAPSHOT_VERSION) {
       // Keep the raw snapshot so a bad migration never means data loss.
       await AsyncStorage.setItem(STATE_BACKUP_KEY, raw);
@@ -74,11 +85,12 @@ export async function loadApiKeys(): Promise<ApiKeyMap> {
   }
 }
 
-export async function saveApiKeys(keys: ApiKeyMap): Promise<void> {
+export async function saveApiKeys(keys: ApiKeyMap): Promise<boolean> {
   try {
     await SecureStore.setItemAsync(KEYS_KEY, JSON.stringify(keys));
+    return true;
   } catch {
-    // ignore
+    return false;
   }
 }
 
@@ -104,11 +116,12 @@ export async function loadMcpSecrets(): Promise<McpSecretMap> {
   }
 }
 
-export async function saveMcpSecrets(secrets: McpSecretMap): Promise<void> {
+export async function saveMcpSecrets(secrets: McpSecretMap): Promise<boolean> {
   try {
     await SecureStore.setItemAsync(MCP_SECRETS_KEY, JSON.stringify(secrets));
+    return true;
   } catch {
-    // ignore
+    return false;
   }
 }
 

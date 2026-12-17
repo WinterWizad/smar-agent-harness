@@ -77,6 +77,15 @@ export function providerById(id: ProviderId): ProviderDef {
   return PROVIDERS.find((p) => p.id === id) ?? PROVIDERS[0];
 }
 
+/** Loose check for photo-capable models; used only to warn before sending a photo. */
+export function likelyVisionModel(model: string): boolean {
+  const name = (model || '').toLowerCase();
+  if (!name) return false;
+  return /(vision|(^|[-_/])vl([-_/]|$)|llava|gpt-4o|gpt-4\.1|gpt-5|gemini|claude-3|claude-4|claude-sonnet|claude-opus|pixtral|internvl|qwen.*vl)/.test(
+    name,
+  );
+}
+
 export const DEFAULT_PROVIDER: ProviderId = 'nvidia';
 export const DEFAULT_BASE_URL = providerById(DEFAULT_PROVIDER).baseUrl;
 export const DEFAULT_MODEL = providerById(DEFAULT_PROVIDER).models[0];

@@ -138,6 +138,27 @@ export function removeWorkspaceFile(state: AppState, fileId: string): WorkspaceF
   return target;
 }
 
+const AUDIT_LIMIT = 100;
+
+/** Records a permission/agent change so the user can review it in Settings. */
+export function pushAudit(
+  state: AppState,
+  actor: Pick<Agent, 'id' | 'name'>,
+  action: NonNullable<AppState['auditLog']>[number]['action'],
+  summary: string,
+): void {
+  const list = (state.auditLog ??= []);
+  list.push({
+    id: uid('audit'),
+    at: Date.now(),
+    actorId: actor.id,
+    actorName: actor.name,
+    action,
+    summary: summary.replace(/\s+/g, ' ').slice(0, 300),
+  });
+  if (list.length > AUDIT_LIMIT) list.splice(0, list.length - AUDIT_LIMIT);
+}
+
 export function lastMessage(state: AppState, agentId: string): Message | undefined {
   const messages = state.messages[agentId];
   return messages && messages.length ? messages[messages.length - 1] : undefined;
@@ -351,6 +372,7 @@ export function createAgentFromDraft(state: AppState, draft: Draft): Agent {
     type: 'agent',
     memory: 0,
     memoryMode: 'workspace',
+    photoInput: draft.tools.includes('Photo input'),
     createdAt: Date.now(),
   };
   state.agents.push(agent);
@@ -540,6 +562,68 @@ export function deleteAgent(state: AppState, agentId: string): void {
     const next = state.agents.find((agent) => agent.type === 'agent');
     state.settings.defaultAgent = next?.id ?? 'builder';
   }
+}
+
+/** True while any seed/demo item is still in the workspace. */
+export function hasDemoData(state: AppState): boolean {
+  return (
+    state.agents.some((agent) => agent.demo) ||
+    state.files.some((file) => file.demo) ||
+    Object.values(state.sessions).some((list) => (list ?? []).some((session) => session.demo)) ||
+    Object.values(state.messages).some((list) => (list ?? []).some((message) => message.demo))
+  );
+}
+
+/**
+ * Removes only seed/demo content. Real agents, files and messages stay.
+ * A demo session that already holds a real message is kept and unmarked,
+ * so clearing demo data never deletes something the user wrote.
+ */
+export function clearDemoData(state: AppState): void {
+  const demoAgentIds = new Set(state.agents.filter((agent) => agent.demo).map((agent) => agent.id));
+  state.agents = state.agents.filter((agent) => !agent.demo);
+  state.files = state.files.filter((file) => !file.demo);
+  demoAgentIds.forEach((id) => {
+    delete state.messages[id];
+    delete state.sessions[id];
+    delete state.activeSessions[id];
+    delete state.settings.agentModels[id];
+  });
+  state.mcpServers?.forEach((server) => {
+    server.agentIds = server.agentIds.filter((id) => !demoAgentIds.has(id));
+  });
+  if (demoAgentIds.has(state.settings.defaultAgent)) {
+    state.settings.defaultAgent = 'builder';
+  }
+  state.agents.forEach((agent) => {
+    const keptMessages = (state.messages[agent.id] ?? []).filter((message) => !message.demo);
+    state.messages[agent.id] = keptMessages;
+    const sessions = state.sessions[agent.id] ?? [];
+    const keptSessions = sessions.filter((session) => {
+      if (!session.demo) return true;
+      const hasRealMessage = keptMessages.some((message) => message.sessionId === session.id);
+      if (!hasRealMessage) return false;
+      session.demo = undefined;
+      if (session.title === 'First builds') session.title = 'Chat';
+      return true;
+    });
+    state.sessions[agent.id] = keptSessions;
+    if (!keptSessions.length) {
+      const session = {
+        id: uid('sess'),
+        title: 'New session',
+        createdAt: Date.now(),
+        updatedAt: Date.now(),
+      };
+      state.sessions[agent.id] = [session];
+      state.activeSessions[agent.id] = session.id;
+    } else if (!keptSessions.some((session) => session.id === state.activeSessions[agent.id])) {
+      state.activeSessions[agent.id] = keptSessions[0].id;
+    }
+    agent.memory = filesForAgent(state, agent.id).length;
+  });
+  const builder = agentById(state, 'builder');
+  if (builder) builder.unread = 0;
 }
 
 export function saveDraftToState(state: AppState, draft: Draft): Agent {

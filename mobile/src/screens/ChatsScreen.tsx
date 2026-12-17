@@ -20,6 +20,7 @@ import { isConfigured } from '../services/llm';
 import { TEMPLATES } from '../data/seed';
 import type { Agent } from '../types';
 import { Avatar, Button, Core, IconButton, SectionLabel } from '../components/ui';
+import { DemoBanner } from '../components/DemoBanner';
 import { ENGRAVED, WATCH, WatchCrownButton, WatchReadout, WatchStrap } from '../components/DeviceChrome';
 import { DeviceDial } from '../components/DeviceDial';
 import type { RootStackParamList } from '../navigation';
@@ -304,6 +305,7 @@ export default function ChatsScreen() {
         contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.xl }}
         keyboardShouldPersistTaps="handled"
       >
+        <DemoBanner />
         <View style={[styles.hero, { backgroundColor: colors.soft }]}>
           <Pressable
             onPress={() => openChat('builder')}
@@ -372,9 +374,16 @@ export default function ChatsScreen() {
                 <Avatar agent={agent} size={44} />
               </View>
               <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 16, fontWeight: '600', color: colors.text }} numberOfLines={1}>
-                  {agent.name}
-                </Text>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                  <Text style={{ fontSize: 16, fontWeight: '600', color: colors.text, flexShrink: 1 }} numberOfLines={1}>
+                    {agent.name}
+                  </Text>
+                  {agent.demo ? (
+                    <View style={{ backgroundColor: colors.soft2, borderRadius: 99, paddingHorizontal: 6, paddingVertical: 1 }}>
+                      <Text style={{ fontSize: 10, fontWeight: '600', color: colors.text2 }}>Demo</Text>
+                    </View>
+                  ) : null}
+                </View>
                 <Text style={{ fontSize: 14, color: colors.muted, marginTop: 2 }} numberOfLines={1}>
                   {previewFor(state, agent.id)}
                 </Text>

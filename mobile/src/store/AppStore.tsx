@@ -11,6 +11,7 @@ import { AppState as NativeAppState } from 'react-native';
 import type { AppState, Message, ProviderId, Settings } from '../types';
 import { createSeedState, SNAPSHOT_VERSION } from '../data/seed';
 import { setSoundEnabled } from '../services/sound';
+import { cancelAllReminders, rescheduleReminders } from '../services/notifications';
 import { clearWorkspaceFiles } from '../services/tools';
 import { registerScheduler } from '../services/scheduler';
 import { clearChatPhotos } from '../lib/photoStore';
@@ -42,6 +43,8 @@ interface StoreValue {
   setApiKey: (provider: ProviderId, key: string) => void;
   showToast: (message: string) => void;
   resetAll: () => Promise<void>;
+  /** Replaces all data with a validated backup and reschedules its reminders. */
+  importSnapshot: (incoming: AppState) => Promise<void>;
 }
 
 const StoreContext = createContext<StoreValue | null>(null);
@@ -53,6 +56,7 @@ function clone(state: AppState): AppState {
 /** Older snapshots may predate fields; fill them in without discarding data. */
 function normalize(state: AppState): AppState {
   const seed = createSeedState();
+  const fromVersion = state.version ?? 1;
   const normalized: AppState = {
     ...seed,
     ...state,
@@ -63,6 +67,8 @@ function normalize(state: AppState): AppState {
     dismissedCards: state.dismissedCards ?? [],
     mcpServers: state.mcpServers ?? [],
     scheduledJobs: state.scheduledJobs ?? [],
+    reminders: state.reminders ?? [],
+    auditLog: state.auditLog ?? [],
     agents: state.agents.map((agent) => ({
       ...agent,
       // Senku (the builder) is a general agent that runs tools, so it needs
@@ -112,6 +118,32 @@ function normalize(state: AppState): AppState {
     sessions: state.sessions ?? {},
     activeSessions: state.activeSessions ?? {},
   };
+
+  // Snapshots saved before v3 have no demo flags on seed items. Mark the
+  // known seed ids once so the demo banner and clear action work for
+  // existing installs too. Real user items have other ids and stay unmarked.
+  if (fromVersion < 3) {
+    const demoAgents = new Set(['fashion', 'trip', 'fitness']);
+    const demoFiles = new Set(['style-profile', 'measurements', 'wardrobe', 'profile', 'trip-notes', 'pantry']);
+    const demoSessions = new Set(['sess-builder-1', 'sess-fashion-1', 'sess-trip-1', 'sess-fitness-1']);
+    const demoMessages = new Set(['b1', 'b2', 'b3', 'b4', 'b5', 'b6', 'f1', 'f2', 'f3', 'f4', 'f5', 'f6', 'f7', 't1', 't2', 't3', 'g1', 'g2', 'g3']);
+    normalized.agents.forEach((agent) => {
+      if (demoAgents.has(agent.id)) agent.demo = true;
+    });
+    normalized.files.forEach((file) => {
+      if (demoFiles.has(file.id)) file.demo = true;
+    });
+    Object.values(normalized.sessions).forEach((list) => {
+      (list ?? []).forEach((session) => {
+        if (demoSessions.has(session.id)) session.demo = true;
+      });
+    });
+    Object.values(normalized.messages).forEach((list) => {
+      (list ?? []).forEach((message) => {
+        if (demoMessages.has(message.id)) message.demo = true;
+      });
+    });
+  }
 
   normalized.agents.forEach((agent) => {    if (!normalized.sessions[agent.id]?.length) {
       const session = {
@@ -169,10 +201,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   // Keep the sound module's gate in sync with the persisted setting
-  // (covers boot load, toggle changes, and reset-to-seed).
+  // (covers boot load, toggle changes, and reset-to-seed). Mute all sounds
+  // wins over every other sound switch.
   useEffect(() => {
-    setSoundEnabled(state.settings.soundEnabled ?? true);
-  }, [state.settings.soundEnabled]);
+    setSoundEnabled((state.settings.soundEnabled ?? true) && !(state.settings.muteAll ?? false));
+  }, [state.settings.soundEnabled, state.settings.muteAll]);
 
   // Hand the daily-jobs worker to the OS once the state is loaded.
   useEffect(() => {
@@ -225,7 +258,14 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         const current = list[index];
         const nextMessage = { ...current };
         patch(nextMessage);
-        if (nextMessage.text === current.text && nextMessage.kind === current.kind) {
+        if (
+          nextMessage.text === current.text &&
+          nextMessage.kind === current.kind &&
+          nextMessage.status === current.status &&
+          nextMessage.error === current.error &&
+          nextMessage.card === current.card &&
+          nextMessage.attachments === current.attachments
+        ) {
           return previous;
         }
         const nextList = list.slice();
@@ -257,7 +297,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         const next = { ...previous };
         if (key.trim()) next[provider] = key.trim();
         else delete next[provider];
-        void saveApiKeys(next);
+        void saveApiKeys(next).then((ok) => {
+          if (!ok) showToast('Could not store the key securely on this device');
+        });
         return next;
       });
       showToast(key.trim() ? 'Key saved to this device' : 'Key removed');
@@ -271,7 +313,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
         const next = { ...previous };
         if (secret.trim()) next[serverId] = secret.trim();
         else delete next[serverId];
-        void saveMcpSecrets(next);
+        void saveMcpSecrets(next).then((ok) => {
+          if (!ok) showToast('Could not store the server token securely on this device');
+        });
         return next;
       });
       showToast(secret.trim() ? 'Server token saved to this device' : 'Server token removed');
@@ -279,8 +323,28 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     [showToast],
   );
 
+  const importSnapshot = useCallback(
+    async (incoming: AppState) => {
+      const next = normalize(incoming);
+      // OS reminder ids belong to the old install/device. Cancel what this
+      // phone has and rebuild the imported reminders so they really fire.
+      const { restored, skipped } = await rescheduleReminders(
+        next.reminders ?? [],
+        next.settings.muteAll ?? false,
+      );
+      next.reminders = restored;
+      setState(next);
+      showToast(
+        skipped
+          ? `Backup restored; ${skipped} reminder${skipped === 1 ? '' : 's'} could not be scheduled`
+          : 'Backup restored',
+      );
+    },
+    [showToast],
+  );
+
   const resetAll = useCallback(async () => {
-    await Promise.all([clearSnapshot(), clearApiKeys(), clearMcpSecrets()]);
+    await Promise.all([clearSnapshot(), clearApiKeys(), clearMcpSecrets(), cancelAllReminders()]);
     // Metadata alone is not a reset: downloaded bytes and chat photos would
     // stay on disk forever with no entry pointing at them.
     clearWorkspaceFiles();
@@ -305,8 +369,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       setApiKey,
       showToast,
       resetAll,
+      importSnapshot,
     }),
-    [state, ready, apiKeys, mcpSecrets, toastMessage, update, patchMessage, setSetting, setApiKey, setMcpSecret, showToast, resetAll],
+    [state, ready, apiKeys, mcpSecrets, toastMessage, update, patchMessage, setSetting, setApiKey, setMcpSecret, showToast, resetAll, importSnapshot],
   );
 
   return <StoreContext.Provider value={value}>{children}</StoreContext.Provider>;
