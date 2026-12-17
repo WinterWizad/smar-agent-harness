@@ -252,6 +252,8 @@ export const MAX_REASONING_STATE_CHARS = 16000;
 export const MAX_TOOL_EXCHANGES = 8;
 /** Per result kept inside a structured exchange. */
 const TOOL_EXCHANGE_RESULT_CHARS = 2000;
+/** Longest tool arguments kept for replay (they must remain valid JSON). */
+const TOOL_EXCHANGE_ARGUMENTS_CHARS = 2000;
 /**
  * Tools that only inspect state. Consecutive calls of these run together;
  * anything else (writes, deletes, downloads, agent changes) stays ordered.
@@ -508,6 +510,13 @@ function historyToApi(history: Message[], target?: { provider: string; model: st
     if (hasExchanges) {
       const prefix = `h_${message.id}`;
       message.toolMessages!.slice(-MAX_TOOL_EXCHANGES).forEach((entry, index) => {
+        // Defensive: old snapshots stored truncated arguments, which the
+        // provider rejects. Skip such an exchange instead of breaking the turn.
+        try {
+          JSON.parse(entry.arguments || '{}');
+        } catch {
+          return;
+        }
         const id = `${prefix}_${index}`;
         messages.push({
           role: 'assistant',
@@ -977,8 +986,17 @@ export async function streamReply(params: {
   /** Structured exchange, capped so one turn cannot bloat the snapshot. */
   const pushExchange = (call: ToolCall, result: string) => {
     const clipped = result.slice(0, TOOL_EXCHANGE_RESULT_CHARS);
+    // Arguments must stay valid JSON: a truncated string is rejected by the
+    // provider on replay. Skip the structured entry when it is too long - the
+    // text trace still covers it.
+    if (call.arguments.length > TOOL_EXCHANGE_ARGUMENTS_CHARS) return;
+    try {
+      JSON.parse(call.arguments || '{}');
+    } catch {
+      return;
+    }
     if (exchanges.length >= MAX_TOOL_EXCHANGES || exchangeChars + clipped.length > MAX_TRACE_CHARS * 2) return;
-    exchanges.push({ id: call.id, name: call.name, arguments: call.arguments.slice(0, 500), result: clipped });
+    exchanges.push({ id: call.id, name: call.name, arguments: call.arguments || '{}', result: clipped });
     exchangeChars += clipped.length;
   };
   // Structured reasoning only (details/opaque), capped: the text itself is
@@ -1024,7 +1042,13 @@ export async function streamReply(params: {
       const message = (error as Error)?.message ?? '';
       const status = (error as LlmError)?.status;
       const toolRejected =
-        tools && (status === 400 || status === 422) && /tool|function/i.test(message);
+        tools &&
+        (status === 400 || status === 422) &&
+        /tool|function/i.test(message) &&
+        // A bad message in the history (e.g. invalid tool_call arguments) is
+        // not "this provider does not support tools" - retrying without the
+        // tool definitions would not fix it.
+        !/messages\[\d+\]/i.test(message);
       if (toolRejected) {
         tools = undefined;
         onNotice?.('This provider rejected tool definitions. Tools were turned off for this turn, so no action can run; the reply is plain chat.');

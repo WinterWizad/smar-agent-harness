@@ -928,6 +928,28 @@ async function main() {
         },
       ]);
       assert.ok(withStructured > plain, 'structured exchanges count toward the context estimate');
+
+      // Old snapshots may carry truncated (invalid JSON) arguments: the
+      // exchange must be skipped, not sent and rejected by the provider.
+      const brokenHistory: Message[] = [
+        { id: 'u9', from: 'me', kind: 'text', text: 'Again', at: Date.now(), sessionId: 's9' },
+        {
+          id: 'a9',
+          from: 'agent',
+          kind: 'text',
+          text: 'Earlier.',
+          toolMessages: [{ id: 't9', name: 'search_workspace', arguments: '{"query":"foo', result: 'x' }],
+          at: Date.now(),
+          sessionId: 's9',
+        },
+        { id: 'u10', from: 'me', kind: 'text', text: 'And now?', at: Date.now(), sessionId: 's9' },
+      ];
+      await streamReply({ state: liveState, keys: {}, agent: chatAgent, history: brokenHistory, onDelta: () => {} });
+      const brokenReplay = requests.at(-1).messages;
+      assert.ok(
+        !brokenReplay.some((message: any) => message.role === 'tool' || message.tool_calls?.length),
+        'invalid persisted tool arguments are skipped on replay',
+      );
       console.log('TRACE CHECKS OK');
     } finally {
       fake.close();
