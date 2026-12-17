@@ -20,6 +20,12 @@ export interface Agent {
   /** Optional per-agent model override. */
   model?: string;
   /**
+   * Working mode enforced by the tool runner: plan = inspect only,
+   * build = normal rules, auto = act without per-save approval (deletes still
+   * confirm, folder confinement unchanged). Default: build.
+   */
+  mode?: 'plan' | 'build' | 'auto';
+  /**
    * Workspace files this agent loads, beyond the ones it owns. Undefined means
    * the default: every root-level shared file. An explicit array replaces
    * that default — the agent then loads only its owned files, this list,

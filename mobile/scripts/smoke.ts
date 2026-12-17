@@ -1400,6 +1400,57 @@ async function main() {
     console.log('PHOTO-WORKSPACE CHECKS OK');
   }
 
+  // PLAN/BUILD/AUTO modes are enforced in the runner, not the prompt.
+  {
+    const modeState = createSeedState();
+    const modeAgent = modeState.agents.find((item) => item.id === 'fashion')!;
+    modeAgent.mode = 'plan';
+    const planRunner = createToolRunner({
+      state: modeState,
+      agent: modeAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+    const refused = await planRunner.run({
+      id: 'p1',
+      name: 'write_workspace_file',
+      arguments: JSON.stringify({ name: 'plan.md', rows: [['a', 'b']] }),
+    });
+    assert.equal(refused.step.ok, false);
+    assert.match(refused.content, /Tool error \(blocked\)/);
+    assert.match(refused.content, /PLAN mode/);
+    assert.ok(!fileAtPath(modeState, 'fashion/plan.md'), 'PLAN mode wrote nothing');
+    const read = await planRunner.run({ id: 'p2', name: 'list_workspace', arguments: '{}' });
+    assert.equal(read.step.ok, true, 'reads still work in PLAN mode');
+
+    modeAgent.mode = 'auto';
+    const autoRunner = createToolRunner({
+      state: modeState,
+      agent: modeAgent,
+      // Deliberately restrictive caller: AUTO overrides the save gates.
+      allowWrites: false,
+      confirmWrites: true,
+      suggestSave: () => {},
+      suggestDelete: () => {},
+    });
+    const autoWrite = await autoRunner.run({
+      id: 'p3',
+      name: 'write_workspace_file',
+      arguments: JSON.stringify({ name: 'auto.md', rows: [['a', 'b']] }),
+    });
+    assert.equal(autoWrite.step.ok, true, autoWrite.content);
+    assert.ok(fileAtPath(modeState, 'fashion/auto.md'), 'AUTO writes without the approval card');
+    const autoDelete = await autoRunner.run({
+      id: 'p4',
+      name: 'delete_workspace_file',
+      arguments: JSON.stringify({ path: 'fashion/auto.md' }),
+    });
+    assert.match(autoDelete.content, /confirmation card/i);
+    assert.ok(fileAtPath(modeState, 'fashion/auto.md'), 'AUTO never deletes inline');
+    console.log('MODE CHECKS OK');
+  }
+
   // Clearing memory deletes only files owned by that agent.
   const removed = clearAgentMemory(state, agent.id);
   assert.ok(removed >= 1);

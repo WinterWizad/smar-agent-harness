@@ -30,8 +30,12 @@ order: G0 → G5, then the separate capability track G6.
       Phase 1 first item: a photo picked in chat is copied into `<folder>/photos/` as a
       binary workspace entry (bytes on disk, metadata in state), deduplicated by
       attachment id, so agents can look at it later with view_workspace_image.
+      Modes: per-agent PLAN/BUILD/AUTO enforced in `createToolRunner` (PLAN refuses every
+      mutating tool incl. effectful MCP; AUTO skips per-save approval but deletes still
+      confirm and folder confinement is unchanged), settable from the agent sheet and by
+      Senku via `update_agent`.
       Open: EAS project link (needs `eas login` / `eas init`), remaining device APIs
-      (calendar, intents, clipboard), modes/delegation, verification loop.
+      (calendar, intents, clipboard), delegation, verification loop.
 
 Gate for every item: `npm run typecheck`, `npm run smoke`, `npm run compaction:test`
 (where relevant) stay green, plus the new checks listed for that item.
@@ -386,7 +390,10 @@ examples of SMAR and OpenCode answers for the same prompt/model.
   android-apk run 50023289860 on the runner: success (release APK built and uploaded);
   typecheck + smoke green. Phase 1: `npm run smoke` → `PHOTO-WORKSPACE CHECKS OK` (a
   picked photo becomes `fashion/photos/photo-att-1.jpg` as a binary workspace entry;
-  re-sending the same attachment does not duplicate it; no URI → nothing filed).
+  re-sending the same attachment does not duplicate it; no URI → nothing filed) and
+  `MODE CHECKS OK` (PLAN refuses a write and writes nothing while reads still work;
+  AUTO saves with writes off + confirmation on, but a delete still only shows the
+  confirmation card).
   The EAS project link needs `eas login`/`eas init` (user).
 - G5: _done_ - 2026-12-17 `npm run smoke` → `TOOL-SCHEDULING CHECKS OK` (two read-only
   calls overlap in one round; two writes never overlap and keep call order),

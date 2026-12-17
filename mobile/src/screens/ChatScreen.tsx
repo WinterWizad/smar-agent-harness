@@ -1752,6 +1752,26 @@ export default function ChatScreen() {
           }}
         />
 
+        <SectionLabel>Working mode</SectionLabel>
+        <Text style={{ fontSize: 13, color: colors.muted, marginBottom: 8 }}>
+          Enforced by the harness, not the prompt. Plan only inspects; Auto still confirms deletes and cannot write outside its folder.
+        </Text>
+        <PanelChoice
+          colors={colors}
+          options={[
+            { value: 'plan', label: 'Plan', note: 'Inspect only, no changes' },
+            { value: 'build', label: 'Build', note: 'Normal rules and approvals' },
+            { value: 'auto', label: 'Auto', note: 'Acts without per-save approval' },
+          ]}
+          value={agent.mode ?? 'build'}
+          onChange={(value) => {
+            update((draft) => {
+              const target = draft.agents.find((item) => item.id === agentId);
+              if (target) target.mode = value as NonNullable<typeof target.mode>;
+            });
+          }}
+        />
+
         <SectionLabel>Files it loads</SectionLabel>
         <Text style={{ fontSize: 13, color: colors.muted, marginBottom: 6 }}>
           Files this agent owns are always loaded. Shared files are opt-in. Tapping a file here replaces the default shared reading; use the folders below to grant a whole folder instead.

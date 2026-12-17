@@ -101,6 +101,30 @@ const MAX_FETCH_CHARS = 8000;
 const MAX_TOOL_CHARS = 4000;
 /** Largest page read_workspace_file returns when asked for more. */
 const MAX_READ_CHARS = 20000;
+/**
+ * Tools that change something. PLAN mode refuses all of them (MCP tools are
+ * judged by their readOnlyHint instead). draft_agent is absent on purpose: it
+ * only renders a card.
+ */
+const MUTATING_TOOLS = new Set([
+  'write_workspace_file',
+  'move_workspace_file',
+  'copy_workspace_file',
+  'delete_workspace_file',
+  'append_workspace_log',
+  'update_self',
+  'download_file',
+  'update_agent',
+  'add_mcp_server',
+  'set_mcp_access',
+  'test_mcp_server',
+  'remove_mcp_server',
+  'send_notification',
+  'schedule_reminder',
+  'schedule_daily_job',
+  'cancel_scheduled_job',
+  'update_scheduled_job',
+]);
 const MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const DOWNLOAD_MIME = /^(image\/(png|jpe?g|gif|webp)|application\/(pdf|json)|text\/(plain|csv|markdown))/i;
@@ -404,6 +428,12 @@ const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
             type: 'string',
             enum: ['workspace', 'ask', 'off'],
             description: 'workspace = read and write; ask = show a save card; off = no workspace access',
+          },
+          mode: {
+            type: 'string',
+            enum: ['plan', 'build', 'auto'],
+            description:
+              'Working mode enforced by the runner: plan = inspect only; build = normal rules; auto = act without per-save approval (deletes still confirm).',
           },
           model: {
             type: 'string',
@@ -899,9 +929,6 @@ export function createToolRunner(params: {
   const {
     state,
     agent,
-    allowWrites,
-    confirmWrites,
-    allowExternalWrites = allowWrites,
     suggestSave,
     suggestDelete,
     deleteMode,
@@ -910,6 +937,13 @@ export function createToolRunner(params: {
     mcpSecrets,
     onMcpChanged,
   } = params;
+  const mode = agent.mode ?? 'build';
+  // Enforced here, not in the prompt: AUTO acts without per-save approval
+  // (deletes still show a card, folder confinement is unchanged); PLAN only
+  // inspects.
+  const allowWrites = mode === 'auto' ? true : params.allowWrites;
+  const confirmWrites = mode === 'auto' ? false : params.confirmWrites;
+  const allowExternalWrites = params.allowExternalWrites ?? allowWrites;
   const mcpServers: McpServerConfig[] = state.mcpServers ?? (state.mcpServers = []);
   const seenCalls = new Map<string, number>();
   const canUseServer = (cfg: McpServerConfig) =>
@@ -958,6 +992,23 @@ export function createToolRunner(params: {
         ),
         step: { name: call.name, label: 'Invalid arguments', ok: false },
       };
+    }
+
+    if (mode === 'plan') {
+      const parsed = call.name.startsWith('mcp__') ? parseMcpToolName(call.name) : null;
+      const cfg = parsed ? mcpServers.find((item) => item.id === parsed.serverId) : undefined;
+      const cached = parsed && cfg ? findCachedTool(cfg, parsed.tool) : undefined;
+      const mutates = MUTATING_TOOLS.has(call.name) || (parsed !== null && cached?.readOnlyHint !== true);
+      if (mutates) {
+        return {
+          content: toolError(
+            'blocked',
+            `PLAN mode: "${call.name}" changes something, so it was not run.`,
+            'Inspect with read-only tools; switch this agent to BUILD or AUTO mode to act.',
+          ),
+          step: { name: call.name, label: 'Blocked in PLAN mode', ok: false },
+        };
+      }
     }
 
     // Stop loops: an identical call in the same turn returns the previous result
@@ -1627,6 +1678,10 @@ export function createToolRunner(params: {
         if (['workspace', 'ask', 'off'].includes(String(args.memoryMode))) {
           target.memoryMode = args.memoryMode as MemoryMode;
           changes.push(`memory: ${target.memoryMode}`);
+        }
+        if (['plan', 'build', 'auto'].includes(String(args.mode))) {
+          target.mode = args.mode as Agent['mode'];
+          changes.push(`mode: ${target.mode}`);
         }
         if (typeof args.model === 'string') {
           const model = args.model.trim();
