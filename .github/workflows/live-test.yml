@@ -59,6 +59,7 @@ jobs:
       - name: Run live NVIDIA test
         env:
           NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          SMAR_LIVE_OUT: ${{ runner.temp }}/smar-live
           CI: '1'
         run: npm run live:test
 

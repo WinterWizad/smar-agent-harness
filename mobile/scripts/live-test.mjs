@@ -30,7 +30,7 @@ if (!key) {
   process.exit(2);
 }
 
-const outDir = path.join(os.tmpdir(), 'smar-live');
+const outDir = process.env.SMAR_LIVE_OUT ?? path.join(os.tmpdir(), 'smar-live');
 fs.mkdirSync(outDir, { recursive: true });
 
 const CORS = {
@@ -193,6 +193,7 @@ try {
   const toolText = await page.evaluate(() => document.body.innerText);
   console.log('tool-activity:', toolText.includes('TOOL ACTIVITY'));
   console.log('palette-answered:', /muted|olive|oat|slate/i.test(toolText.split('Use your workspace tools').pop() ?? ''));
+  console.log('tool-excerpt:', JSON.stringify(toolText.slice(-800)));
 
   // --- real network tool (api.github.com allows browser CORS)
   await page
@@ -204,6 +205,7 @@ try {
   await shot('05-live-fetch');
   const fetchText = await page.evaluate(() => document.body.innerText);
   console.log('fetch-tool:', fetchText.includes('Fetched jsonplaceholder.typicode.com'));
+  console.log('fetch-excerpt:', JSON.stringify(fetchText.slice(-600)));
 
   // --- approve the model-generated draft
   await page.getByLabel('Back to chats').click();
@@ -226,6 +228,7 @@ try {
   await shot('07-live-memory');
   const memoryText = await page.evaluate(() => document.body.innerText);
   console.log('memory-saved:', memoryText.includes('SAVED TO WORKSPACE') || memoryText.includes('Updated reading-tracker/reading-list.md'));
+  console.log('memory-excerpt:', JSON.stringify(memoryText.slice(-600)));
 
   console.log('errors:', errors.length ? JSON.stringify(errors.slice(0, 4), null, 1) : 'none');
 } catch (error) {
