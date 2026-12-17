@@ -1451,6 +1451,59 @@ async function main() {
     console.log('MODE CHECKS OK');
   }
 
+  // Delegation: Senku-only, bounded, and depth-1 (no delegation tool inside).
+  {
+    const delegateState = createSeedState();
+    const senku = delegateState.agents.find((item) => item.id === 'builder')!;
+    const calls: Array<{ agentId: string; task: string }> = [];
+    const senkuRunner = createToolRunner({
+      state: delegateState,
+      agent: senku,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      manageAgents: true,
+      delegate: async (input) => {
+        calls.push(input);
+        return {
+          content: '[Fashion Helper finished]\nPalette is muted neutrals.',
+          step: { name: 'delegate_task', label: 'Delegated to Fashion Helper', ok: true },
+        };
+      },
+    });
+    assert.ok(senkuRunner.definitions.some((def) => def.function.name === 'delegate_task'), 'Senku can delegate');
+    const delegated = await senkuRunner.run({
+      id: 'd1',
+      name: 'delegate_task',
+      arguments: JSON.stringify({ agent: 'Fashion Helper', task: 'What palette suits me?' }),
+    });
+    assert.equal(delegated.step.ok, true);
+    assert.match(delegated.content, /muted neutrals/);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].agentId, 'fashion');
+    assert.equal(calls[0].task, 'What palette suits me?');
+
+    const self = await senkuRunner.run({
+      id: 'd2',
+      name: 'delegate_task',
+      arguments: JSON.stringify({ agent: 'builder', task: 'x' }),
+    });
+    assert.equal(self.step.ok, false, 'self-delegation refused');
+
+    const ordinary = createToolRunner({
+      state: delegateState,
+      agent: delegateState.agents.find((item) => item.id === 'fashion')!,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+    assert.ok(
+      !ordinary.definitions.some((def) => def.function.name === 'delegate_task'),
+      'ordinary agents cannot delegate',
+    );
+    console.log('DELEGATION CHECKS OK');
+  }
+
   // Clearing memory deletes only files owned by that agent.
   const removed = clearAgentMemory(state, agent.id);
   assert.ok(removed >= 1);

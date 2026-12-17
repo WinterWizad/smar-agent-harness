@@ -496,6 +496,27 @@ const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
       },
     },
   },
+  {
+    type: 'function',
+    function: {
+      name: 'delegate_task',
+      description:
+        'Hand ONE bounded subtask to an existing agent and get its result back. The agent runs with its own role, memory and folder rules (sequentially - you wait for it), and its reply is shown as a card in this chat. Use it when another agent is the specialist; never delegate the whole conversation, and never to yourself.',
+      parameters: {
+        type: 'object',
+        properties: {
+          agent: { type: 'string', description: 'Agent id or exact name from list_agents' },
+          task: {
+            type: 'string',
+            description:
+              'One self-contained instruction: what to do and what to return. The agent does not see this chat.',
+          },
+        },
+        required: ['agent', 'task'],
+        additionalProperties: false,
+      },
+    },
+  },
 ];
 
 /** Senku-only MCP management: connect/discover/inspect/remove servers. */
@@ -925,6 +946,12 @@ export function createToolRunner(params: {
   mcpSecrets?: Record<string, string>;
   /** Called after any MCP config change so the caller can persist state. */
   onMcpChanged?: () => void;
+  /**
+   * Senku only: runs one bounded subtask on another agent and returns its
+   * result. Injected by the caller because the runner cannot call the model
+   * loop itself (tools -> llm would be a cycle).
+   */
+  delegate?: (input: { agentId: string; task: string }) => Promise<{ content: string; step: ToolStep }>;
 }): ToolRunner {
   const {
     state,
@@ -936,6 +963,7 @@ export function createToolRunner(params: {
     proposeAgent,
     mcpSecrets,
     onMcpChanged,
+    delegate,
   } = params;
   const mode = agent.mode ?? 'build';
   // Enforced here, not in the prompt: AUTO acts without per-save approval
@@ -1756,6 +1784,55 @@ export function createToolRunner(params: {
           content: `Updated ${target.name}: ${changes.join('; ')}.`,
           step: { name: call.name, label: `Updated ${target.name}`, ok: true },
         };
+      }
+
+      if (call.name === 'delegate_task' && manageAgents) {
+        const key = String(args.agent ?? '').trim().toLowerCase();
+        const target = state.agents.find(
+          (item) => item.id.toLowerCase() === key || item.name.toLowerCase() === key,
+        );
+        if (!target) {
+          return {
+            content: toolError(
+              'not_found',
+              `No agent matching "${args.agent}".`,
+              'Call list_agents for ids, then retry.',
+            ),
+            step: { name: call.name, label: 'Agent not found', ok: false },
+          };
+        }
+        if (target.id === agent.id) {
+          return {
+            content: toolError(
+              'invalid_arguments',
+              'You cannot delegate to yourself.',
+              'Do the work yourself, or delegate to a different agent.',
+            ),
+            step: { name: call.name, label: 'Self-delegation refused', ok: false },
+          };
+        }
+        const task = String(args.task ?? '').trim().slice(0, 2000);
+        if (!task) {
+          return {
+            content: toolError(
+              'invalid_arguments',
+              'The task is empty.',
+              'Send one self-contained instruction with what to do and what to return.',
+            ),
+            step: { name: call.name, label: 'Empty task', ok: false },
+          };
+        }
+        if (!delegate) {
+          return {
+            content: toolError(
+              'failed',
+              'Delegation is not available in this session.',
+              'Answer the user yourself; delegation needs the chat UI.',
+            ),
+            step: { name: call.name, label: 'Delegation unavailable', ok: false },
+          };
+        }
+        return delegate({ agentId: target.id, task });
       }
 
       if (call.name === 'draft_agent' && manageAgents) {

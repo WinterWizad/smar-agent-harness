@@ -34,8 +34,13 @@ order: G0 → G5, then the separate capability track G6.
       mutating tool incl. effectful MCP; AUTO skips per-save approval but deletes still
       confirm and folder confinement is unchanged), settable from the agent sheet and by
       Senku via `update_agent`.
+      Delegation: Senku-only `delegate_task` hands one bounded subtask to a named agent,
+      runs it sequentially with that agent's own prompt/tools/folder rules (depth 1 - the
+      sub-run gets no delegation tool), returns the result to Senku and shows it as a
+      card. Execution is injected by the chat screen so the tool runner stays free of the
+      model loop.
       Open: EAS project link (needs `eas login` / `eas init`), remaining device APIs
-      (calendar, intents, clipboard), delegation, verification loop.
+      (calendar, intents, clipboard), verification loop.
 
 Gate for every item: `npm run typecheck`, `npm run smoke`, `npm run compaction:test`
 (where relevant) stay green, plus the new checks listed for that item.
@@ -393,7 +398,9 @@ examples of SMAR and OpenCode answers for the same prompt/model.
   re-sending the same attachment does not duplicate it; no URI → nothing filed) and
   `MODE CHECKS OK` (PLAN refuses a write and writes nothing while reads still work;
   AUTO saves with writes off + confirmation on, but a delete still only shows the
-  confirmation card).
+  confirmation card) and `DELEGATION CHECKS OK` (Senku gets `delegate_task`; the injected
+  runner receives the resolved agent id and task and its result comes back; self-
+  delegation is refused; ordinary agents never get the tool).
   The EAS project link needs `eas login`/`eas init` (user).
 - G5: _done_ - 2026-12-17 `npm run smoke` → `TOOL-SCHEDULING CHECKS OK` (two read-only
   calls overlap in one round; two writes never overlap and keep call order),

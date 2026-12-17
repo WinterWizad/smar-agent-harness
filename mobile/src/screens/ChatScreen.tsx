@@ -492,6 +492,67 @@ export default function ChatScreen() {
             });
             scrollToEnd();
           },
+          // Senku hands one bounded subtask to another agent and waits for it
+          // (sequential, depth 1: the sub-run gets no delegation tool).
+          delegate: async ({ agentId: targetId, task }) => {
+            const target = working!.agents.find((item) => item.id === targetId);
+            if (!target) {
+              return {
+                content: `Agent ${targetId} no longer exists. Call list_agents and pick another agent.`,
+                step: { name: 'delegate_task', label: 'Agent missing', ok: false },
+              };
+            }
+            const subRunner = createToolRunner({
+              state: working!,
+              agent: target,
+              allowWrites: state.settings.writes,
+              allowExternalWrites: state.settings.writes,
+              confirmWrites: state.settings.confirm || target.memoryMode === 'ask',
+              manageAgents: false,
+              mcpSecrets,
+              suggestSave: () => {},
+            });
+            let subText = '';
+            try {
+              subText = await streamReply({
+                state: working!,
+                keys: apiKeys,
+                agent: target,
+                history: [
+                  { id: uid('msg'), from: 'me', kind: 'text', text: task, at: Date.now(), sessionId },
+                ],
+                tools: subRunner,
+                onDelta: () => {},
+              });
+            } catch (caught) {
+              const message = (caught as Error)?.message ?? 'Delegation failed.';
+              return {
+                content: `Delegation to ${target.name} failed: ${message}`,
+                step: { name: 'delegate_task', label: `${target.name} failed`, ok: false },
+              };
+            }
+            const summary = (subText || '').trim().slice(0, 1200);
+            update((draft) => {
+              const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now(),
+                sessionId,
+                card: {
+                  type: 'info',
+                  label: `Delegated to ${target.name}`,
+                  text: summary || 'The agent returned no text.',
+                },
+              });
+            });
+            scrollToEnd();
+            return {
+              content: `[${target.name} finished the delegated task]\n${summary}`,
+              step: { name: 'delegate_task', label: `Delegated to ${target.name}`, ok: true },
+            };
+          },
           suggestDelete: (suggestion) => {
             update((draft) => {
               const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
