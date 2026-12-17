@@ -621,6 +621,10 @@ function errorFromResponse(status: number, body: string, retryAfterMs?: number):
 const REQUEST_TIMEOUT_MS = 60_000;
 /** Max silence allowed once the reply has started streaming. */
 const STREAM_IDLE_TIMEOUT_MS = 45_000;
+/** Window for the provider to start replying at all (headers + first chunk).
+ *  Slow models can take a while before their first token; this is separate
+ *  from the mid-stream idle watchdog. */
+const FIRST_TOKEN_TIMEOUT_MS = 120_000;
 /** Reasoning models can think a long time before the first visible token. */
 const REASONING_STREAM_IDLE_TIMEOUT_MS = 90_000;
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
@@ -803,8 +807,10 @@ async function streamOnce(
   const idle = new AbortController();
   const onOuterAbort = () => idle.abort();
   signal?.addEventListener('abort', onOuterAbort);
-  let idleTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => idle.abort(), idleTimeoutMs);
+  let started = false;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => idle.abort(), FIRST_TOKEN_TIMEOUT_MS);
   const bumpIdle = () => {
+    started = true;
     if (idleTimer) clearTimeout(idleTimer);
     idleTimer = setTimeout(() => idle.abort(), idleTimeoutMs);
   };
@@ -896,7 +902,9 @@ async function streamOnce(
   } catch (error) {
     if ((error as Error)?.name === 'AbortError' && !signal?.aborted && idle.signal.aborted) {
       throw new LlmError(
-        `The reply stalled - the provider sent nothing for ${Math.round(idleTimeoutMs / 1000)}s. Check the connection and try again.`,
+        started
+          ? `The reply stalled - the provider sent nothing for ${Math.round(idleTimeoutMs / 1000)}s. Check the connection and try again.`
+          : `The provider did not start replying within ${Math.round(FIRST_TOKEN_TIMEOUT_MS / 1000)}s. Check the connection and try again.`,
       );
     }
     throw error;
