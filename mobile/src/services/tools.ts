@@ -709,6 +709,20 @@ function toolError(kind: ToolErrorKind, what: string, next: string): string {
   return `Tool error (${kind}): ${what}\nNext: ${next}`;
 }
 
+/**
+ * Uniform read-back after a workspace mutation: what the state says now, so
+ * the model can verify its change instead of assuming it worked.
+ */
+function readBack(state: AppState, path: string): string {
+  const file = fileAtPath(state, path);
+  if (!file) return `Read-back: ${path} does not exist now.`;
+  if (file.binary) {
+    return `Read-back: ${path} exists (${file.mime ?? 'file'}, ${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB).`;
+  }
+  const notes = (file.notes ?? '').length;
+  return `Read-back: ${path} now has ${file.rows.length} row${file.rows.length === 1 ? '' : 's'} and ${notes} note char${notes === 1 ? '' : 's'}.`;
+}
+
 function isBlockedHost(hostname: string): boolean {
   // One shared guard for fetch_url/download and MCP URLs (CGNAT, IPv6, etc.).
   return isPrivateHost(hostname);
@@ -1213,7 +1227,7 @@ export function createToolRunner(params: {
           notes: args.notes ? String(args.notes).slice(0, 240) : undefined,
         });
         return {
-          content: `Saved ${rows.length} row${rows.length === 1 ? '' : 's'} to ${resolvedName}.`,
+          content: `Saved ${rows.length} row${rows.length === 1 ? '' : 's'} to ${resolvedName}.\n${readBack(state, resolvedName)}`,
           step: { name: call.name, label: `${existed ? 'Updated' : 'Created'} ${resolvedName}`, ok: true },
         };
       }
@@ -1334,7 +1348,7 @@ export function createToolRunner(params: {
           if (owner) owner.memory = state.files.filter((file) => file.agent === owner.id).length;
         }
         return {
-          content: `Copied ${filePath(source)} to ${target}.`,
+          content: `Copied ${filePath(source)} to ${target}.\n${readBack(state, target)}`,
           step: { name: call.name, label: `Copied to ${target}`, ok: true },
         };
       }
@@ -1393,7 +1407,7 @@ export function createToolRunner(params: {
         from.name = pathName(target);
         from.updatedAt = Date.now();
         return {
-          content: `Moved ${before} to ${target}.`,
+          content: `Moved ${before} to ${target}.\n${readBack(state, target)}`,
           step: { name: call.name, label: `Moved to ${target}`, ok: true },
         };
       }
@@ -1448,7 +1462,7 @@ export function createToolRunner(params: {
         }
         removeWorkspaceFile(state, target.id);
         return {
-          content: `Deleted ${filePath(target)}.`,
+          content: `Deleted ${filePath(target)}.\n${readBack(state, filePath(target))}`,
           step: { name: call.name, label: `Deleted ${target.name}`, ok: true },
         };
       }
@@ -1539,7 +1553,7 @@ export function createToolRunner(params: {
         file.notes = file.notes?.trim() ? `${file.notes.trim()}\n${line}` : line;
         file.updatedAt = Date.now();
         return {
-          content: `Appended to ${resolvedName}: ${line}`,
+          content: `Appended to ${resolvedName}: ${line}\n${readBack(state, resolvedName)}`,
           step: { name: call.name, label: `Logged to ${resolvedName}`, ok: true },
         };
       }

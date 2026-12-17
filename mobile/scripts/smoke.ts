@@ -1504,6 +1504,61 @@ async function main() {
     console.log('DELEGATION CHECKS OK');
   }
 
+  // Verification loop: every write reports the state it produced.
+  {
+    const verifyState = createSeedState();
+    const verifyAgent = verifyState.agents.find((item) => item.id === 'fashion')!;
+    const verifyRunner = createToolRunner({
+      state: verifyState,
+      agent: verifyAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      deleteMode: 'immediate',
+    });
+    const written = await verifyRunner.run({
+      id: 'v1',
+      name: 'write_workspace_file',
+      arguments: JSON.stringify({ name: 'verify.md', rows: [['a', '1'], ['b', '2']] }),
+    });
+    assert.equal(written.step.ok, true, written.content);
+    assert.match(written.content, /Saved 2 rows to fashion\/verify\.md\./);
+    assert.match(written.content, /Read-back: fashion\/verify\.md now has 2 rows and \d+ note chars?\./);
+
+    const appended = await verifyRunner.run({
+      id: 'v2',
+      name: 'append_workspace_log',
+      arguments: JSON.stringify({ file: 'verify.md', entry: 'logged one line' }),
+    });
+    assert.equal(appended.step.ok, true, appended.content);
+    assert.match(appended.content, /Read-back: fashion\/verify\.md now has 2 rows/);
+
+    const copied = await verifyRunner.run({
+      id: 'v3',
+      name: 'copy_workspace_file',
+      arguments: JSON.stringify({ from: 'fashion/verify.md', to: 'fashion/verify-copy.md' }),
+    });
+    assert.equal(copied.step.ok, true, copied.content);
+    assert.match(copied.content, /Read-back: fashion\/verify-copy\.md now has 2 rows/);
+
+    const moved = await verifyRunner.run({
+      id: 'v4',
+      name: 'move_workspace_file',
+      arguments: JSON.stringify({ from: 'fashion/verify-copy.md', to: 'fashion/verify-moved.md' }),
+    });
+    assert.equal(moved.step.ok, true, moved.content);
+    assert.match(moved.content, /Read-back: fashion\/verify-moved\.md now has 2 rows/);
+
+    const deleted = await verifyRunner.run({
+      id: 'v5',
+      name: 'delete_workspace_file',
+      arguments: JSON.stringify({ path: 'fashion/verify-moved.md' }),
+    });
+    assert.equal(deleted.step.ok, true, deleted.content);
+    assert.match(deleted.content, /Read-back: fashion\/verify-moved\.md does not exist now\./);
+    console.log('VERIFICATION CHECKS OK');
+  }
+
   // Clearing memory deletes only files owned by that agent.
   const removed = clearAgentMemory(state, agent.id);
   assert.ok(removed >= 1);

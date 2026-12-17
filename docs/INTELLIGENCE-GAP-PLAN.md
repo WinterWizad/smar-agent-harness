@@ -39,8 +39,11 @@ order: G0 → G5, then the separate capability track G6.
       sub-run gets no delegation tool), returns the result to Senku and shows it as a
       card. Execution is injected by the chat screen so the tool runner stays free of the
       model loop.
+      Verification loop: every write-like tool ends with a uniform `Read-back:` line
+      computed from the resulting state (rows, note chars, or "does not exist now"), and
+      both prompts require checking it (or re-reading) before claiming done.
       Open: EAS project link (needs `eas login` / `eas init`), remaining device APIs
-      (calendar, intents, clipboard), verification loop.
+      (calendar, intents, clipboard).
 
 Gate for every item: `npm run typecheck`, `npm run smoke`, `npm run compaction:test`
 (where relevant) stay green, plus the new checks listed for that item.
@@ -400,7 +403,9 @@ examples of SMAR and OpenCode answers for the same prompt/model.
   AUTO saves with writes off + confirmation on, but a delete still only shows the
   confirmation card) and `DELEGATION CHECKS OK` (Senku gets `delegate_task`; the injected
   runner receives the resolved agent id and task and its result comes back; self-
-  delegation is refused; ordinary agents never get the tool).
+  delegation is refused; ordinary agents never get the tool) and `VERIFICATION CHECKS OK`
+  (write, append, copy, move and delete each report a `Read-back:` line matching the
+  resulting state, including "does not exist now" after a delete).
   The EAS project link needs `eas login`/`eas init` (user).
 - G5: _done_ - 2026-12-17 `npm run smoke` → `TOOL-SCHEDULING CHECKS OK` (two read-only
   calls overlap in one round; two writes never overlap and keep call order),
