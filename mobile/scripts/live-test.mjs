@@ -131,8 +131,9 @@ try {
   await page.getByText('Save endpoint', { exact: true }).click();
   await page.waitForTimeout(500);
 
-  // --- pick the model under test (default: MiniMax M3.1 Flash on NIM)
-  const liveModel = process.env.LIVE_MODEL?.trim() || 'minimaxai/minimax-m3.1-flash';
+  // --- pick the model under test (override with LIVE_MODEL, e.g. minimaxai/minimax-m3.1-flash;
+  // MiniMax on NIM repeatedly exceeded 120s to first token from CI runners, so it is not the default)
+  const liveModel = process.env.LIVE_MODEL?.trim() || 'nvidia/nemotron-3.5-super-vl-120b-a12b';
   await page.getByText('Model', { exact: true }).first().click();
   await page.waitForTimeout(400);
   await page.getByText('Add a custom model id', { exact: true }).click();
