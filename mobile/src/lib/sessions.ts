@@ -75,7 +75,10 @@ export function estimateTokens(messages: Message[]): number {
     const trace = message.trace?.length ?? 0;
     const toolMessages =
       message.toolMessages?.reduce((sum, entry) => sum + entry.arguments.length + entry.result.length, 0) ?? 0;
-    return total + Math.max(8, Math.ceil(((message.text?.length ?? 0) + trace + toolMessages) / 4));
+    // historyToApi sends structured exchanges instead of the text trace when
+    // both exist, so counting both would overestimate and compact early.
+    const tools = toolMessages || trace;
+    return total + Math.max(8, Math.ceil(((message.text?.length ?? 0) + tools) / 4));
   }, 0);
 }
 
@@ -96,15 +99,17 @@ export const KEEP_RECENT = 6;
  * model's real window (minus overhead and reply room), capped for the phone;
  * without one, the conservative fixed budget is used.
  */
-export function contextAllowance(overheadTokens = 0, contextWindowTokens?: number): number {
+export function contextAllowance(
+  overheadTokens = 0,
+  contextWindowTokens?: number,
+  replyReserve = REPLY_RESERVE,
+): number {
   const overhead = Math.max(0, overheadTokens);
   if (!contextWindowTokens || contextWindowTokens <= 0) {
     return Math.max(MIN_CONTEXT_BUDGET, Math.min(CONTEXT_BUDGET, TOTAL_CONTEXT_BUDGET - overhead));
   }
-  return Math.max(
-    MIN_CONTEXT_BUDGET,
-    Math.min(MAX_CONTEXT_BUDGET, contextWindowTokens - overhead - REPLY_RESERVE),
-  );
+  const room = contextWindowTokens - overhead - Math.max(REPLY_RESERVE, replyReserve);
+  return Math.max(0, Math.min(MAX_CONTEXT_BUDGET, Math.max(MIN_CONTEXT_BUDGET, room)));
 }
 
 /** Error/placeholder texts never belong in summaries. */
@@ -137,6 +142,7 @@ export function needsCompaction(
   overheadTokens = 0,
   contextWindowTokens?: number,
   measuredHistoryTokens?: number,
+  replyReserve?: number,
 ): boolean {
   const estimated = estimateTokens(messages);
   // A provider-reported prompt count is ground truth for the last request;
@@ -144,7 +150,7 @@ export function needsCompaction(
   const historyTokens =
     measuredHistoryTokens && measuredHistoryTokens > estimated ? measuredHistoryTokens : estimated;
   return (
-    historyTokens > contextAllowance(overheadTokens, contextWindowTokens) &&
+    historyTokens > contextAllowance(overheadTokens, contextWindowTokens, replyReserve) &&
     messages.length > KEEP_RECENT + 2
   );
 }
@@ -170,14 +176,15 @@ export function transcriptForSummary(messages: Message[]): string {
       return `${message.from === 'me' ? 'User' : 'Agent'}: ${message.text}${tools}`;
     })
     .join('\n')
-    .slice(0, 8000);
+    // Keep both ends: the newest turns carry corrections, the oldest carry the original framing.
+    .replace(/^([\s\S]{6000})[\s\S]*?([\s\S]{2000})$/, '$1\n… (middle omitted) …\n$2');
 }
 
 /** Cards that are waiting on the user: compaction must never archive them. */
 function isPendingCard(message: Message): boolean {
   if (message.kind !== 'card' || !message.card) return false;
   if (message.card.type === 'draft') return message.card.draft.status !== 'approved';
-  if (message.card.type === 'memory' || message.card.type === 'delete') {
+  if (message.card.type === 'memory' || message.card.type === 'delete' || message.card.type === 'open') {
     return message.card.status === 'suggested';
   }
   return false;

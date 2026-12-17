@@ -435,6 +435,23 @@ examples of SMAR and OpenCode answers for the same prompt/model.
 
 Every recorded run also passed `npm run typecheck` (tsc --noEmit, clean).
 
+Quality audit (2026-12-17, four parallel read-only subagent audits: context/memory, tool
+safety, prompts/model compatibility, UI) - fixed: pingProvider ignored the model's token
+field; the custom profile sent sampling params to reasoning models; maxTokens was not
+clamped to the model ceiling; the prompt promised MCP tools that were never sent;
+memory-off still advertised tools; reasoning was replayed cumulatively instead of per
+round; PLAN-mode spill created files; delegation was allowed in PLAN and a delegated run
+could lose approval cards; AUTO overrode the master write switch; download_file could
+silently overwrite an existing entry; notifications and daily jobs were not gated by the
+external-write permission; compaction could archive a pending open-link card;
+estimateTokens double-counted trace + toolMessages; the summary kept only the oldest 8k
+chars; measured usage survived compaction and model switches; "invent first" wording
+contradicted the verify rules.
+Remaining accepted findings (not yet fixed): approve-draft double tap, open-card status
+set before Linking resolves, retryRef across sessions, JobsScreen clock not ticking,
+old persisted cards missing fields, clipboard has no approval card, retried photo can be
+dropped.
+
 CI (2026-12-17): `.github/workflows/live-test.yml` runs `npm run live:test` on a GitHub
 runner with the `NVIDIA_API_KEY` repo secret (never printed). `verify.yml` now also runs
 smoke + compaction on every push. Result with Nemotron (run 50022058099): all live markers

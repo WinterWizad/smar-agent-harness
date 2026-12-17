@@ -128,6 +128,7 @@ const MUTATING_TOOLS = new Set([
   'update_scheduled_job',
   'open_external',
   'copy_to_clipboard',
+  'delegate_task',
 ]);
 const MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
@@ -1047,10 +1048,10 @@ export function createToolRunner(params: {
     openExternal,
   } = params;
   const mode = agent.mode ?? 'build';
-  // Enforced here, not in the prompt: AUTO acts without per-save approval
-  // (deletes still show a card, folder confinement is unchanged); PLAN only
-  // inspects.
-  const allowWrites = mode === 'auto' ? true : params.allowWrites;
+  // Enforced here, not in the prompt: AUTO skips per-save approval but never
+  // overrides the user's master write switch (deletes still confirm, folder
+  // confinement is unchanged); PLAN only inspects.
+  const allowWrites = params.allowWrites;
   const confirmWrites = mode === 'auto' ? false : params.confirmWrites;
   const allowExternalWrites = params.allowExternalWrites ?? allowWrites;
   const mcpServers: McpServerConfig[] = state.mcpServers ?? (state.mcpServers = []);
@@ -1087,6 +1088,16 @@ export function createToolRunner(params: {
     ];
   };
   definitions = buildDefinitions();
+
+  /** Actions that leave the app are gated by the external-write permission. */
+  const blockedExternal = (name: string, label: string): ToolRunResult => ({
+    content: toolError(
+      'blocked',
+      `${label} is disabled (agents cannot act outside the app).`,
+      'Tell the user to enable "Agents can write" in Settings.',
+    ),
+    step: { name, label: `${label} blocked`, ok: false },
+  });
 
   const runInner = async (call: ToolCall): Promise<ToolRunResult> => {
     let args: any = {};
@@ -1706,8 +1717,20 @@ export function createToolRunner(params: {
         }
         const saved = await downloadInto(url, scopedPath, scopedPath ? undefined : agentFolder(agent));
         const existing = fileAtPath(state, saved.path);
+        // Never silently overwrite an existing entry (a download onto notes.md
+        // would wipe its rows): refuse and let the model pick a new path.
+        if (existing) {
+          return {
+            content: toolError(
+              'invalid_arguments',
+              `${saved.path} already exists, so the download would overwrite it.`,
+              'Retry with a different path (for example a new file name).',
+            ),
+            step: { name: call.name, label: 'Path already exists', ok: false },
+          };
+        }
         const entry: WorkspaceFile = {
-          id: existing?.id ?? `asset-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          id: `asset-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
           name: pathName(saved.path),
           path: saved.path,
           owner: agent.name,
@@ -1721,8 +1744,7 @@ export function createToolRunner(params: {
           size: saved.size,
           binary: true,
         };
-        if (existing) Object.assign(existing, entry);
-        else state.files.push(entry);
+        state.files.push(entry);
         return {
           content: `Saved ${saved.path} (${Math.max(1, Math.round(saved.size / 1024))} KB, ${saved.mime}) to the workspace. It is previewed in the chat.`,
           step: { name: call.name, label: `Downloaded ${saved.path}`, ok: true },
@@ -2197,6 +2219,7 @@ export function createToolRunner(params: {
       }
 
       if (call.name === 'send_notification') {
+        if (!allowExternalWrites) return blockedExternal(call.name, 'Notifications');
         const title = String(args.title ?? '').trim().slice(0, 80);
         const body = String(args.body ?? '').trim().slice(0, 240);
         if (!title) {
@@ -2217,6 +2240,7 @@ export function createToolRunner(params: {
       }
 
       if (call.name === 'schedule_reminder') {
+        if (!allowExternalWrites) return blockedExternal(call.name, 'Reminders');
         const title = String(args.title ?? '').trim().slice(0, 80);
         const body = String(args.body ?? '').trim().slice(0, 240);
         const rawWhen = String(args.when ?? '').trim();
@@ -2256,6 +2280,7 @@ export function createToolRunner(params: {
       }
 
       if (call.name === 'schedule_daily_job') {
+        if (!allowExternalWrites) return blockedExternal(call.name, 'Daily jobs');
         const prompt = String(args.prompt ?? '').trim().slice(0, 500);
         const time = parseTimeOfDay(String(args.time ?? ''));
         if (!prompt) {
@@ -2295,6 +2320,7 @@ export function createToolRunner(params: {
       }
 
       if (call.name === 'cancel_scheduled_job') {
+        if (!allowExternalWrites) return blockedExternal(call.name, 'Daily jobs');
         const id = String(args.id ?? '').trim();
         const before = (state.scheduledJobs ?? []).length;
         state.scheduledJobs = (state.scheduledJobs ?? []).filter((job) => job.id !== id || job.agentId !== agent.id);
@@ -2308,6 +2334,7 @@ export function createToolRunner(params: {
       }
 
       if (call.name === 'update_scheduled_job') {
+        if (!allowExternalWrites) return blockedExternal(call.name, 'Daily jobs');
         const id = String(args.id ?? '').trim();
         const job = (state.scheduledJobs ?? []).find((item) => item.id === id && item.agentId === agent.id);
         if (!job) {
@@ -2550,7 +2577,8 @@ export function createToolRunner(params: {
     const outcome = await runInner(call);
     // A paged read is already bounded, and the file it read already exists:
     // spilling it would just make a copy that the model re-reads forever.
-    if (call.name === 'read_workspace_file') return outcome;
+    // PLAN mode and memory-off runs must not create files either.
+    if (call.name === 'read_workspace_file' || mode === 'plan' || agent.memoryMode === 'off') return outcome;
     return { ...outcome, content: spillIfNeeded(call.name, outcome.content) };
   };
 

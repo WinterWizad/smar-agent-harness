@@ -154,7 +154,7 @@ export default function ChatScreen() {
   const abortRef = useRef<AbortController | null>(null);
   // Last provider-reported prompt size, per session: ground truth for the
   // compaction trigger between requests.
-  const usageRef = useRef<{ sessionId: string; promptTokens: number } | null>(null);
+  const usageRef = useRef<{ sessionId: string; provider: string; model: string; promptTokens: number } | null>(null);
   const toolStepsRef = useRef<ToolStep[]>([]);
   const sendingRef = useRef(false);
   const sendRef = useRef<
@@ -275,6 +275,8 @@ export default function ChatScreen() {
         // Keep the drain readable even when the summary is local and instant.
         const left = 650 - (Date.now() - started);
         if (left > 0) await new Promise((resolve) => setTimeout(resolve, left));
+        // The history just changed, so the last measured prompt no longer applies.
+        usageRef.current = null;
         setCompactBusy(false);
       }
     },
@@ -433,10 +435,12 @@ export default function ChatScreen() {
     // shares the model window with the chat, so count it in the trigger.
     const overhead = requestOverheadTokens(state, agent);
     const measured =
-      usageRef.current?.sessionId === sessionId
+      usageRef.current?.sessionId === sessionId &&
+      usageRef.current.provider === state.settings.provider &&
+      usageRef.current.model === effectiveModelFor(state.settings, agent)
         ? Math.max(0, usageRef.current.promptTokens - overhead)
         : undefined;
-    if (needsCompaction(history, overhead, modelContextWindow, measured)) {
+    if (needsCompaction(history, overhead, modelContextWindow, measured, state.settings.maxTokens)) {
       history = await compactSession(history);
     }
 
@@ -506,9 +510,13 @@ export default function ChatScreen() {
             const subRunner = createToolRunner({
               state: working!,
               agent: target,
-              allowWrites: state.settings.writes,
+              // A delegated run has no approval-card sink in this thread, so it
+              // may only write when no confirmation would be needed.
+              allowWrites:
+                state.settings.writes &&
+                !(state.settings.confirm || target.memoryMode === 'ask'),
               allowExternalWrites: state.settings.writes,
-              confirmWrites: state.settings.confirm || target.memoryMode === 'ask',
+              confirmWrites: false,
               manageAgents: false,
               mcpSecrets,
               suggestSave: () => {},
@@ -668,7 +676,12 @@ export default function ChatScreen() {
             reasoningState = reasoning;
           },
           onUsage: (usage) => {
-            usageRef.current = { sessionId, promptTokens: usage.promptTokens };
+            usageRef.current = {
+              sessionId,
+              provider: state.settings.provider,
+              model: effectiveModelFor(state.settings, agent),
+              promptTokens: usage.promptTokens,
+            };
           },
         });
 

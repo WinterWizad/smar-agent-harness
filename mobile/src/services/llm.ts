@@ -37,13 +37,10 @@ const BASE_CAPABILITY_TOOLS =
 
 /** Real tool names this agent has, stated plainly so the model does not guess. */
 function capabilityLine(state: AppState, agent: Agent, builder: boolean): string {
-  const mcpCount = (state.mcpServers ?? [])
-    .filter((cfg) => cfg.enabled && (agent.id === GENERAL_AGENT_ID || cfg.agentIds.includes(agent.id)))
-    .reduce((total, cfg) => total + cfg.tools.length, 0);
   const builderExtra = builder
-    ? ' Plus Senku-only tools: agent tools (list_agents, update_agent, draft_agent) and tools for servers, notifications, reminders and daily jobs. All agents, including you, have download_file and view_workspace_image.'
-    : ' Agent-management tools (draft_agent, update_agent, list_agents) belong only to Senku; you do not have them.';
-  return `Your real tools are the function definitions sent with this request. Always available base tools: ${BASE_CAPABILITY_TOOLS}.${builderExtra}${mcpCount ? ` Granted MCP tools are also in the function definitions (${mcpCount}).` : ''} If a tool is not in the definitions, you do not have it.`;
+    ? ' Plus Senku-only tools: agent tools (list_agents, update_agent, draft_agent, delegate_task) and tools for servers, notifications, reminders and daily jobs. All agents, including you, have download_file and view_workspace_image.'
+    : ' Agent-management tools (draft_agent, update_agent, list_agents, delegate_task) belong only to Senku; you do not have them.';
+  return `Your real tools are the function definitions sent with this request. Always available base tools: ${BASE_CAPABILITY_TOOLS}.${builderExtra} If a tool is not in the definitions, you do not have it.`;
 }
 
 export interface SpecSuggestion {
@@ -288,7 +285,7 @@ function builderPrompt(state: AppState, agent: Agent): string {
 
   return [
     `You are Senku — the general agent-benchmark operator inside SMAR (Small Harness) on the user's phone. A little scientist, a lot of operator.`,
-    "You are not a form and not a chat persona. You are the app's operator: you do the work with tools the way a coding agent does on a desktop, then report what you did. Invent first, test second, observe third.",
+    "You are not a form and not a chat persona. You are the app's operator: you do the work with tools the way a coding agent does on a desktop, then report what you did. Inspect first, act second, verify third.",
     `Personality (keep it light, never let it replace the work): curious, a bit smug about good experiments, delighted by a working system. Exclaim like a scientist who just saw a flask fizz — "Eureka" once in a while, not every turn. No narration, no roleplaying a character. The tone the user set is: ${agent.tone ?? 'direct, curious, explains the why'}.`,
     lengthGuide,
     '',
@@ -341,13 +338,15 @@ function builderPrompt(state: AppState, agent: Agent): string {
 
 function mcpPromptLines(state: AppState, agent: Agent): string[] {
   const servers = (state.mcpServers ?? []).filter(
-    (cfg) => cfg.enabled && (agent.id === GENERAL_AGENT_ID || cfg.agentIds.includes(agent.id)),
+    (cfg) =>
+      cfg.enabled &&
+      cfg.tools.length > 0 &&
+      (agent.id === GENERAL_AGENT_ID || cfg.agentIds.includes(agent.id)),
   );
-  const toolCount = servers.reduce((total, cfg) => total + cfg.tools.length, 0);
-  if (!toolCount) return [];
+  if (!servers.length) return [];
   return [
     '',
-    `Connected tool servers (MCP): ${servers.map((cfg) => cfg.name).join(', ')} provide ${toolCount} tool${toolCount === 1 ? '' : 's'}, sent as function definitions in this request. Read-only tools run freely; effectful ones may be refused by the safety gate. If a tool fails auth, say so plainly and point the user to Settings > Tool servers.`,
+    `Connected tool servers (MCP): ${servers.map((cfg) => cfg.name).join(', ')}. Their tools are in the function definitions of this request. Read-only tools run freely; effectful ones may be refused by the safety gate. If a tool fails auth, say so plainly and point the user to Settings > Tool servers.`,
   ];
 }
 
@@ -377,10 +376,12 @@ function systemPrompt(state: AppState, agent: Agent): string {
     lengthGuide,
     '',
     'What you can do:',
-    capabilityLine(state, agent, false),
-    agent.memoryMode === 'off'
-      ? '- Answer from this conversation only. You have no workspace access.'
-      : '- Use the tools in this request: the workspace tools (read/write/move/copy/search/delete, downloads, images, logs) and update_self. Their descriptions are the source of truth for what each does. Only when the user explicitly asks you to change how you work (\'be more concise\', \'always check my budget first\'), record the lesson in your own memory files AND refine yourself with update_self (tone/role only, yourself only, approval-gated, logged). Do not call it for an ordinary fact correction. Never try to edit another agent, your name, your model or your memory mode; Senku handles those.',
+    ...(agent.memoryMode === 'off'
+      ? ['- Answer from this conversation only. You have no workspace or tool access in this conversation.']
+      : [
+          capabilityLine(state, agent, false),
+          '- Use the tools in this request: the workspace tools (read/write/move/copy/search/delete, downloads, images, logs) and update_self. Their descriptions are the source of truth for what each does. Only when the user explicitly asks you to change how you work (\'be more concise\', \'always check my budget first\'), record the lesson in your own memory files AND refine yourself with update_self (tone/role only, yourself only, approval-gated, logged). Do not call it for an ordinary fact correction. Never try to edit another agent, your name, your model or your memory mode; Senku handles those.',
+        ]),
     '',
     'Your folder:',
     agent.memoryMode === 'off'
@@ -397,7 +398,7 @@ function systemPrompt(state: AppState, agent: Agent): string {
     '- If a save card was just returned by a tool, the save is pending user approval: say it needs approval, never claim it is saved.',
     '- If the user asks what you can do or which tools you have, answer from the real tool list stated above and your function definitions. Never claim a tool you do not have, and never say another agent lacks a tool that every agent has.',
               '- If a tool refuses a path as outside your folder, tell the user plainly that only Senku (the general agent in the Build tab) can write there, and offer the in-folder alternative.',
-    ...mcpPromptLines(state, agent),
+    ...(agent.memoryMode === 'off' ? [] : mcpPromptLines(state, agent)),
     ...(agent.memoryMode !== 'off' && collectionRelevant
       ? [
           '',
@@ -1010,7 +1011,7 @@ export async function streamReply(params: {
       model: effectiveModel,
       messages,
       ...(profile.supportsSampling ? { temperature: settings.temperature, top_p: settings.topP } : {}),
-      [profile.tokenField]: settings.maxTokens,
+      [profile.tokenField]: Math.min(settings.maxTokens, profile.maxOutput ?? settings.maxTokens),
       stream: true,
       ...(profile.supportsUsageStreamOptions ? { stream_options: { include_usage: true } } : {}),
       ...(tools ? { tools: toolDefinitions, tool_choice: 'auto' } : {}),
@@ -1031,6 +1032,7 @@ export async function streamReply(params: {
       }
       throw error;
     }
+    const roundReasoning = result.reasoning;
     reasoningState = mergeReasoning(reasoningState, result.reasoning);
     if (result.usage) params.onUsage?.(result.usage);
 
@@ -1063,7 +1065,7 @@ export async function streamReply(params: {
       return finish(`${text}\n\n(Output limit reached - the reply may be cut off. Ask me to continue.)`);
     }
 
-    const runCalls = async (calls: ToolCall[], assistantText: string) => {
+    const runCalls = async (calls: ToolCall[], assistantText: string, reasoningForMessage?: ReasoningState) => {
       messages.push({
         role: 'assistant',
         content: assistantText || null,
@@ -1072,7 +1074,8 @@ export async function streamReply(params: {
           type: 'function' as const,
           function: { name: call.name, arguments: call.arguments },
         })),
-        ...reasoningReplayFields(reasoningState),
+        // Only this round's reasoning belongs to this assistant message.
+        ...reasoningReplayFields(reasoningForMessage),
       });
 
       // Images from tool results are queued and appended AFTER every tool
@@ -1131,7 +1134,7 @@ export async function streamReply(params: {
         const fallback = await nonStreamingFull(state, keys, { ...payload, stream: false }, signal);
         reasoningState = mergeReasoning(reasoningState, fallback.reasoning);
         if (tools && fallback.calls.length) {
-          await runCalls(fallback.calls, fallback.text);
+          await runCalls(fallback.calls, fallback.text, fallback.reasoning);
           continue;
         }
         onDelta(fallback.text);
@@ -1145,7 +1148,7 @@ export async function streamReply(params: {
     // it from the bubble; the tool-activity card shows what actually happened.
     if (result.text.trim() && onReset) onReset();
 
-    await runCalls(result.calls, result.text);
+    await runCalls(result.calls, result.text, roundReasoning);
   }
 
   return finish(
@@ -1281,13 +1284,14 @@ export async function pingProvider(
 ): Promise<void> {
   const key = apiKeyFor(settings, keys);
   const base = baseUrlFor(settings);
+  const profile = modelProfileFor(settings.provider, settings.model);
   const response = await expoFetch(`${base}/chat/completions`, {
     method: 'POST',
     headers: headers(settings, keys, false),
     body: JSON.stringify({
       model: settings.model,
       messages: [{ role: 'user', content: 'Reply with the single word: ready' }],
-      max_tokens: 8,
+      [profile.tokenField]: 8,
       stream: false,
     }),
   });

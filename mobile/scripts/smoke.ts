@@ -1428,8 +1428,8 @@ async function main() {
     const autoRunner = createToolRunner({
       state: modeState,
       agent: modeAgent,
-      // Deliberately restrictive caller: AUTO overrides the save gates.
-      allowWrites: false,
+      // Writes are on, but confirmation is: AUTO must skip the save card.
+      allowWrites: true,
       confirmWrites: true,
       suggestSave: () => {},
       suggestDelete: () => {},
@@ -1448,6 +1448,22 @@ async function main() {
     });
     assert.match(autoDelete.content, /confirmation card/i);
     assert.ok(fileAtPath(modeState, 'fashion/auto.md'), 'AUTO never deletes inline');
+
+    const autoNoWrite = createToolRunner({
+      state: modeState,
+      agent: modeAgent,
+      // The master write switch is off: AUTO must not override it.
+      allowWrites: false,
+      confirmWrites: true,
+      suggestSave: () => {},
+    });
+    const autoRefused = await autoNoWrite.run({
+      id: 'p5',
+      name: 'write_workspace_file',
+      arguments: JSON.stringify({ name: 'auto2.md', rows: [['a', 'b']] }),
+    });
+    assert.equal(autoRefused.step.ok, false, 'AUTO never overrides the master write switch');
+    assert.ok(!fileAtPath(modeState, 'fashion/auto2.md'));
     console.log('MODE CHECKS OK');
   }
 

@@ -84,13 +84,16 @@ export function modelProfileFor(provider: ProviderId, model: string): ModelProfi
     case 'ollama':
       return { tokenField: 'max_tokens', supportsSampling: true, supportsReasoning: /reason|think|deepseek-r|qwq/.test(id) };
     case 'custom':
-    default:
-      // An arbitrary OpenAI-compatible endpoint: the legacy field is the
-      // safest bet, reasoning models still speak it on most gateways.
+    default: {
+      // An arbitrary OpenAI-compatible endpoint. Sampling is the 400 risk for
+      // reasoning models; the token field is only switched for ids that
+      // clearly require the newer one.
+      const reasoning = /reason|think|deepseek-r|qwq|o\d|gpt-5/.test(id);
       return {
-        tokenField: 'max_tokens',
-        supportsSampling: true,
-        supportsReasoning: /reason|think|deepseek-r|qwq|o\d|gpt-5/.test(id),
+        tokenField: /^(o\d|gpt-5|gpt-6)/i.test(id) ? 'max_completion_tokens' : 'max_tokens',
+        supportsSampling: !reasoning,
+        supportsReasoning: reasoning,
       };
+    }
   }
 }
