@@ -381,3 +381,12 @@ examples of SMAR and OpenCode answers for the same prompt/model.
   failure carries a `Next:` action and nothing is written on refusal)
 
 Every recorded run also passed `npm run typecheck` (tsc --noEmit, clean).
+
+CI (2026-12-17): `.github/workflows/live-test.yml` runs `npm run live:test` on a GitHub
+runner with the `NVIDIA_API_KEY` repo secret (never printed). `verify.yml` now also runs
+smoke + compaction on every push. Result with Nemotron (run 50022058099): all live markers
+true (model selected, live mode, draft card, tool activity, palette answer, fetch tool,
+agent created, memory saved, no console errors). MiniMax M3.1 Flash is supported via
+`LIVE_MODEL` but is not the default: its first token took 15.5s locally vs Nemotron's 1.6s
+and repeatedly exceeded 120s from CI runners. Fix landed on the way: the first-token
+window (120s) is now separate from the mid-stream idle timeout (45s / 90s reasoning).
