@@ -44,6 +44,22 @@ Cross-checks on the same code (2026-12-17):
 - android-apk run 50053441127 on the GitHub runner - success: the release APK with
   `expo-location` compiles, no native build errors.
 
+## Device verification (2026-12-17, Android phone via ADB)
+
+- Installed the release APK built by android-apk run 50053441127 over the existing app
+  (same signing key, data kept). Location (fine + coarse) and notification permissions
+  granted.
+- `current_time`: the agent called it ("Read the clock") and answered
+  "7:50 PM on Thursday, 17 December 2026 (Asia/Kathmandu)".
+- `start_walk` / `walk_status`: "Walk started - 0.02 km so far in 1 min."
+- `stop_walk`: "Walked 0.02 km", logged, then the agent read `fitness/walk-log.md` back.
+- Known issue: 0.02 km was measured while the phone sat indoors - the noise filter lets
+  a couple of drift segments through. Tighten it (stricter accuracy or a larger minimum
+  segment) before trusting short walks.
+- Artifact download note: the first attempt stalled on GitHub's artifact CDN, and
+  PowerShell `>` redirection corrupted the binary (46.6 MB became 93.9 MB). A
+  binary-safe `cmd` redirect with a retry produced the correct zip.
+
 ## Using it today
 
 1. Open the fitness agent and say: **"Start a walk."**
