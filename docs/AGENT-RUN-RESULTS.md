@@ -262,3 +262,9 @@ VERDICT: FAIL
   content but was still reported as failed).
 - No final reply bubble after the tool round - fourth occurrence of this bug.
 - Turns 5 (agent list/model) and 6 (plan mode) not run yet.
+
+## Senku turns 5-6 - 2026-12-18
+| Turn | Verdict | Observed |
+|---|---|---|
+| 5 | PASS | list_agents ran; correctly named all five agents (Senku, Fashion, Trip, Fitness, Bookkeeper) and honestly said all use the default model with no per-agent override. |
+| 6 | PASS | update_agent ran ("Updated Fitness Coach"), reply: "Fitness Coach is now in plan mode - it will inspect only..." |
