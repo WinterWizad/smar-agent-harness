@@ -49,6 +49,8 @@ order: G0 → G5, then the separate capability track G6.
       Calendar: `read_calendar` (expo-calendar) reads upcoming events, read-only,
       permission-gated in the runner (denied → structured block pointing to device
       settings), sorted and capped (1-30 days, 1-20 events).
+      UI: headless web click-through covers the Jobs screen, the working-mode selector
+      and the open-link card (dismiss flow) with zero console errors.
       Open: EAS project link (needs `eas login` / `eas init`), on-device permission pass.
 
 Gate for every item: `npm run typecheck`, `npm run smoke`, `npm run compaction:test`
@@ -415,7 +417,10 @@ examples of SMAR and OpenCode answers for the same prompt/model.
   (open_external shows a card and opens nothing by itself, immediate mode opens the URL,
   unsafe schemes are refused, clipboard copy/read round-trips, PLAN mode refuses the
   external write) and `CALENDAR CHECKS OK` (upcoming events returned sorted, past events
-  excluded, a denied permission is a structured block).
+  excluded, a denied permission is a structured block). UI: `npm run ui:test` against
+  the running Expo web server → 16 screenshots, `working-mode-plan: true`,
+  `open-card-dismissed: true`, `errors: none` (Jobs screen, working-mode selector and
+  open-link card all click through).
   The EAS project link needs `eas login`/`eas init` (user).
 - G5: _done_ - 2026-12-17 `npm run smoke` → `TOOL-SCHEDULING CHECKS OK` (two read-only
   calls overlap in one round; two writes never overlap and keep call order),
