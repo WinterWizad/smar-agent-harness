@@ -287,8 +287,10 @@ export default function FileScreen() {
                   { borderTopWidth: index === 0 ? 0 : StyleSheet.hairlineWidth, borderTopColor: colors.line },
                 ]}
               >
-                <Text style={{ fontSize: 14, color: colors.muted }}>{key}</Text>
-                <Text style={{ fontSize: 14, color: colors.text, flex: 1, textAlign: 'right' }}>{value}</Text>
+                <Text style={{ fontSize: 14, color: colors.muted, flexShrink: 1, maxWidth: '45%' }} numberOfLines={2}>
+                  {key}
+                </Text>
+                <Text style={{ fontSize: 14, color: colors.text, flex: 1, flexShrink: 1, textAlign: 'right' }}>{value}</Text>
               </View>
             ))
           )}

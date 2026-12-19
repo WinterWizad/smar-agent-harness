@@ -19,6 +19,7 @@ export function ApprovalPanel({
   title,
   onDecided,
   filterable,
+  refreshKey,
 }: {
   client: TerminalClient;
   onNotice?: (message: string) => void;
@@ -29,6 +30,8 @@ export function ApprovalPanel({
   onDecided?: (request: ApprovalRequest) => void;
   /** Show kind filter chips (the Settings approval center). */
   filterable?: boolean;
+  /** Bump to re-read the engine list (a request was just created). */
+  refreshKey?: number;
 }) {
   const { colors } = useTheme();
   const [requests, setRequests] = useState<ApprovalRequest[] | null>(null);
@@ -54,7 +57,7 @@ export function ApprovalPanel({
 
   useEffect(() => {
     void refresh();
-  }, [refresh]);
+  }, [refresh, refreshKey]);
 
   const scoped = requests ? filterApprovals(requests, kinds) : [];
   const kindOptions = requests && filterable ? approvalKindOptions(scoped, kind) : [];

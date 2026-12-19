@@ -66,6 +66,8 @@ export default function BrowserScreen() {
   const [session, setSession] = useState<BrowserSessionState>(EMPTY_BROWSER_SESSION);
   const [addressDraft, setAddressDraft] = useState('');
   const [upload, setUpload] = useState<PendingUpload | null>(null);
+  // Bumped when the upload approval changes, so the approval panel re-reads.
+  const [approvalRevision, setApprovalRevision] = useState(0);
   const [, setRevision] = useState(0);
   const sync = () => setRevision((value) => value + 1);
 
@@ -215,6 +217,7 @@ export default function BrowserScreen() {
         summary: `Send ${prepared.entries.length} file${prepared.entries.length === 1 ? '' : 's'} to the terminal`,
       });
       setUpload({ batchId, approvalId, targetHash, entries: prepared.entries });
+      setApprovalRevision((value) => value + 1);
       setSession((previous) => ({
         ...previous,
         note: 'Upload approval requested. Approve it in Terminal → Approvals, then tap Send upload.',
@@ -250,6 +253,7 @@ export default function BrowserScreen() {
       }
       const staged = await terminal.stageInbox({ files: built.batch.files });
       setUpload(null);
+      setApprovalRevision((value) => value + 1);
       setSession((previous) => ({
         ...previous,
         note: `Sent ${staged.files} file${staged.files === 1 ? '' : 's'} to the terminal inbox (${staged.path}).`,
@@ -412,6 +416,7 @@ export default function BrowserScreen() {
               client={terminal}
               kinds={UPLOAD_KINDS}
               title="Upload approvals"
+              refreshKey={approvalRevision}
               onNotice={(message) => setSession((previous) => ({ ...previous, note: message }))}
               onDecided={(request) =>
                 setSession((previous) => ({
