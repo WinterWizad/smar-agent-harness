@@ -78,7 +78,7 @@ build alone.
 
 | 30 | After "Clear browser data" the Browser stays in takeover: "You have control (epoch 1). The agent is paused." with a Give control back banner, even though the page was closed. | `BrowserController.clearData` calls `takeOver()` to fence automation, then closes the page, but never hands control back. | Fixed: after a confirmed clear the agent is resumed (the page it was fencing is gone). Verified on device (run 50537437601 Power): clearing closes the page and leaves no takeover banner. |
 
-| 31 | Engine settings and diagnostics report `Protocol v0` and `Engine unknown` although the engine is 0.1.0. | The engine state mirror never records the engine's real protocol version or version string. | Open (cosmetic today; matters once protocol compatibility is checked against the mirror). |
+| 31 | Engine settings and diagnostics report `Protocol v0` and `Engine unknown` although the engine is 0.1.0. | The engine state mirror never records the engine's real protocol version or version string. | Fixed: the engine records its own version at start and the negotiated protocol on handshake. Verified on device (run 50539331748): the Environment section reads `Engine 0.1.0` and `Protocol v1`. |
 
 ## Terminal QA summary (2026-12-20)
 
