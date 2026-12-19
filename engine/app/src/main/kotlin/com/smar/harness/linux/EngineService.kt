@@ -199,6 +199,8 @@ class EngineService : Service() {
     // back atomically on load.
     val settingsMirror = EngineStateMirror(FileMirrorStore(dataRoot.resolve("state").resolve("engine.json")))
     val mirrorLoad = settingsMirror.load(epoch = java.util.UUID.randomUUID().toString())
+    // The mirror is what Settings reads: keep the engine's own version there.
+    settingsMirror.setProtocol(mirrorLoad.mirror.protocolVersion, BuildConfig.VERSION_NAME)
     engineLog.append(
       LogLevel.info,
       "state",

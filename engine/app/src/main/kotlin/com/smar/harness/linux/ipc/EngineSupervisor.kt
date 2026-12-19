@@ -110,7 +110,8 @@ class EngineSupervisor(
 
   fun hello(protocolVersion: Int, engineVersion: String?): String {
     this.protocolVersion = protocolVersion
-    if (!engineVersion.isNullOrBlank()) this.engineVersion = engineVersion
+    // The caller's version is not the engine's: keep our own for reports.
+    settingsMirror?.setProtocol(this.protocolVersion, this.engineVersion)
     return JsonObject().apply {
       addProperty("engineEpoch", epoch)
       addProperty("protocolVersion", protocolVersion)

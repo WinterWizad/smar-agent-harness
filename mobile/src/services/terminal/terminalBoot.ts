@@ -7,6 +7,7 @@
  */
 import { configureTerminalRuntime } from './boot';
 import { NativeTerminalClient, engineBridge } from './nativeClient';
+import { PROTOCOL_VERSION } from './protocol';
 
 export async function bootTerminal(): Promise<void> {
   const bridge = engineBridge();
@@ -16,6 +17,14 @@ export async function bootTerminal(): Promise<void> {
   }
   const client = new NativeTerminalClient(bridge);
   try {
+    // Handshake first: the engine records the protocol it is speaking to us.
+    await bridge.call(
+      'hello',
+      JSON.stringify({
+        protocolVersion: PROTOCOL_VERSION,
+        engineVersion: 'smar-power',
+      }),
+    );
     // A cheap round-trip proves the service is bound and answering.
     await client.list();
     configureTerminalRuntime({ engine: 'ready', client });

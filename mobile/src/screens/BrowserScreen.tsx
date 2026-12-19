@@ -396,6 +396,8 @@ export default function BrowserScreen() {
             hasPage={page !== undefined}
             onClear={() => {
               const result = controller.clearData({ confirm: true });
+              // Clearing closes the page, so there is nothing left to take over.
+              if (result.cleared) controller.resumeAgent();
               setSession(reduceBrowserClosed());
               setAddressDraft('');
               sync();
