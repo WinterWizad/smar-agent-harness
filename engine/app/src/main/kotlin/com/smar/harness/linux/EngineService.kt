@@ -137,7 +137,6 @@ class EngineService : Service() {
 
     override fun ackOutbox(argsJson: String?): String =
       supervisor.dispatch("bridge.ackOutbox", argsJson)
-    }
 
     override fun listPacks(): String = supervisor.dispatch("pack.list", null)
 
