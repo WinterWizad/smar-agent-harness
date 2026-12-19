@@ -1514,9 +1514,16 @@ export default function ChatScreen() {
             message.status !== 'stopped'
           ) {
             // streaming placeholder
+            const retry =
+              retryRef.current && retryRef.current.placeholderId === message.id ? retryRef.current : null;
             return (
               <View key={message.id} style={{ alignSelf: 'flex-start', marginVertical: 6 }}>
-                <Spinner label="Thinking" />
+                <Spinner label={retry ? `Retrying (${Math.min(autoRetryRef.current, 3)}/3)…` : 'Thinking'} />
+                {retry ? (
+                  <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2, maxWidth: '86%' }} numberOfLines={2}>
+                    {retry.error}
+                  </Text>
+                ) : null}
               </View>
             );
           }
