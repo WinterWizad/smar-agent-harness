@@ -87,7 +87,7 @@ build alone.
 - **Open**: control left in takeover after clear (30), mirror version fields (31).
 - **Blocked by deployment material**: shell/PTY/lifecycle-B, pack installs, browser automation, and other approval kinds need a provisioned rootfs, the PRoot binary, the signed pack catalog and the WebView runtime. No rootfs is provisioned, so `Start a shell` correctly fails closed.
 
-| 32 | A chat turn to Scout stayed on "Thinking" for more than two minutes with no reply; it was stopped manually. | Instrumented (SMAR_TURN trace): the provider never starts replying; the turn aborts after the 120 s first-token timeout. That error is retryable and the chat auto-retries up to 3 times without showing it, so the UI reads as endless Thinking (about 8 minutes). | Open (UX): not a hang and not a missing timeout. Show the provider error between attempts with the retry count, and shorten or make configurable the 120 s first-token timeout. The provider stall itself is outside the app (endpoint reachable with 0% packet loss, but no first token). |
+| 32 | A chat turn to Scout stayed on "Thinking" for more than two minutes with no reply; it was stopped manually. | Instrumented (SMAR_TURN trace): the provider never starts replying; the turn aborts after the 120 s first-token timeout. That error is retryable and the chat auto-retries up to 3 times without showing it, so the UI reads as endless Thinking (about 8 minutes). | Fixed (UX): the chat now shows the provider error and `Retrying (n/3)...` under the spinner. Verified on device (run 50547380482 Power): the screenshot shows the error text with Stop, and the trace shows the retry starting 9 s after the 120 s timeout. Remaining option: shorten or make configurable the 120 s first-token timeout. The provider stall itself is outside the app (endpoint reachable, no first token). |
 
 ## App-wide QA summary (2026-12-20, second pass)
 
@@ -96,9 +96,9 @@ build alone.
 - **Attachment**: verified. The attach sheet offers photo/camera/document; a PDF picked with the document picker attaches as a chip. The sheet states documents go by name only - the agent cannot read their contents.
 - **No crashes or JS exceptions** were logged during this pass.
 
-| 33 | A Workspace text file's facts rows squeeze the value column to one character per line: the title sits on the left and "author: Eric Helms..." stacks vertically on the right. | The facts row gives the key the full width and the value no minimum width. | Open (layout). |
+| 33 | A Workspace text file's facts rows squeeze the value column to one character per line: the title sits on the left and "author: Eric Helms..." stacks vertically on the right. | The facts row gives the key the full width and the value no minimum width. | Fixed in 5c99fe7 (key capped at 45% and shrinkable, value keeps flex); device re-check pending. |
 
-| 34 | After requesting an upload approval from the Browser, the "Upload approvals" panel still says "Nothing needs your approval". | The panel reads the list once on mount and the request does not refresh it. | Open. Reopening the screen (or Settings -> Approvals) shows the request. |
+| 34 | After requesting an upload approval from the Browser, the "Upload approvals" panel still says "Nothing needs your approval". | The panel reads the list once on mount and the request does not refresh it. | Fixed in 5c99fe7 (the approval panel re-reads when its refreshKey changes); device re-check pending. |
 
 ## Second app-wide pass (2026-12-20)
 
