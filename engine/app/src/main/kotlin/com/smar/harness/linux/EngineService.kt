@@ -200,7 +200,7 @@ class EngineService : Service() {
     val settingsMirror = EngineStateMirror(FileMirrorStore(dataRoot.resolve("state").resolve("engine.json")))
     val mirrorLoad = settingsMirror.load(epoch = java.util.UUID.randomUUID().toString())
     // The mirror is what Settings reads: keep the engine's own version there.
-    settingsMirror.setProtocol(mirrorLoad.mirror.protocolVersion, BuildConfig.VERSION_NAME)
+    settingsMirror.setProtocol(mirrorLoad.mirror.protocolVersion, com.smar.harness.linux.ipc.EngineSupervisor.ENGINE_VERSION)
     engineLog.append(
       LogLevel.info,
       "state",

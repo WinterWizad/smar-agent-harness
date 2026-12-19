@@ -90,7 +90,7 @@ class EngineSupervisor(
   private val eventLog = ArrayDeque<String>()
   private var seq = 0L
   private var protocolVersion = 0
-  private var engineVersion = "0.1.0"
+  private var engineVersion = ENGINE_VERSION
   private var inboxCount = 0
   /** Session ids whose exit was already audited (bounded). */
   private val auditedExits = mutableSetOf<String>()
@@ -100,6 +100,8 @@ class EngineSupervisor(
 
   companion object {
     const val MAX_EVENTS = 256
+    /** The engine APK's own version, reported in handshakes and diagnostics. */
+    const val ENGINE_VERSION = "0.1.0"
     private val OPERATION_ID = Regex("^[A-Za-z0-9._:-]{1,128}$")
     private val ACTION = Regex("^[a-z]{1,16}$")
   }
