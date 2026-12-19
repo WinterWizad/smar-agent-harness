@@ -87,7 +87,7 @@ build alone.
 - **Open**: control left in takeover after clear (30), mirror version fields (31).
 - **Blocked by deployment material**: shell/PTY/lifecycle-B, pack installs, browser automation, and other approval kinds need a provisioned rootfs, the PRoot binary, the signed pack catalog and the WebView runtime. No rootfs is provisioned, so `Start a shell` correctly fails closed.
 
-| 32 | A chat turn to Scout stayed on "Thinking" for more than two minutes with no reply; it was stopped manually. | Unknown: could be provider latency, a stalled stream, or a stuck tool loop. No JS exception was logged. | Open. Reproduced with Bookkeeper (still Thinking after 90 s). No error or timeout is shown; the turn must be stopped by hand. The phone reaches integrate.api.nvidia.com with 0% packet loss, so it is not connectivity: likely a provider request that never completes, or a missing turn timeout. |
+| 32 | A chat turn to Scout stayed on "Thinking" for more than two minutes with no reply; it was stopped manually. | Instrumented (SMAR_TURN trace): the provider never starts replying; the turn aborts after the 120 s first-token timeout. That error is retryable and the chat auto-retries up to 3 times without showing it, so the UI reads as endless Thinking (about 8 minutes). | Open (UX): not a hang and not a missing timeout. Show the provider error between attempts with the retry count, and shorten or make configurable the 120 s first-token timeout. The provider stall itself is outside the app (endpoint reachable with 0% packet loss, but no first token). |
 
 ## App-wide QA summary (2026-12-20, second pass)
 
