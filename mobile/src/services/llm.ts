@@ -930,6 +930,15 @@ async function streamOnce(
   }
 }
 
+/** Release-safe turn trace: names, counts and timings only, never content. */
+function turnTrace(message: string): void {
+  try {
+    console.log(`SMAR_TURN ${Date.now()} ${message}`);
+  } catch {
+    // Logging must never break a turn.
+  }
+}
+
 /**
  * Streams a reply and runs the tool loop. The agent keeps working until it
  * answers without a tool call, or until maxRounds is reached. Providers that
@@ -970,6 +979,7 @@ export async function streamReply(params: {
   const effectiveModel = effectiveModelFor(settings, agent);
   const profile = modelProfileFor(settings.provider, effectiveModel);
   const idleTimeoutMs = profile.supportsReasoning ? REASONING_STREAM_IDLE_TIMEOUT_MS : STREAM_IDLE_TIMEOUT_MS;
+  turnTrace(`turn start agent=${agent.id} model=${effectiveModel} history=${history.length} tools=${tools ? 'on' : 'off'}`);
   let text = '';
   // Reasoning accumulates across every round of this turn and is replayed on
   // assistant tool-call messages, so a reasoning model keeps its own state.
@@ -1019,11 +1029,13 @@ export async function streamReply(params: {
     return value;
   };
   const finish = (value: string): string => {
+    turnTrace(`turn end text=${value.length}`);
     params.onReasoningState?.(reasoningDetails());
     return value;
   };
 
   for (let round = 0; round < maxRounds; round += 1) {
+    turnTrace(`round ${round} start messages=${messages.length}`);
     let toolDefinitions = tools?.definitions;
     if (tools?.refreshDefinitions) {
       try {
@@ -1043,9 +1055,14 @@ export async function streamReply(params: {
     };
 
     let result: StreamOnceResult;
+    const requestAt = Date.now();
     try {
       result = await streamOnce(state, keys, payload, signal, onDelta, idleTimeoutMs);
+      turnTrace(
+        `round ${round} response in ${Date.now() - requestAt}ms text=${result.text.length} calls=${result.calls.length} finish=${result.finishReason ?? '-'}`,
+      );
     } catch (error) {
+      turnTrace(`round ${round} stream error after ${Date.now() - requestAt}ms: ${(error as Error)?.message ?? 'unknown'}`);
       const message = (error as Error)?.message ?? '';
       const status = (error as LlmError)?.status;
       const toolRejected =
@@ -1137,6 +1154,18 @@ export async function streamReply(params: {
           });
         }
       };
+      const runOne = async (item: ToolCall) => {
+        const at = Date.now();
+        turnTrace(`tool start ${item.name}`);
+        try {
+          const outcome = await tools!.run(item);
+          turnTrace(`tool done ${item.name} in ${Date.now() - at}ms ok=${outcome.step.ok}`);
+          return outcome;
+        } catch (error) {
+          turnTrace(`tool failed ${item.name} in ${Date.now() - at}ms: ${(error as Error)?.message ?? 'unknown'}`);
+          throw error;
+        }
+      };
       let index = 0;
       while (index < calls.length) {
         const call = calls[index];
@@ -1144,12 +1173,12 @@ export async function streamReply(params: {
           // Consecutive read-only calls inspect state, so run them together.
           const batch: ToolCall[] = [];
           while (index < calls.length && READ_ONLY_TOOLS.has(calls[index].name)) batch.push(calls[index++]);
-          const outcomes = await Promise.all(batch.map((item) => tools!.run(item)));
+          const outcomes = await Promise.all(batch.map(runOne));
           outcomes.forEach((outcome, offset) => record(batch[offset], outcome));
           onToolSteps?.([...steps]);
         } else {
           // Writes, deletes, downloads and agent changes stay strictly ordered.
-          const outcome = await tools!.run(call);
+          const outcome = await runOne(call);
           record(call, outcome);
           onToolSteps?.([...steps]);
           index += 1;
