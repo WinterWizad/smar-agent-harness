@@ -106,7 +106,10 @@ export class NativeTerminalClient implements TerminalClient {
   }
 
   list(): Promise<ListResult> {
-    return this.call<ListResult>('session.list', {});
+    return this.call<unknown>('session.list', {}).then((result) =>
+      // The engine historically returned a bare array; accept both shapes.
+      Array.isArray(result) ? { sessions: result as ListResult['sessions'] } : (result as ListResult),
+    );
   }
 
   close(args: SessionArgs): Promise<CloseResult> {

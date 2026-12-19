@@ -66,9 +66,10 @@ export default function TerminalScreen() {
     }
     try {
       const listed = await current.client.list();
-      setSessions(listed.sessions);
-      setActiveSessionId((previous) => previous ?? listed.sessions[0]?.sessionId);
-      setOutbox(await current.client.listOutbox());
+      setSessions(Array.isArray(listed?.sessions) ? listed.sessions : []);
+      setActiveSessionId((previous) => previous ?? listed?.sessions?.[0]?.sessionId);
+      const batches = await current.client.listOutbox();
+      setOutbox(Array.isArray(batches) ? batches : []);
     } catch (caught) {
       setError({ code: 'BINDER_DEAD', message: (caught as Error)?.message });
     }
