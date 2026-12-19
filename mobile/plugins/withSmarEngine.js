@@ -59,7 +59,15 @@ const withEngineManifest = (config) =>
     const visible = manifest.queries.some((query) =>
       (query.package ?? []).some((item) => item.$['android:name'] === ENGINE_PACKAGE),
     );
-    if (!visible) manifest.queries.push({ package: [{ $: { 'android:name': ENGINE_PACKAGE } }] });
+    if (!visible) {
+      // Merge into an existing <queries> block instead of adding a second one.
+      const entry = { $: { 'android:name': ENGINE_PACKAGE } };
+      if (manifest.queries.length) {
+        manifest.queries[0].package = [...(manifest.queries[0].package ?? []), entry];
+      } else {
+        manifest.queries.push({ package: [entry] });
+      }
+    }
     return mod;
   });
 
