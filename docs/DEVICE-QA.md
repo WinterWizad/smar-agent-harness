@@ -96,12 +96,14 @@ build alone.
 - **Attachment**: verified. The attach sheet offers photo/camera/document; a PDF picked with the document picker attaches as a chip. The sheet states documents go by name only - the agent cannot read their contents.
 - **No crashes or JS exceptions** were logged during this pass.
 
-| 33 | A Workspace text file's facts rows squeeze the value column to one character per line: the title sits on the left and "author: Eric Helms..." stacks vertically on the right. | The facts row gives the key the full width and the value no minimum width. | Fixed in 5c99fe7 (key capped at 45% and shrinkable, value keeps flex); device re-check pending. |
+| 33 | A Workspace text file's facts rows squeeze the value column to one character per line: the title sits on the left and "author: Eric Helms..." stacks vertically on the right. | The facts row gives the key the full width and the value no minimum width. | Verified on device (run 50549210662): long keys truncate at two lines and the value column wraps normally instead of one character per line. |
 
-| 34 | After requesting an upload approval from the Browser, the "Upload approvals" panel still says "Nothing needs your approval". | The panel reads the list once on mount and the request does not refresh it. | Fixed in 5c99fe7 (the approval panel re-reads when its refreshKey changes); device re-check pending. |
+| 34 | After requesting an upload approval from the Browser, the "Upload approvals" panel still says "Nothing needs your approval". | The panel reads the list once on mount and the request does not refresh it. | Verified on device (run 50549210662): the new request shows as pending with its countdown, and after Approve the panel shows it approved with the Send upload hint. |
 
 ## Second app-wide pass (2026-12-20)
 
 - **Approvals**: the kind filter chips render and work (`All 1`, `Upload 1`); the upload request created from the Browser appears in Settings, and an expired one (5 min TTL) offers no decision buttons - default-deny works.
 - **Workspace edit**: saved and verified on a QA-owned file (`bookkeeper/aaa-qa.md`: notes now read "Written by hand. Agents read QA-EDIT this first.", header updated to "You - Now"). The edit sheet also opens for agent-owned files (canceled there).
 - **Chat retry UX**: the provider error and the retry attempt are now shown under the spinner instead of a bare "Thinking" (code fix, device re-check pending the next build).
+
+| 35 | Uploads can be approved but not sent: Send upload fails because the native bridge does not implement `bridge.stageInbox` (nor `bridge.fetchOutboxFile`). | The file-transfer half of the AIDL bridge (ParcelFileDescriptor) is not connected yet. | Open (known limitation). Outbox imports on the phone cannot fetch their files either until it is. |
