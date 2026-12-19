@@ -75,3 +75,14 @@ build alone.
 | 28 | With one session present there was no way to start another shell: the Start a shell button exists only in the empty state. | The `newShell` action was only rendered inside the empty card. | A New shell button is shown beside the session tabs whenever sessions exist. Device check blocked until a rootfs exists (no session can be created). |
 
 | 29 | Log-tail and audit timestamps are UTC while the phone shows local time, with no timezone label. | `clockTime`/`auditTime` use `toISOString` for determinism. | The sections are labelled UTC (`Log tail · UTC`, `Audit log · UTC`). Verified on device (run 50530447882): the section reads `Log tail · UTC`. |
+
+| 30 | After "Clear browser data" the Browser stays in takeover: "You have control (epoch 1). The agent is paused." with a Give control back banner, even though the page was closed. | `BrowserController.clearData` calls `takeOver()` to fence automation, then closes the page, but never hands control back. | Open. Fix: after a confirmed clear, resume the agent (the page it was fencing is gone). |
+
+| 31 | Engine settings and diagnostics report `Protocol v0` and `Engine unknown` although the engine is 0.1.0. | The engine state mirror never records the engine's real protocol version or version string. | Open (cosmetic today; matters once protocol compatibility is checked against the mirror). |
+
+## Terminal QA summary (2026-12-20)
+
+- **Verified on device** (Android 14, ARM64): engine binds under the signature permission; Terminal tab lists live and recovered sessions; a recovered record shows its error and time and can be dismissed; the diagnostics bundle renders (audit, storage areas, filterable log tail); the Browser screen renders its not-connected states; the LAN address confirmation appears for `192.168.1.20`; clear-data confirms and reports; settings sync detected one drift and "Send to engine" made it match; a backup exported to Documents (622 KB valid JSON) was read back by the import picker and parsed to the replace confirmation.
+- **Fixed during QA**: startup crash (25), host shell instead of PRoot (26), hidden engine error (27), missing new-shell action (28), unlabeled UTC times (29).
+- **Open**: control left in takeover after clear (30), mirror version fields (31).
+- **Blocked by deployment material**: shell/PTY/lifecycle-B, pack installs, browser automation, and other approval kinds need a provisioned rootfs, the PRoot binary, the signed pack catalog and the WebView runtime. No rootfs is provisioned, so `Start a shell` correctly fails closed.
