@@ -95,3 +95,13 @@ build alone.
 - **Workspace**: verified rendering (81 files, 8506.8 KB, 6 folders grouped by agent), file creation (the count went 81 -> 82 for `general/qa-check.md`), and file read (a file opened to its detail screen). Editing: the Edit file sheet opens for a text file (facts + notes, Cancel/Save); an actual save was not performed on user data.
 - **Attachment**: verified. The attach sheet offers photo/camera/document; a PDF picked with the document picker attaches as a chip. The sheet states documents go by name only - the agent cannot read their contents.
 - **No crashes or JS exceptions** were logged during this pass.
+
+| 33 | A Workspace text file's facts rows squeeze the value column to one character per line: the title sits on the left and "author: Eric Helms..." stacks vertically on the right. | The facts row gives the key the full width and the value no minimum width. | Open (layout). |
+
+| 34 | After requesting an upload approval from the Browser, the "Upload approvals" panel still says "Nothing needs your approval". | The panel reads the list once on mount and the request does not refresh it. | Open. Reopening the screen (or Settings -> Approvals) shows the request. |
+
+## Second app-wide pass (2026-12-20)
+
+- **Approvals**: the kind filter chips render and work (`All 1`, `Upload 1`); the upload request created from the Browser appears in Settings, and an expired one (5 min TTL) offers no decision buttons - default-deny works.
+- **Workspace edit**: saved and verified on a QA-owned file (`bookkeeper/aaa-qa.md`: notes now read "Written by hand. Agents read QA-EDIT this first.", header updated to "You - Now"). The edit sheet also opens for agent-owned files (canceled there).
+- **Chat retry UX**: the provider error and the retry attempt are now shown under the spinner instead of a bare "Thinking" (code fix, device re-check pending the next build).
