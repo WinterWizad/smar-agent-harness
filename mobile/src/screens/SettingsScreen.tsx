@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Alert,
   Linking,
@@ -21,7 +21,17 @@ import { useStore } from '../store/AppStore';
 import { useTheme, radius, space, ENERGY } from '../theme';
 import { PROVIDERS, providerById } from '../lib/providers';
 import { requestProfileLine } from '../lib/modelProfile';
-import { clearDemoData, hasDemoData } from '../lib/actions';
+import { clearDemoData, hasDemoData, pushAudit } from '../lib/actions';
+import { TERMINAL_SETTING_BOUNDS } from '../lib/terminalState';
+import { appAuditLog, recordShellAccess, uiCorrelation } from '../services/terminal/auditService';
+import { getTerminalRuntime } from '../services/terminal/runtime';
+import { StoragePanel } from '../components/StoragePanel';
+import { SettingsSyncPanel } from '../components/SettingsSyncPanel';
+import { ReleaseStatusPanel } from '../components/ReleaseStatusPanel';
+import { DiagnosticsPanel } from '../components/DiagnosticsPanel';
+import { AuditLogPanel } from '../components/AuditLogPanel';
+import { ApprovalPanel } from '../components/ApprovalPanel';
+import type { AuditEntry } from '../services/terminal/auditLog';
 import { buildDiagnostics, exportBackup, MAX_SHARE_CHARS, parseBackup } from '../lib/backup';
 import { pingProvider } from '../services/llm';
 import { haptic, playSound, setSoundEnabled } from '../services/sound';
@@ -76,9 +86,27 @@ export default function SettingsScreen() {
   const [endpoint, setEndpoint] = useState('');
   const [mcpEditId, setMcpEditId] = useState('');
   const [mcpDraft, setMcpDraft] = useState('');
+  const [auditEntries, setAuditEntries] = useState<AuditEntry[]>([]);
+  const [auditDiscarded, setAuditDiscarded] = useState(0);
   const styles = makeStyles(colors);
 
+  // Read-only view of the durable terminal audit log (never part of the snapshot).
+  const loadAudit = async () => {
+    try {
+      const read = await appAuditLog().entries(100);
+      setAuditEntries(read.entries);
+      setAuditDiscarded(read.discarded);
+    } catch {
+      setAuditEntries([]);
+      setAuditDiscarded(0);
+    }
+  };
+  useEffect(() => {
+    void loadAudit();
+  }, []);
+
   const provider = providerById(state.settings.provider);
+  const terminalClient = getTerminalRuntime().client;
   const agents = state.agents.filter((agent) => agent.type === 'agent');
   const keyCount = PROVIDERS.filter((item) => Boolean(apiKeys[item.id])).length;
 
@@ -191,6 +219,29 @@ export default function SettingsScreen() {
     } catch {
       showToast('Could not save the backup file');
     }
+  };
+
+  const setAgentShell = (agentId: string, value: boolean) => {
+    const agentName = state.agents.find((item) => item.id === agentId)?.name ?? agentId;
+    update((draft) => {
+      const target = draft.agents.find((item) => item.id === agentId);
+      if (!target) return;
+      target.terminalAccess = value;
+      pushAudit(
+        draft,
+        { id: 'user', name: 'You' },
+        'agent-update',
+        `Shell access ${value ? 'enabled' : 'disabled'} for ${target.name}`,
+      );
+    });
+    void recordShellAccess(appAuditLog(), {
+      agentName,
+      enabled: value,
+      correlationId: uiCorrelation(),
+    })
+      .then(() => loadAudit())
+      .catch(() => undefined);
+    showToast(value ? 'Shell access enabled' : 'Shell access disabled');
   };
 
   const changeMuteAll = async (muted: boolean) => {
@@ -381,6 +432,152 @@ export default function SettingsScreen() {
           </View>
           <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 2, paddingBottom: 4 }}>
             Short UI sounds for sends, replies, saves and approvals. The device silent switch still silences them. Mute all sounds overrides this.
+          </Text>
+        </View>
+
+        <SectionLabel>Linux terminal</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          <View style={styles.row}>
+            <Ionicons name="terminal-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Terminal & browser</Text>
+            <Switch
+              label="Linux terminal and browser"
+              value={state.settings.terminalEnabled}
+              onChange={(value) => {
+                setSetting('terminalEnabled', value);
+                showToast(value ? 'Terminal enabled' : 'Terminal hidden');
+              }}
+            />
+          </View>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 2, paddingBottom: 4 }}>
+            Power build only: a Debian shell and an in-app browser in a separate engine app. Off hides both.
+          </Text>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="globe-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Browser automation</Text>
+            <Switch
+              label="Browser automation"
+              value={state.settings.terminalBrowserAutomation}
+              onChange={(value) => setSetting('terminalBrowserAutomation', value)}
+            />
+          </View>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 2, paddingBottom: 4 }}>
+            Lets an agent click and type in the in-app browser. Passwords, OTP and checkout always hand control back to you.
+          </Text>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="save-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Keep browser profile</Text>
+            <Switch
+              label="Keep browser profile"
+              value={state.settings.terminalBrowserProfile}
+              onChange={(value) => setSetting('terminalBrowserProfile', value)}
+            />
+          </View>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 2, paddingBottom: 4 }}>
+            Stays signed in between browser sessions. Cookies stay on this phone and can be cleared from the browser.
+          </Text>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="cloud-download-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Engine update prompts</Text>
+            <Switch
+              label="Engine update prompts"
+              value={state.settings.terminalEngineAutoUpdatePrompt}
+              onChange={(value) => setSetting('terminalEngineAutoUpdatePrompt', value)}
+            />
+          </View>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="layers-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Shell sessions</Text>
+            <Text style={styles.rowValue}>{state.settings.terminalMaxSessions}</Text>
+          </View>
+          <View style={{ paddingHorizontal: 12, paddingBottom: 10 }}>
+            <Segmented
+              options={['1', '2', '3', '4']}
+              value={String(state.settings.terminalMaxSessions)}
+              onChange={(value) => setSetting('terminalMaxSessions', Number(value))}
+              label="Concurrent shell sessions"
+            />
+          </View>
+          <Divider />
+          <View style={styles.row}>
+            <Ionicons name="server-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Storage budget</Text>
+            <Text style={styles.rowValue}>{state.settings.terminalStorageBudgetMB} MB</Text>
+            <IconButton
+              icon="remove-circle-outline"
+              label="Lower storage budget"
+              size={18}
+              onPress={() =>
+                setSetting(
+                  'terminalStorageBudgetMB',
+                  Math.max(
+                    TERMINAL_SETTING_BOUNDS.storageBudgetMB.min,
+                    state.settings.terminalStorageBudgetMB - 512,
+                  ),
+                )
+              }
+            />
+            <IconButton
+              icon="add-circle-outline"
+              label="Raise storage budget"
+              size={18}
+              onPress={() =>
+                setSetting(
+                  'terminalStorageBudgetMB',
+                  Math.min(
+                    TERMINAL_SETTING_BOUNDS.storageBudgetMB.max,
+                    state.settings.terminalStorageBudgetMB + 512,
+                  ),
+                )
+              }
+            />
+          </View>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 2, paddingBottom: 4 }}>
+            Soft budget for the Linux environment. Installs pause before the phone runs out of space; it never deletes your files.
+          </Text>
+          <ReleaseStatusPanel runtime={getTerminalRuntime()} />
+          <Divider />
+          <SettingsSyncPanel
+            client={getTerminalRuntime().client}
+            local={state.settings}
+            onNotice={showToast}
+          />
+          <Divider />
+          <StoragePanel client={getTerminalRuntime().client} />
+          <Divider />
+          <DiagnosticsPanel client={getTerminalRuntime().client} />
+          <Divider />
+          <AuditLogPanel entries={auditEntries} discarded={auditDiscarded} />
+          {terminalClient ? (
+            <>
+              <Divider />
+              <ApprovalPanel client={terminalClient} title="Approvals" filterable onNotice={showToast} />
+            </>
+          ) : null}
+        </View>
+
+        <SectionLabel>Shell access</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          {state.agents.map((item, index) => (
+            <View key={item.id}>
+              {index === 0 ? null : <Divider />}
+              <View style={styles.row}>
+                <Avatar agent={item} size={24} />
+                <Text style={styles.rowLabel}>{item.name}</Text>
+                <Switch
+                  label={`Shell access for ${item.name}`}
+                  value={item.terminalAccess === true}
+                  onChange={(value) => setAgentShell(item.id, value)}
+                />
+              </View>
+            </View>
+          ))}
+          <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 2, paddingBottom: 4 }}>
+            Senku starts with shell access; every other agent is opt-in. Changes are recorded in the permission log.
           </Text>
         </View>
 

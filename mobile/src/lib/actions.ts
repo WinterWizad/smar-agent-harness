@@ -1,5 +1,6 @@
 import type { Agent, AppState, Draft, Message, WorkspaceFile } from '../types';
 import { pick, slugify, uid, uniqueId } from './id';
+import { defaultTerminalAccess } from './terminalState';
 import { ID_THEMES, TEMPLATES } from '../data/seed';
 
 export function agentById(state: AppState, id: string | null | undefined): Agent | undefined {
@@ -373,6 +374,7 @@ export function createAgentFromDraft(state: AppState, draft: Draft): Agent {
     memory: 0,
     memoryMode: 'workspace',
     photoInput: draft.tools.includes('Photo input'),
+    terminalAccess: defaultTerminalAccess(id),
     createdAt: Date.now(),
   };
   state.agents.push(agent);

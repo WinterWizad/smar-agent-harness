@@ -1,4 +1,4 @@
-import { Directory, File, Paths } from 'expo-file-system';
+import { Directory, File, FileMode, Paths } from 'expo-file-system';
 import * as Clipboard from 'expo-clipboard';
 import * as Calendar from 'expo-calendar';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
@@ -6,6 +6,7 @@ import { scheduleReminder, sendNotification } from './notifications';
 import type { Agent, AppState, McpServerConfig, MemoryMode, ScheduledJob, WorkspaceFile } from '../types';
 import { uid } from '../lib/id';
 import { formatJobTime, jobStatus, parseTimeOfDay } from '../lib/jobs';
+import { readTextWindow } from '../lib/textWindow';
 import {
   MCP_PRESETS,
   McpClient,
@@ -16,6 +17,17 @@ import {
   parseMcpToolName,
   presetByKey,
 } from './mcp';
+import {
+  TERMINAL_TOOL_NAMES,
+  checkSessionAccess,
+  parseTerminalCall,
+  type TerminalToolName,
+} from './terminal/contract';
+import type { TerminalClient } from './terminal/client';
+import { compileSnapshot, type RawSnapshot, type RawSnapshotElement } from './browser/snapshot';
+import { checkNavigation, guardAction, refGeneration } from './browser/policy';
+import { BROWSER_TOOL_NAMES, parseBrowserCall, type BrowserToolName } from './browser/contract';
+import type { BrowserActionResult, BrowserClient } from './browser/client';
 import {
   agentFolder,
   canAgentReadFile,
@@ -103,6 +115,10 @@ const MAX_FETCH_CHARS = 8000;
 const MAX_TOOL_CHARS = 4000;
 /** Largest page read_workspace_file returns when asked for more. */
 const MAX_READ_CHARS = 20000;
+/** Per-file cap when searching text stored on disk; the whole file is never read. */
+const SEARCH_DISK_BYTES = 64 * 1024;
+/** Total bytes search_workspace may read from disk-backed text in one call. */
+const SEARCH_DISK_BUDGET = 256 * 1024;
 /**
  * Tools that change something. PLAN mode refuses all of them (MCP tools are
  * judged by their readOnlyHint instead). draft_agent is absent on purpose: it
@@ -129,6 +145,17 @@ const MUTATING_TOOLS = new Set([
   'open_external',
   'copy_to_clipboard',
   'delegate_task',
+  // Terminal mutations. The terminal itself is gated by terminalAccess and
+  // the terminal setting; PLAN mode refuses these like any other mutation.
+  'terminal_start',
+  'terminal_input',
+  'terminal_interrupt',
+  'terminal_kill',
+  'terminal_close',
+  // Browser actions that can change something outside the page view.
+  'browser_click',
+  'browser_type',
+  'browser_press',
 ]);
 const MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
@@ -811,7 +838,8 @@ function readBack(state: AppState, path: string): string {
   const file = fileAtPath(state, path);
   if (!file) return `Read-back: ${path} does not exist now.`;
   if (file.binary) {
-    return `Read-back: ${path} exists (${file.mime ?? 'file'}, ${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB).`;
+    const kind = file.textOnDisk ? `${file.mime ?? 'text'}, text on disk` : file.mime ?? 'file';
+    return `Read-back: ${path} exists (${kind}, ${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB).`;
   }
   const notes = (file.notes ?? '').length;
   return `Read-back: ${path} now has ${file.rows.length} row${file.rows.length === 1 ? '' : 's'} and ${notes} note char${notes === 1 ? '' : 's'}.`;
@@ -1019,6 +1047,247 @@ function describeMcpServer(cfg: McpServerConfig, secrets?: Record<string, string
   return `${cfg.id} — ${cfg.name} <${redactUrl(cfg.url)}> preset:${cfg.preset ?? 'custom'} enabled:${cfg.enabled} agents:${cfg.agentIds.join(',') || 'none'} auth:${cfg.auth}${hasSecret ? ' token:set' : ' token:none'}${cfg.serverInfo ? ` server:${cfg.serverInfo}` : ''}${cfg.lastError ? ` lastError:${cfg.lastError}` : ''}\n  tools: ${tools || 'none discovered yet'}`;
 }
 
+/** Agent tools for the Linux terminal; registered only when enabled and allowed. */
+const TERMINAL_TOOL_DEFINITIONS: ToolDef[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'terminal_start',
+      description:
+        'Start a shell session in the Linux environment. Give a command for a one-shot job (real exit code) or omit it for an interactive shell. Returns a session id and first output.',
+      parameters: {
+        type: 'object',
+        properties: {
+          command: { type: 'string', description: 'Shell command line to run (command mode).' },
+          cwd: { type: 'string', description: 'Absolute working directory inside the environment.' },
+          label: { type: 'string', description: 'Short label shown in the Terminal tab.' },
+          mode: { type: 'string', enum: ['command', 'interactive'], description: 'Defaults from whether command is given.' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'terminal_read',
+      description:
+        'Read new output from one of your sessions since a cursor. Returns output, the next cursor, status, exit code and any truncation marker. wait_ms waits briefly for more output.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string' },
+          cursor: { type: 'integer', description: 'Next sequence to read; omit to continue from your last read.' },
+          wait_ms: { type: 'integer', description: 'Wait up to 10000 ms for new output.' },
+          max_chars: { type: 'integer', description: 'Cap on returned characters.' },
+        },
+        required: ['session_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'terminal_wait',
+      description: 'Wait for a command-mode session to exit (short timeout). Does not transfer output.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string' },
+          timeout_ms: { type: 'integer', description: 'Up to 10000 ms.' },
+        },
+        required: ['session_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'terminal_input',
+      description:
+        'Send text to an interactive session you own (for example an answer to a prompt). Refused while the user is in control.',
+      parameters: {
+        type: 'object',
+        properties: {
+          session_id: { type: 'string' },
+          text: { type: 'string' },
+          newline: { type: 'boolean', description: 'Append Enter (default false).' },
+        },
+        required: ['session_id', 'text'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'terminal_interrupt',
+      description: 'Send Ctrl-C (SIGINT) to the foreground process group of your session.',
+      parameters: {
+        type: 'object',
+        properties: { session_id: { type: 'string' } },
+        required: ['session_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'terminal_kill',
+      description: 'Terminate your session and its process group.',
+      parameters: {
+        type: 'object',
+        properties: { session_id: { type: 'string' } },
+        required: ['session_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'terminal_list',
+      description: 'List your terminal sessions with owner, mode, status, control state and working directory.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'terminal_close',
+      description: 'Close one of your sessions. Never closes a user-owned session.',
+      parameters: {
+        type: 'object',
+        properties: { session_id: { type: 'string' } },
+        required: ['session_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
+/** Agent tools for the in-app browser; registered when automation is on. */
+const BROWSER_TOOL_DEFINITIONS: ToolDef[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'browser_open',
+      description:
+        'Open an http(s) page in the in-app browser. Private/LAN origins need the user to confirm them in the Browser screen.',
+      parameters: {
+        type: 'object',
+        properties: { url: { type: 'string' } },
+        required: ['url'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_snapshot',
+      description:
+        'Read the current page: title, URL, generation, visible text, links, buttons and inputs (values are never included).',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_click',
+      description: 'Click an element by ref from the latest snapshot. Payment/checkout targets are refused.',
+      parameters: {
+        type: 'object',
+        properties: { ref: { type: 'string' } },
+        required: ['ref'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_type',
+      description:
+        'Type into a field by ref from the latest snapshot. Password, card and OTP fields require the user; refs from an older page are refused.',
+      parameters: {
+        type: 'object',
+        properties: {
+          ref: { type: 'string' },
+          text: { type: 'string' },
+          submit: { type: 'boolean', description: 'Press Enter after typing.' },
+        },
+        required: ['ref', 'text'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_press',
+      description: 'Press a key (Enter, Tab, Escape, arrows) on the focused element.',
+      parameters: {
+        type: 'object',
+        properties: { key: { type: 'string' } },
+        required: ['key'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_scroll',
+      description: 'Scroll the page by dx/dy pixels.',
+      parameters: {
+        type: 'object',
+        properties: { dx: { type: 'integer' }, dy: { type: 'integer' } },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_wait',
+      description: 'Wait up to 10000 ms for the page to change (bounded).',
+      parameters: {
+        type: 'object',
+        properties: { ms: { type: 'integer' } },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_screenshot',
+      description: 'Capture the visible page as an image you can inspect.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_back',
+      description: 'Go back one page.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'browser_close',
+      description: 'Close the browser page.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+];
+
 export function createToolRunner(params: {
   state: AppState;
   agent: Agent;
@@ -1072,6 +1341,15 @@ export function createToolRunner(params: {
     stop: () => Promise<{ km: number; minutes: number; points: number } | null>;
     status: () => string;
   };
+  /**
+   * Linux terminal client (Power native module bound to the engine). Omitted
+   * when the engine is unavailable; terminal calls then report ENGINE_MISSING.
+   */
+  terminal?: TerminalClient;
+  /** Browser automation client (Power WebView runtime). Omitted when unavailable. */
+  browser?: BrowserClient;
+  /** Ask the user to confirm a private/LAN origin. Default refuses. */
+  confirmPrivateOrigin?: (origin: string) => Promise<boolean>;
 }): ToolRunner {
   const {
     state,
@@ -1088,6 +1366,9 @@ export function createToolRunner(params: {
     openMode,
     openExternal,
     walk,
+    terminal,
+    browser,
+    confirmPrivateOrigin,
   } = params;
   const mode = agent.mode ?? 'build';
   // Enforced here, not in the prompt: AUTO skips per-save approval but never
@@ -1126,6 +1407,16 @@ export function createToolRunner(params: {
     }
     return [
       ...(manageAgents ? [...BASE_TOOL_DEFINITIONS, ...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS] : BASE_TOOL_DEFINITIONS),
+      // Terminal tools exist only when the feature is on, the agent is
+      // allowed, and an engine client is actually connected. Without a client
+      // they would always fail, so they are not advertised; a stale call is
+      // still answered with ENGINE_MISSING by the runner.
+      ...(terminal && state.settings.terminalEnabled !== false && agent.terminalAccess === true
+        ? TERMINAL_TOOL_DEFINITIONS
+        : []),
+      ...(browser && state.settings.terminalEnabled !== false && state.settings.terminalBrowserAutomation !== false
+        ? BROWSER_TOOL_DEFINITIONS
+        : []),
       ...mcpDefinitions,
     ];
   };
@@ -1140,6 +1431,325 @@ export function createToolRunner(params: {
     ),
     step: { name, label: `${label} blocked`, ok: false },
   });
+
+  const terminalMissing = (name: string): ToolRunResult => ({
+    content: toolError(
+      'failed',
+      'The Linux engine is not connected.',
+      'Tell the user to open the Terminal tab and finish engine setup; nothing was run.',
+    ),
+    step: { name, label: 'Engine missing', ok: false },
+  });
+
+  /**
+   * One terminal tool call: validate with the contract, enforce session
+   * ownership/control, then delegate to the engine client. Read-only tools are
+   * never batched with this runner (terminal_read/wait can block).
+   */
+  const runTerminal = async (name: TerminalToolName, raw: string): Promise<ToolRunResult> => {
+    let payload: unknown = {};
+    try {
+      payload = raw ? JSON.parse(raw) : {};
+    } catch {
+      return {
+        content: toolError('invalid_arguments', 'The arguments were not valid JSON.', 'Retry with valid JSON matching the schema.'),
+        step: { name, label: 'Invalid arguments', ok: false },
+      };
+    }
+    const parsed = parseTerminalCall(name, payload);
+    if (!parsed.ok) {
+      return {
+        content: toolError('invalid_arguments', parsed.error, 'Retry with arguments matching the tool schema.'),
+        step: { name, label: 'Invalid arguments', ok: false },
+      };
+    }
+    const call = parsed.value;
+    if (!terminal) return terminalMissing(name);
+
+    if ('session_id' in call.args) {
+      const facts = await terminal.session(call.args.session_id);
+      const access = checkSessionAccess(name, facts, agent.id);
+      if (!access.ok) {
+        const detail =
+          access.code === 'NOT_FOUND'
+            ? `No session "${call.args.session_id}".`
+            : access.code === 'PERMISSION_DENIED'
+              ? `Session "${call.args.session_id}" belongs to the user or another agent.`
+              : `The user is in control of session "${call.args.session_id}".`;
+        return {
+          content: toolError(
+            access.code === 'NOT_FOUND' ? 'not_found' : 'blocked',
+            detail,
+            access.code === 'USER_IN_CONTROL'
+              ? 'Reading is still allowed; wait until the user hands control back.'
+              : 'Use terminal_list to see your sessions.',
+          ),
+          step: { name, label: access.code, ok: false },
+        };
+      }
+    }
+
+    try {
+      switch (call.tool) {
+        case 'terminal_start': {
+          const result = await terminal.start(call.args);
+          return {
+            content: `Started ${result.sessionId} (${result.mode}, ${result.status}) at cursor ${result.cursor}.\n${result.output || '(no output yet)'}`,
+            step: { name, label: `Started ${result.sessionId}`, ok: true },
+          };
+        }
+        case 'terminal_read': {
+          const result = await terminal.read(call.args);
+          const exit = result.exitCode !== undefined ? ` exit ${result.exitCode}` : '';
+          const gap =
+            result.truncatedBefore !== undefined
+              ? `\n[output before seq ${result.truncatedBefore} was dropped]`
+              : '';
+          return {
+            content: `[${result.sessionId} ${result.status}${exit} · cursor ${result.cursor} · ${result.control} in control]\n${result.output || '(no new output)'}${gap}`,
+            step: { name, label: `Read ${result.sessionId}`, ok: true },
+          };
+        }
+        case 'terminal_wait': {
+          const result = await terminal.wait(call.args);
+          const exit = result.exitCode !== undefined ? ` (exit ${result.exitCode})` : '';
+          return {
+            content: `Session ${result.sessionId}: ${result.status}${exit}${result.timedOut ? ' - still running, timed out' : ''}.`,
+            step: { name, label: `Waited ${result.sessionId}`, ok: true },
+          };
+        }
+        case 'terminal_input': {
+          const result = await terminal.input(call.args);
+          return {
+            content: `Sent input to ${result.sessionId}. Status ${result.status}, cursor ${result.cursor}.`,
+            step: { name, label: `Input ${result.sessionId}`, ok: true },
+          };
+        }
+        case 'terminal_interrupt':
+        case 'terminal_kill': {
+          const result =
+            call.tool === 'terminal_interrupt'
+              ? await terminal.interrupt(call.args)
+              : await terminal.kill(call.args);
+          return {
+            content: `${call.tool === 'terminal_interrupt' ? 'Interrupted' : 'Killed'} ${result.sessionId}. Status ${result.status}.`,
+            step: { name, label: `${call.tool} ${result.sessionId}`, ok: true },
+          };
+        }
+        case 'terminal_list': {
+          const result = await terminal.list();
+          if (!result.sessions.length) {
+            return { content: 'No terminal sessions you own.', step: { name, label: 'Listed 0 sessions', ok: true } };
+          }
+          const lines = result.sessions.map(
+            (item) =>
+              `${item.sessionId} — ${item.owner.kind === 'user' ? 'user' : item.owner.agentId}; ${item.mode}; ${item.status}; cwd ${item.cwd}${item.label ? `; ${item.label}` : ''}${item.control === 'user' ? '; user in control' : ''}`,
+          );
+          return { content: lines.join('\n'), step: { name, label: `Listed ${lines.length} sessions`, ok: true } };
+        }
+        case 'terminal_close': {
+          const result = await terminal.close(call.args);
+          return {
+            content: `Closed ${result.sessionId}: ${result.closed ? 'yes' : 'no'}.`,
+            step: { name, label: `Closed ${result.sessionId}`, ok: true },
+          };
+        }
+      }
+      return {
+        content: toolError('failed', 'Unknown terminal tool.', 'Use one of the terminal tools from the schema.'),
+        step: { name, label: 'Unknown tool', ok: false },
+      };
+    } catch (error) {
+      return {
+        content: toolError(
+          'failed',
+          `${name} failed: ${(error as Error)?.message ?? 'unknown error'}.`,
+          'Do not claim it worked; report the error to the user.',
+        ),
+        step: { name, label: 'Engine error', ok: false },
+      };
+    }
+  };
+
+  // Browser automation state for this runner: the latest page generation and
+  // the elements of its last observation, so a click/type can be checked
+  // against what the model actually saw.
+  let pageGeneration = -1;
+  let cachedInputs = new Map<string, RawSnapshotElement>();
+  let cachedPressables = new Map<string, RawSnapshotElement>();
+  const confirmedOrigins = new Set<string>();
+
+  const rememberObservation = (observation: RawSnapshot | undefined): string => {
+    if (!observation) return '';
+    if (typeof observation.generation === 'number') pageGeneration = observation.generation;
+    cachedInputs = new Map();
+    cachedPressables = new Map();
+    for (const input of observation.inputs ?? []) {
+      if (input.ref && refGeneration(input.ref) === pageGeneration) cachedInputs.set(input.ref, input);
+    }
+    for (const item of [...(observation.buttons ?? []), ...(observation.links ?? [])]) {
+      if (item.ref && refGeneration(item.ref) === pageGeneration) cachedPressables.set(item.ref, item);
+    }
+    return compileSnapshot(observation).text;
+  };
+
+  const refProblem = (ref: string): string | null => {
+    const generation = refGeneration(ref);
+    if (generation === null) return 'The ref is malformed; take a new snapshot.';
+    if (pageGeneration < 0) return 'No page snapshot yet; take a snapshot before acting.';
+    if (generation !== pageGeneration) return 'That ref is from an older page; take a new snapshot.';
+    return null;
+  };
+
+  const takeover = (name: string, detail: string): ToolRunResult => ({
+    content: `Needs the user: ${detail}\nThe agent did not perform this action. Ask the user to take over in the Browser screen.`,
+    step: { name, label: 'User must take over', ok: false },
+  });
+
+  const renderBrowser = (name: string, result: BrowserActionResult): ToolRunResult => {
+    const snapshot = rememberObservation(result.observation);
+    const head = [result.note, result.url ? `URL: ${result.url}` : ''].filter(Boolean).join(' · ') || 'Done.';
+    return {
+      content: `${head}${snapshot ? `\n\n${snapshot}` : ''}`,
+      step: { name, label: result.note ?? 'Browser action', ok: true },
+    };
+  };
+
+  /**
+   * One browser tool call: validate, enforce navigation/ref/sensitive policy,
+   * then delegate. Observations are compiled and bounded before the model sees
+   * them, and every ref is checked against the latest page generation.
+   */
+  const runBrowser = async (name: BrowserToolName, raw: string): Promise<ToolRunResult> => {
+    let payload: unknown = {};
+    try {
+      payload = raw ? JSON.parse(raw) : {};
+    } catch {
+      return {
+        content: toolError('invalid_arguments', 'The arguments were not valid JSON.', 'Retry with valid JSON matching the schema.'),
+        step: { name, label: 'Invalid arguments', ok: false },
+      };
+    }
+    const parsed = parseBrowserCall(name, payload);
+    if (!parsed.ok) {
+      return {
+        content: toolError('invalid_arguments', parsed.error, 'Retry with arguments matching the tool schema.'),
+        step: { name, label: 'Invalid arguments', ok: false },
+      };
+    }
+    const call = parsed.value;
+    if (!browser) {
+      return {
+        content: toolError('failed', 'The in-app browser is not connected.', 'Tell the user to open the Browser screen; nothing was done.'),
+        step: { name, label: 'Browser missing', ok: false },
+      };
+    }
+
+    try {
+      switch (call.tool) {
+        case 'browser_open': {
+          let decision = checkNavigation(call.args.url, { confirmedOrigins });
+          if (!decision.allow && decision.reason === 'private-network' && decision.origin && confirmPrivateOrigin) {
+            if (await confirmPrivateOrigin(decision.origin)) {
+              confirmedOrigins.add(decision.origin);
+              decision = checkNavigation(call.args.url, { confirmedOrigins });
+            }
+          }
+          if (!decision.allow) {
+            return {
+              content: `Browser navigation blocked (${decision.reason})${decision.origin ? `: ${decision.origin}` : ''}.${
+                decision.reason === 'private-network'
+                  ? ' The user must confirm this origin in the Browser screen (or approve the card).'
+                  : ''
+              }`,
+              step: { name, label: 'Navigation blocked', ok: false },
+            };
+          }
+          return renderBrowser(name, await browser.open(decision.url));
+        }
+        case 'browser_snapshot':
+          return renderBrowser(name, await browser.snapshot());
+        case 'browser_click': {
+          const problem = refProblem(call.args.ref);
+          if (problem) return { content: problem, step: { name, label: 'Stale ref', ok: false } };
+          const item = cachedPressables.get(call.args.ref);
+          if (!item) {
+            return {
+              content: 'That element is not in the latest snapshot; take a snapshot first.',
+              step: { name, label: 'Unknown ref', ok: false },
+            };
+          }
+          const guard = guardAction({ buttonText: item.text ?? item.label });
+          if (!guard.ok) return takeover(name, guard.detail);
+          return renderBrowser(name, await browser.click(call.args.ref));
+        }
+        case 'browser_type': {
+          const problem = refProblem(call.args.ref);
+          if (problem) return { content: problem, step: { name, label: 'Stale ref', ok: false } };
+          const field = cachedInputs.get(call.args.ref);
+          if (!field) {
+            return {
+              content: 'That field is not in the latest snapshot; take a snapshot first.',
+              step: { name, label: 'Unknown ref', ok: false },
+            };
+          }
+          const guard = guardAction({
+            fields: [
+              {
+                type: field.type,
+                autocomplete: field.autocomplete,
+                name: field.name,
+                placeholder: field.placeholder,
+                label: field.label,
+              },
+            ],
+          });
+          if (!guard.ok) return takeover(name, guard.detail);
+          return renderBrowser(name, await browser.type(call.args.ref, call.args.text, call.args.submit));
+        }
+        case 'browser_press':
+          return renderBrowser(name, await browser.press(call.args.key));
+        case 'browser_scroll':
+          return renderBrowser(name, await browser.scroll(call.args.dx, call.args.dy));
+        case 'browser_wait':
+          return renderBrowser(name, await browser.wait(call.args.ms));
+        case 'browser_screenshot': {
+          const shot = await browser.screenshot();
+          return {
+            content: shot.note ?? 'Screenshot captured and attached.',
+            step: { name, label: 'Screenshot', ok: true },
+            ...(shot.image ? { images: [shot.image] } : {}),
+          };
+        }
+        case 'browser_upload':
+          return {
+            content: 'File uploads are started from the Browser screen by you, not by the agent.',
+            step: { name, label: 'Upload needs you', ok: false },
+          };
+        case 'browser_back':
+          return renderBrowser(name, await browser.back());
+        case 'browser_close':
+          await browser.close();
+          pageGeneration = -1;
+          cachedInputs.clear();
+          cachedPressables.clear();
+          return { content: 'Browser closed.', step: { name, label: 'Browser closed', ok: true } };
+      }
+      return {
+        content: toolError('failed', 'Unknown browser tool.', 'Use a browser tool from the schema.'),
+        step: { name, label: 'Unknown tool', ok: false },
+      };
+    } catch (error) {
+      return {
+        content: toolError(
+          'failed',
+          `${name} failed: ${(error as Error)?.message ?? 'unknown error'}.`,
+          'Do not claim it worked; report the error to the user.',
+        ),
+        step: { name, label: 'Browser error', ok: false },
+      };
+    }
+  };
 
   const runInner = async (call: ToolCall): Promise<ToolRunResult> => {
     let args: any = {};
@@ -1186,6 +1796,12 @@ export function createToolRunner(params: {
     seenCalls.set(callKey, prior + 1);
 
     try {
+      if ((TERMINAL_TOOL_NAMES as readonly string[]).includes(call.name)) {
+        return await runTerminal(call.name as TerminalToolName, call.arguments ?? '');
+      }
+      if ((BROWSER_TOOL_NAMES as readonly string[]).includes(call.name)) {
+        return await runBrowser(call.name as BrowserToolName, call.arguments ?? '');
+      }
       if (call.name === 'list_workspace') {
         if (agent.memoryMode === 'off') {
           return {
@@ -1211,7 +1827,9 @@ export function createToolRunner(params: {
           ? files
               .map((file) => {
                 const body = file.binary
-                  ? `${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB ${file.mime ?? 'file'}`
+                  ? file.textOnDisk
+                    ? `${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB text on disk (${file.mime ?? 'text'})`
+                    : `${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB ${file.mime ?? 'file'}`
                   : `${file.rows.length} rows`;
                 return `${filePath(file)} — owner: ${file.owner}; ${body}${
                   file.agent === agent.id ? '; owned by you' : '; shared'
@@ -1255,11 +1873,61 @@ export function createToolRunner(params: {
             step: { name: call.name, label: `Missing ${name}`, ok: false },
           };
         }
-        if (file.binary) {
+        if (file.binary && !file.textOnDisk) {
           return {
             content: `${filePath(file)} is a ${file.mime ?? 'binary file'} (${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB). Its bytes cannot be read as text; it is previewed in the chat.`,
             step: { name: call.name, label: `Read ${filePath(file)}`, ok: true },
           };
+        }
+        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+        const requestedLimit = Math.floor(Number(args.limit) || 0);
+        const limit = Math.max(1, Math.min(requestedLimit > 0 ? requestedLimit : MAX_TOOL_CHARS, MAX_READ_CHARS));
+        if (file.binary && file.textOnDisk) {
+          // Text on disk is paged through a file handle: bounded memory, UTF-8
+          // boundaries respected, and byte offsets reported back to the model.
+          if (!file.uri) {
+            return {
+              content: toolError(
+                'not_found',
+                `${filePath(file)} has no text bytes on this device (it was restored from a backup without its file).`,
+                'Ask the user to re-send or re-import the file.',
+              ),
+              step: { name: call.name, label: `Missing bytes ${filePath(file)}`, ok: false },
+            };
+          }
+          let handle: ReturnType<File['open']> | undefined;
+          try {
+            const saved = new File(file.uri);
+            if (!saved.exists) throw new Error('the stored file is gone');
+            handle = saved.open(FileMode.ReadOnly);
+            const source = {
+              size: handle.size ?? file.size ?? 0,
+              read: async (at: number, length: number) => {
+                handle!.offset = at;
+                return handle!.readBytes(length);
+              },
+            };
+            const window = await readTextWindow(source, offset, limit);
+            const footer =
+              window.next === null
+                ? ''
+                : `\n[showing bytes ${window.from}-${window.to} of ${window.size}; pass offset=${window.next} to continue]`;
+            return {
+              content: `[${filePath(file)} bytes ${window.from}-${window.to} of ${window.size}]\n${window.text || '(no complete text in this window)'}${footer}`,
+              step: { name: call.name, label: `Read ${filePath(file)} ${window.from}-${window.to}`, ok: true },
+            };
+          } catch (error) {
+            return {
+              content: toolError(
+                'failed',
+                `Could not read ${filePath(file)}: ${(error as Error)?.message ?? 'unknown error'}.`,
+                'Report the failure to the user; do not guess the contents.',
+              ),
+              step: { name: call.name, label: `Read failed ${filePath(file)}`, ok: false },
+            };
+          } finally {
+            handle?.close();
+          }
         }
         const body = [
           ...file.rows.map(([key, value]) => `${key}: ${value}`),
@@ -1267,9 +1935,6 @@ export function createToolRunner(params: {
         ]
           .filter(Boolean)
           .join('\n') || 'The file is empty.';
-        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
-        const requestedLimit = Math.floor(Number(args.limit) || 0);
-        const limit = Math.max(1, Math.min(requestedLimit > 0 ? requestedLimit : MAX_TOOL_CHARS, MAX_READ_CHARS));
         if (offset === 0 && body.length <= limit) {
           return {
             content: body,
@@ -1378,13 +2043,43 @@ export function createToolRunner(params: {
         const needle = query.toLowerCase();
         const hits: string[] = [];
         let matchedFiles = 0;
+        let diskBudget = SEARCH_DISK_BUDGET;
         for (const file of readableFiles(state, agent.id)) {
           if (wantedFolder && pathTopFolder(filePath(file)).toLowerCase() !== wantedFolder) continue;
-          if (file.binary) continue;
-          const lines = [
-            ...file.rows.map(([k, v]) => `${k}: ${v}`),
-            ...(file.notes ? [`Notes: ${file.notes}`] : []),
-          ];
+          if (file.binary && !file.textOnDisk) continue;
+          let lines: string[];
+          if (file.binary) {
+            // Text on disk: search a bounded prefix through a file handle. The
+            // whole file is never loaded, and the budget is shared by all files.
+            if (!file.uri || diskBudget <= 0) continue;
+            const wantedBytes = Math.min(SEARCH_DISK_BYTES, diskBudget);
+            let handle: ReturnType<File['open']> | undefined;
+            try {
+              const saved = new File(file.uri);
+              if (!saved.exists) continue;
+              handle = saved.open(FileMode.ReadOnly);
+              const source = {
+                size: handle.size ?? file.size ?? 0,
+                read: async (at: number, length: number) => {
+                  handle!.offset = at;
+                  return handle!.readBytes(length);
+                },
+              };
+              const window = await readTextWindow(source, 0, wantedBytes);
+              diskBudget -= wantedBytes;
+              lines = window.text.split('\n');
+              if (window.next !== null) lines.push(`[search stopped at byte ${window.to} of ${window.size}]`);
+            } catch {
+              continue;
+            } finally {
+              handle?.close();
+            }
+          } else {
+            lines = [
+              ...file.rows.map(([k, v]) => `${k}: ${v}`),
+              ...(file.notes ? [`Notes: ${file.notes}`] : []),
+            ];
+          }
           const fileHits = lines.filter((line) => line.toLowerCase().includes(needle));
           if (!fileHits.length) continue;
           matchedFiles += 1;

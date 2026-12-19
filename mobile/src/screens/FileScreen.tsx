@@ -1,5 +1,6 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
+import { File, FileMode } from 'expo-file-system';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import type { RouteProp } from '@react-navigation/native';
@@ -8,12 +9,19 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useStore } from '../store/AppStore';
 import { useTheme, radius, space } from '../theme';
 import { agentById, fileById, formatRelative, renameFile } from '../lib/actions';
+import { readTextWindow } from '../lib/textWindow';
+import { describeSend } from '../services/terminal/bridgeViewModel';
+import { appAuditLog, recordInboxSend, uiCorrelation } from '../services/terminal/auditService';
+import { getTerminalRuntime } from '../services/terminal/runtime';
 import { FileCover } from '../components/FileCover';
 import { Button, IconButton, Sheet } from '../components/ui';
 import { ImageViewer } from '../components/ImageViewer';
 import type { RootStackParamList } from '../navigation';
 
 type FileRoute = RouteProp<RootStackParamList, 'File'>;
+
+/** How much of a disk-backed text file the file screen previews. */
+const DISK_PREVIEW_BYTES = 4000;
 
 function rowsToText(rows: [string, string][]): string {
   return rows.map(([key, value]) => `${key}: ${value}`).join('\n');
@@ -47,6 +55,46 @@ export default function FileScreen() {
   const [notes, setNotes] = useState('');
   const [rowsText, setRowsText] = useState('');
   const [viewerUri, setViewerUri] = useState<string | null>(null);
+  const [sending, setSending] = useState(false);
+  const terminalClient = getTerminalRuntime().client;
+  const [diskPreview, setDiskPreview] = useState<{ text: string; truncated: boolean; error?: string } | null>(null);
+
+  // Disk-backed text is previewed through a bounded window, never loaded whole.
+  const diskId = file?.textOnDisk ? file.id : undefined;
+  const diskUri = file?.textOnDisk ? file.uri : undefined;
+  const diskSize = file?.textOnDisk ? file.size : undefined;
+  useEffect(() => {
+    if (!diskId) return;
+    let cancelled = false;
+    if (!diskUri) {
+      setDiskPreview({ text: '', truncated: false, error: 'The text bytes are not on this device (restored from a backup without its file).' });
+      return;
+    }
+    (async () => {
+      let handle: ReturnType<File['open']> | undefined;
+      try {
+        const saved = new File(diskUri);
+        if (!saved.exists) throw new Error('The stored file is gone.');
+        handle = saved.open(FileMode.ReadOnly);
+        const source = {
+          size: handle.size ?? diskSize ?? 0,
+          read: async (at: number, length: number) => {
+            handle!.offset = at;
+            return handle!.readBytes(length);
+          },
+        };
+        const window = await readTextWindow(source, 0, DISK_PREVIEW_BYTES);
+        if (!cancelled) setDiskPreview({ text: window.text, truncated: window.next !== null });
+      } catch (error) {
+        if (!cancelled) setDiskPreview({ text: '', truncated: false, error: (error as Error)?.message ?? 'Could not read the file.' });
+      } finally {
+        handle?.close();
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [diskId, diskUri, diskSize]);
 
   if (!file) {
     return (
@@ -97,6 +145,35 @@ export default function FileScreen() {
     }
     setRenaming(false);
     showToast(`Renamed to ${renamed}`);
+  };
+
+  const sendToTerminal = async () => {
+    if (!terminalClient) return;
+    setSending(true);
+    try {
+      const payload =
+        file.binary
+          ? { name: file.name, mime: file.mime ?? 'application/octet-stream', bytes: file.uri ? await new File(file.uri).bytes() : undefined }
+          : {
+              name: file.name,
+              mime: 'text/plain',
+              text: [...file.rows.map(([key, value]) => `${key}: ${value}`), file.notes].filter(Boolean).join('\n'),
+            };
+      const summary = describeSend([payload]);
+      if (!summary.ok) throw new Error(summary.errors[0]);
+      const staged = await terminalClient.stageInbox({ files: [payload] });
+      void recordInboxSend(appAuditLog(), {
+        batchId: staged.batchId,
+        files: staged.files,
+        bytes: staged.bytes,
+        correlationId: uiCorrelation(),
+      }).catch(() => undefined);
+      showToast('Sent to the Terminal inbox');
+    } catch (error) {
+      showToast(`Could not send: ${(error as Error)?.message ?? 'error'}`);
+    } finally {
+      setSending(false);
+    }
   };
 
   const remove = () => {
@@ -152,7 +229,28 @@ export default function FileScreen() {
             : 'Shared file — every agent you approve can read this.'}
         </Text>
 
-        {file.binary && file.uri ? (
+        {file.binary && file.textOnDisk ? (
+          <View style={{ marginTop: space.md }}>
+            <View style={[styles.note, { backgroundColor: colors.soft }]}>
+              {diskPreview?.error ? (
+                <Text style={{ fontSize: 13, color: colors.muted }}>{diskPreview.error}</Text>
+              ) : diskPreview ? (
+                <>
+                  <Text style={{ fontSize: 13, color: colors.text2, lineHeight: 19 }}>
+                    {diskPreview.text || 'The file is empty.'}
+                  </Text>
+                  {diskPreview.truncated ? (
+                    <Text style={{ fontSize: 12, color: colors.muted, marginTop: 6 }}>
+                      Showing the first {Math.round(DISK_PREVIEW_BYTES / 1024)} KB. Ask an agent to read the rest.
+                    </Text>
+                  ) : null}
+                </>
+              ) : (
+                <Text style={{ fontSize: 13, color: colors.muted }}>Reading…</Text>
+              )}
+            </View>
+          </View>
+        ) : file.binary && file.uri ? (
           <View style={{ marginTop: space.md }}>
             {file.mime?.startsWith('image/') ? (
               <Pressable onPress={() => setViewerUri(file.uri ?? null)} accessibilityRole="button" accessibilityLabel="Open full screen">
@@ -219,6 +317,14 @@ export default function FileScreen() {
           onPress={openRename}
           style={{ marginTop: file.binary ? space.lg : space.sm }}
         />
+        {terminalClient ? (
+          <Button
+            label={sending ? 'Sending…' : 'Send to Terminal'}
+            icon="terminal-outline"
+            onPress={() => void sendToTerminal()}
+            style={{ marginTop: space.sm }}
+          />
+        ) : null}
         <Button label="Delete file" variant="danger" onPress={remove} style={{ marginTop: space.sm }} />
       </ScrollView>
 

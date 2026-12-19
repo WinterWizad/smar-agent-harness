@@ -3,7 +3,8 @@
  * Run with: npx tsx scripts/smoke.ts
  */
 import assert from 'node:assert/strict';
-import { createSeedState } from '../src/data/seed';
+import { createHash } from 'node:crypto';
+import { createSeedState, SNAPSHOT_VERSION } from '../src/data/seed';
 import {
   agentFolder,
   canAgentReadFile,
@@ -35,8 +36,221 @@ import { modelProfileFor, requestProfileLine } from '../src/lib/modelProfile';
 import { filePhotoIntoWorkspace } from '../src/lib/photoWorkspace';
 import { createWalkAccumulator } from '../src/lib/walk';
 import { createToolRunner } from '../src/services/tools';
+import { readTextWindow } from '../src/lib/textWindow';
+import {
+  defaultTerminalAccess,
+  normalizeTerminalSettings,
+  TERMINAL_SETTING_BOUNDS,
+} from '../src/lib/terminalState';
+import {
+  IMPORT_LEDGER_MAX_ENTRIES,
+  IMPORT_LEDGER_RETENTION_MS,
+  IMPORT_LEDGER_VERSION,
+  ImportLedger,
+  ImportLedgerCorruptError,
+  parseLedger,
+} from '../src/lib/importLedger';
+import {
+  PageRefRegistry,
+  checkNavigation,
+  checkRedirectChain,
+  guardAction,
+} from '../src/services/browser/policy';
+import { compileSnapshot } from '../src/services/browser/snapshot';
+import { browserRpcParams, validateBrowserResult } from '../src/services/browser/browserRpc';
+import { isEffectfulBrowserTool, parseBrowserCall } from '../src/services/browser/contract';
+import {
+  buildUploadBatch,
+  prepareUploads,
+  uploadApprovalTarget,
+} from '../src/services/browser/browserUploads';
+import { buildBrowserViewModel, inspectAddress } from '../src/services/browser/browserViewModel';
+import { deriveDownloadStaging, prepareDownloadSend, sendLabel } from '../src/services/browser/downloadStaging';
+import { describeClearData, previewClearData } from '../src/services/browser/dataControls';
+import {
+  EMPTY_BROWSER_SESSION,
+  reduceBrowserClosed,
+  reduceBrowserError,
+  reduceBrowserResult,
+  safeBrowserUrl,
+} from '../src/services/browser/browserSession';
+import { getBrowserRuntime, resetBrowserRuntime, setBrowserRuntime } from '../src/services/browser/runtime';
+import { describePageHost } from '../src/services/browser/pageHost';
+import { gateNavigation } from '../src/services/browser/navigationGate';
+import {
+  buildDownloadBatch,
+  downloadApprovalTarget,
+  downloadsToInbox,
+  prepareDownloads,
+  verifyDownloads,
+} from '../src/services/browser/browserDownloads';
+import {
+  buildStorageView,
+  createBreakdownCache,
+  formatStorageBytes,
+  validateStorageSnapshot,
+} from '../src/services/storage/storageBreakdown';
+import {
+  agentMayUseTerminal,
+  canBatchInParallel,
+  checkSessionAccess,
+  isMutatingTerminalTool,
+  parseTerminalCall,
+  type SessionFacts,
+  type SessionSummary,
+} from '../src/services/terminal/contract';
+import { LIMITS, PROTOCOL_VERSION, GUEST_FRAME_TYPES, SESSION_STATES } from '../src/services/terminal/protocol';
+import { buildTerminalViewModel, describeError } from '../src/services/terminal/viewModel';
+import { isPowerBuild } from '../src/lib/buildFlavor';
+import { Sha256, sha256Hex, sha256HexAsync, sha256HexText } from '../src/lib/sha256';
+import { utf8Encode } from '../src/lib/utf8';
+import { describeOutbox, describeSend, reviewImport } from '../src/services/terminal/bridgeViewModel';
+import { derivePackManager, describePackJob, mergePackJobs, removalPrompt, validatePackJob, validatePackList } from '../src/services/terminal/packManager';
+import { approvalKindOptions, buildApprovalView, describeDecision, filterApprovals, validateApprovalList } from '../src/services/terminal/approvalViewModel';
+import { auditTime, auditTone, filterAuditEntries } from '../src/services/terminal/auditViewer';
+import { outboxImportTarget, packRemovalTarget } from '../src/services/terminal/approvalTargets';
+import {
+  buildDiagnosticsView,
+  buildDiagnosticsShareText,
+  validateDiagnosticsBundle,
+} from '../src/services/diagnostics/diagnostics';
+import { clockTime, filterLogLines } from '../src/services/diagnostics/logViewer';
+import {
+  DEFAULT_WAIT_TIMEOUT_MS,
+  WAIT_RETRY_DELAY_MS,
+  clampWaitTimeout,
+  describeWait,
+  isTerminalState,
+  nextWaitDelay,
+} from '../src/services/terminal/sessionWait';
+import {
+  FOLLOW_THRESHOLD_PX,
+  followsAfterScroll,
+  gapSummary,
+  splitGapMarkers,
+  viewerStatus,
+} from '../src/services/terminal/scrollback';
+import { describeTerminalSurfaceHost } from '../src/services/terminal/surfaceHost';
+import { describeGap, gapFromCommands, canDismissRecovered, reattachFor } from '../src/services/terminal/reattach';
+import { buildSessionExport } from '../src/services/terminal/exportLog';
+import {
+  buildSettingsSync,
+  engineSettingsFromLocal,
+  validateSettingsSnapshot,
+  validateSettingsUpdate,
+} from '../src/services/terminal/settingsSync';
+import { importLedger, importOutboxBatch, resetImportLedger, workspaceImportTarget } from '../src/services/terminal/bridgeService';
+import {
+  RPC_METHODS,
+  rpcError,
+  validateEngineEvent,
+  validateEngineSnapshot,
+  validateRpcRequest,
+  validateRpcResponse,
+  type RpcRequest,
+  type RpcResponse,
+} from '../src/services/terminal/rpc';
+import {
+  LoopbackBrowserClient,
+  LoopbackEngine,
+  LoopbackTerminalClient,
+  RpcCallError,
+  SessionEventCursor,
+} from '../src/services/terminal/loopback';
+import {
+  MAX_FRAME_PAYLOAD_BYTES,
+  decodeFrame,
+  encodeFrame,
+  frameTypeCode,
+  frameTypeFromCode,
+} from '../src/services/terminal/frames';
+import {
+  JOURNAL_VERSION,
+  ProvisioningJournal,
+  ProvisioningJournalCorruptError,
+  parseJournal,
+} from '../src/services/terminal/provisioningJournal';
+import { decodeGuestMessage, encodeGuestMessage, type GuestMessage } from '../src/services/terminal/guestMessages';
+import {
+  baseRepairPlan,
+  missingDependencies,
+  planInstall,
+  planRemoval,
+  validatePackManifest,
+  verifyOwnedFile,
+  type PackManifest,
+  type PackRegistry,
+} from '../src/services/terminal/packs';
+import { DEFAULT_ANSI_STYLE, prepareAnsi } from '../src/services/terminal/ansi';
+import { AuditLog, redactSecrets } from '../src/services/terminal/auditLog';
+import { auditFileStore } from '../src/services/terminal/auditLogStore';
+import {
+  recordInboxSend,
+  recordOutboxImport,
+  recordOverwrite,
+  recordShellAccess,
+  uiCorrelation,
+} from '../src/services/terminal/auditService';
+import { verifyReleaseManifest, type VerifyContext } from '../src/services/terminal/releaseManifest';
+import {
+  describeResolvedRelease,
+  fetchEngineApk,
+  formatReleaseSize,
+  handOffEngineInstall,
+  prepareEngineInstall,
+  resolveEngineRelease,
+} from '../src/services/terminal/releaseInstall';
+import { createReleaseRuntime, validateReleaseFeedConfig } from '../src/services/terminal/releaseConfig';
+import { describeReleaseFeed } from '../src/services/terminal/releaseStatus';
+import { createReleaseEnvironment, safeReleaseUrl } from '../src/services/terminal/releaseEnvironment';
+import { configureTerminalRuntime, configureTerminalRelease } from '../src/services/terminal/boot';
+import { getTerminalRuntime, resetTerminalRuntime } from '../src/services/terminal/runtime';
+import { buildEngineSetup } from '../src/services/terminal/engineSetup';
+import { TerminalRendererModel, gapMarker } from '../src/services/terminal/renderer';
+import { TERMINAL_KEYS, applyModifiers, nextModifiers } from '../src/services/terminal/keys';
+import {
+  buildManifest,
+  parseManifest,
+  safeEntryName,
+  serializeManifest,
+  validateManifest,
+} from '../src/services/terminal/bridgeManifest';
+import { CursorRegistry, DeliveryWindow, SessionLog } from '../src/services/terminal/sessionLog';
+import {
+  MAX_STORAGE_RESERVATIONS,
+  STORAGE_LEDGER_VERSION,
+  StorageLedger,
+  StorageLedgerCorruptError,
+  parseStorageLedger,
+} from '../src/services/terminal/storageLedger';
+import {
+  APPROVAL_BOOK_VERSION,
+  ApprovalBook,
+  ApprovalBookCorruptError,
+  MAX_APPROVALS,
+  parseApprovalBook,
+} from '../src/services/terminal/approvals';
+import {
+  NOTE_TEXT_LIMIT_BYTES,
+  chooseRepresentation,
+  importIdFor,
+  noteText,
+  runOutboxImport,
+  type ImportWrite,
+} from '../src/services/terminal/importFlow';
+import { File } from 'expo-file-system';
+import type { TerminalClient } from '../src/services/terminal/client';
+import type { BrowserClient } from '../src/services/browser/client';
+import type { RawSnapshot } from '../src/services/browser/snapshot';
+import {
+  BrowserController,
+  MAX_DOWNLOAD_BYTES,
+  MAX_STAGED_DOWNLOADS,
+  type BrowserAction,
+  type DownloadRecord,
+} from '../src/services/browser/controller';
 import { createServer } from 'node:http';
-import type { Message, WorkspaceFile } from '../src/types';
+import type { Message, Settings, WorkspaceFile } from '../src/types';
 
 async function main() {
   const state = createSeedState();
@@ -1761,6 +1975,4881 @@ async function main() {
     const clock = await walkRunner.run({ id: 'w4', name: 'current_time', arguments: '{}' });
     assert.match(clock.content, new RegExp(String(new Date().getFullYear())));
     console.log('WALK CHECKS OK');
+  }
+
+  // Terminal settings and shell access migrate safely from old snapshots.
+  {
+    const seeded = createSeedState();
+    assert.equal(SNAPSHOT_VERSION, 4);
+    assert.equal(seeded.settings.terminalMaxSessions, 4);
+    assert.equal(seeded.settings.terminalStorageBudgetMB, 2048);
+    assert.equal(seeded.agents.find((item) => item.id === 'builder')?.terminalAccess, true, 'Senku has shell access');
+    assert.ok(
+      seeded.agents.filter((item) => item.id !== 'builder').every((item) => item.terminalAccess === false),
+      'every other agent starts without shell access',
+    );
+
+    const old = { ...seeded.settings } as Partial<Settings>;
+    for (const key of [
+      'terminalEnabled',
+      'terminalStorageBudgetMB',
+      'terminalMaxSessions',
+      'terminalBrowserAutomation',
+      'terminalBrowserProfile',
+      'terminalEngineAutoUpdatePrompt',
+    ] as const) {
+      delete old[key];
+    }
+    const migrated = normalizeTerminalSettings(old as Settings);
+    assert.equal(migrated.terminalEnabled, true);
+    assert.equal(migrated.terminalStorageBudgetMB, 2048);
+    assert.equal(migrated.terminalMaxSessions, 4);
+    assert.equal(migrated.terminalBrowserAutomation, true);
+
+    const clamped = normalizeTerminalSettings({
+      ...old,
+      terminalMaxSessions: 99,
+      terminalStorageBudgetMB: -5,
+    } as Settings);
+    assert.equal(clamped.terminalMaxSessions, TERMINAL_SETTING_BOUNDS.maxSessions.max);
+    assert.equal(clamped.terminalStorageBudgetMB, TERMINAL_SETTING_BOUNDS.storageBudgetMB.min);
+
+    const off = normalizeTerminalSettings({
+      ...old,
+      terminalEnabled: false,
+      terminalBrowserAutomation: false,
+      terminalBrowserProfile: false,
+    } as Settings);
+    assert.equal(off.terminalEnabled, false, 'an explicit off is preserved');
+    assert.equal(off.terminalBrowserAutomation, false);
+    assert.equal(off.terminalBrowserProfile, false);
+
+    assert.equal(defaultTerminalAccess('builder'), true);
+    assert.equal(defaultTerminalAccess('fashion'), false);
+    assert.equal(agent.terminalAccess, false, 'new ordinary agents start without shell');
+    console.log('TERMINAL-STATE CHECKS OK');
+  }
+
+  // The applied-import ledger dedupes retries, bounds itself, and survives restarts.
+  {
+    class MemoryStore {
+      text: string | null = null;
+      writes = 0;
+      failNext = false;
+      async read(): Promise<string | null> {
+        return this.text;
+      }
+      async write(next: string): Promise<void> {
+        if (this.failNext) {
+          this.failNext = false;
+          throw new Error('disk full');
+        }
+        this.writes += 1;
+        this.text = next;
+      }
+    }
+
+    const store = new MemoryStore();
+    let clock = 1_700_000_000_000;
+    const now = () => clock;
+    const ledger = await ImportLedger.load(store, now);
+
+    const request = { importId: 'imp-1', path: 'general/report.csv', sha256: 'a'.repeat(64) };
+    assert.equal((await ledger.begin(request)).status, 'started');
+    assert.equal((await ledger.begin(request)).status, 'already_pending', 'pending retry is not a second import');
+    const writesAfterStart = store.writes;
+    assert.equal((await ledger.begin(request)).status, 'already_pending');
+    assert.equal(store.writes, writesAfterStart, 'dedupe does not rewrite the ledger');
+
+    const confirmed = await ledger.confirm('imp-1', 'file-1');
+    assert.equal(confirmed?.status, 'applied');
+    assert.equal(confirmed?.fileId, 'file-1');
+    assert.equal((await ledger.begin(request)).status, 'already_applied');
+    assert.equal(await ledger.confirm('missing-id'), null);
+
+    // A restart reads the same answer from disk.
+    const reloaded = await ImportLedger.load(store, now);
+    assert.equal(reloaded.lookup('imp-1')?.status, 'applied');
+    assert.equal(reloaded.lookup('imp-1')?.fileId, 'file-1');
+
+    // Retention drops old entries.
+    clock += IMPORT_LEDGER_RETENTION_MS + 1;
+    assert.equal(await reloaded.prune(), 1);
+    assert.equal(reloaded.lookup('imp-1'), undefined);
+    assert.equal(store.text?.includes('imp-1'), false, 'expired entry is gone from disk');
+
+    // The count cap keeps the newest entries.
+    for (let index = 0; index < IMPORT_LEDGER_MAX_ENTRIES + 5; index += 1) {
+      clock += 1;
+      await reloaded.begin({ importId: `bulk-${index}`, path: `general/f-${index}.md`, sha256: `hash-${index}` });
+    }
+    assert.equal(reloaded.size(), IMPORT_LEDGER_MAX_ENTRIES);
+    assert.equal(reloaded.lookup('bulk-0'), undefined, 'oldest entry falls off');
+    assert.ok(reloaded.lookup(`bulk-${IMPORT_LEDGER_MAX_ENTRIES + 4}`), 'newest entry kept');
+
+    // An expired entry no longer blocks a retry.
+    clock += IMPORT_LEDGER_RETENTION_MS + 1;
+    assert.equal((await reloaded.begin({ importId: 'old-pending', path: 'general/x.md', sha256: 'x' })).status, 'started');
+    clock += IMPORT_LEDGER_RETENTION_MS + 1;
+    assert.equal(
+      (await reloaded.begin({ importId: 'old-pending', path: 'general/x.md', sha256: 'x' })).status,
+      'started',
+      'dedupe window is bounded by retention',
+    );
+
+    // A failed write never reports the import as recorded.
+    store.failNext = true;
+    await assert.rejects(
+      () => reloaded.begin({ importId: 'imp-fail', path: 'general/x.md', sha256: 'x' }),
+      /disk full/,
+    );
+    assert.equal(reloaded.lookup('imp-fail'), undefined);
+
+    // Corrupt envelopes are surfaced; bad entries are counted, not hidden.
+    assert.throws(() => parseLedger('{not json'), ImportLedgerCorruptError);
+    assert.throws(() => parseLedger(JSON.stringify({ version: 99, entries: [] })), ImportLedgerCorruptError);
+    const mixed = parseLedger(
+      JSON.stringify({
+        version: IMPORT_LEDGER_VERSION,
+        entries: [
+          { importId: 'ok', path: 'general/a.md', sha256: 'h', status: 'pending', startedAt: 1 },
+          { importId: '', path: 'general/b.md', sha256: 'h', status: 'pending', startedAt: 1 },
+        ],
+      }),
+    );
+    assert.equal(mixed.entries.length, 1);
+    assert.equal(mixed.discarded, 1);
+
+    // Concurrent starts are serialized; both survive a reload.
+    const parallelStore = new MemoryStore();
+    const parallel = await ImportLedger.load(parallelStore, now);
+    await Promise.all([
+      parallel.begin({ importId: 'p-a', path: 'general/a.md', sha256: 'a' }),
+      parallel.begin({ importId: 'p-b', path: 'general/b.md', sha256: 'b' }),
+    ]);
+    const reread = await ImportLedger.load(parallelStore, now);
+    assert.ok(reread.lookup('p-a') && reread.lookup('p-b'), 'both concurrent imports persisted');
+    console.log('IMPORT-LEDGER CHECKS OK');
+  }
+
+  // Browser policy: navigation allowlist, page refs, sensitive-action guard.
+  {
+    const denial = (decision: ReturnType<typeof checkNavigation>) =>
+      decision.allow ? 'allowed' : decision.reason;
+
+    assert.equal(denial(checkNavigation('https://example.com/statement')), 'allowed');
+    assert.equal(denial(checkNavigation('http://localhost:8080/preview')), 'allowed');
+    assert.equal(denial(checkNavigation('http://127.0.0.1:3000')), 'allowed');
+    assert.equal(denial(checkNavigation('http://[::1]:3000')), 'allowed');
+    assert.equal(denial(checkNavigation('file:///etc/passwd')), 'unsupported-scheme');
+    assert.equal(denial(checkNavigation('javascript:alert(1)')), 'unsupported-scheme');
+    assert.equal(denial(checkNavigation('not a url')), 'invalid-url');
+    assert.equal(denial(checkNavigation('https://user:pass@example.com')), 'credentials-in-url');
+
+    const lan = checkNavigation('http://192.168.1.20:8080/admin');
+    assert.equal(denial(lan), 'private-network');
+    assert.equal(!lan.allow && lan.origin, 'http://192.168.1.20:8080');
+    assert.equal(
+      denial(checkNavigation('http://192.168.1.20:8080/admin', { confirmedOrigins: ['http://192.168.1.20:8080'] })),
+      'allowed',
+    );
+    assert.equal(
+      denial(checkNavigation('http://192.168.1.20:8080/admin', { confirmedOrigins: ['http://192.168.1.20:9090'] })),
+      'private-network',
+      'confirmation is bound to the exact origin',
+    );
+
+    // A public hostname that resolves to a LAN address is still private.
+    assert.equal(
+      denial(checkNavigation('https://intranet.example.com', { resolvedIps: ['10.0.0.7'] })),
+      'private-network',
+    );
+    assert.equal(
+      denial(checkNavigation('https://intranet.example.com', { resolvedIps: ['93.184.216.34'] })),
+      'allowed',
+    );
+
+    // Redirects are checked hop by hop.
+    assert.equal(denial(checkRedirectChain(['https://example.com', 'http://192.168.1.20/'])), 'private-network');
+    assert.equal(denial(checkRedirectChain(['https://example.com', 'https://example.com/next'])), 'allowed');
+
+    // Refs are scoped to a page generation; navigation makes them stale.
+    const refs = new PageRefRegistry(3);
+    const issued = refs.issue();
+    assert.equal(issued.ok, true);
+    const firstRef = issued.ok ? issued.ref : '';
+    assert.equal(refs.resolve(firstRef).ok, true);
+    assert.equal(refs.resolve('nonsense').ok, false);
+    assert.equal(refs.resolve('e0:999').ok, false);
+    refs.nextGeneration();
+    const stale = refs.resolve(firstRef);
+    assert.equal(stale.ok, false);
+    assert.equal(!stale.ok && stale.reason, 'stale');
+    assert.equal(refs.issue().ok, true);
+    assert.equal(refs.issue().ok, true);
+    assert.equal(refs.issue().ok, true);
+    assert.equal(refs.issue().ok, false, 'refs per generation are capped');
+
+    // Sensitive actions fail closed; ordinary ones pass.
+    const verdict = (context: Parameters<typeof guardAction>[0]) => {
+      const result = guardAction(context);
+      return result.ok ? 'ok' : result.reason;
+    };
+    assert.equal(verdict({ fields: [{ type: 'password', name: 'password' }] }), 'password');
+    assert.equal(verdict({ fields: [{ autocomplete: 'cc-number' }] }), 'payment-field');
+    assert.equal(verdict({ fields: [{ name: 'card_number' }] }), 'payment-field');
+    assert.equal(verdict({ fields: [{ name: 'otp' }] }), 'otp');
+    assert.equal(verdict({ buttonText: 'Pay now' }), 'payment-action');
+    assert.equal(verdict({ buttonText: 'Place order' }), 'payment-action');
+    assert.equal(verdict({ pageText: 'Please complete the reCAPTCHA' }), 'captcha');
+    assert.equal(verdict({ fields: [{ type: 'email', name: 'email' }], buttonText: 'Search' }), 'ok');
+    console.log('BROWSER-POLICY CHECKS OK');
+  }
+
+  // Browser snapshots are bounded, secret-free, and disclose what they cannot see.
+  {
+    const compiled = compileSnapshot({
+      title: 'Login',
+      url: 'https://example.com/login',
+      generation: 2,
+      text: 'Sign in',
+      links: [
+        { text: 'Forgot?', href: 'https://example.com/forgot' },
+        { text: 'Bad', href: 'javascript:alert(1)' },
+      ],
+      buttons: [
+        { text: 'Sign in', ref: 'e2:1' },
+        { text: 'Disabled', ref: 'e2:2', disabled: true },
+      ],
+      inputs: [
+        { type: 'email', name: 'email', ref: 'e2:3' },
+        { type: 'password', name: 'password', value: 'hunter2', ref: 'e2:4' },
+        { type: 'text', name: 'card_number', value: '4111111111111111', ref: 'e2:5' },
+        { type: 'text', name: 'note', ref: 'not-a-ref' },
+      ],
+      iframes: [{ src: 'https://ads.example.net/frame', accessible: false }],
+      scroll: { x: 0, y: 120, pageHeight: 900, viewportHeight: 600 },
+    });
+    assert.match(compiled.text, /Page: Login/);
+    assert.match(compiled.text, /URL: https:\/\/example\.com\/login/);
+    assert.match(compiled.text, /Generation: 2/);
+    assert.match(compiled.text, /Scroll: x=0 y=120 of 900 \(viewport 600\)/);
+    assert.match(compiled.text, /link "Forgot\?" -> https:\/\/example\.com\/forgot/);
+    assert.ok(!compiled.text.includes('javascript:'), 'unsafe link target not shown');
+    assert.match(compiled.text, /button "Sign in" ref=e2:1/);
+    assert.match(compiled.text, /button "Disabled" ref=e2:2 \(disabled\)/);
+    assert.ok(!compiled.text.includes('hunter2'), 'password value never leaves the page');
+    assert.ok(!compiled.text.includes('4111111111111111'), 'no input value is ever included');
+    assert.match(compiled.text, /\[PASSWORD - YOU MUST FILL\]/);
+    assert.match(compiled.text, /\[PAYMENT-FIELD - YOU MUST FILL\]/);
+    assert.ok(!compiled.text.includes('not-a-ref'), 'malformed refs are dropped');
+    assert.match(compiled.text, /iframe https:\/\/ads\.example\.net\/frame \[content NOT captured\]/);
+    assert.equal(compiled.counts.inputs, 4);
+
+    // Counts are capped and the omission is reported.
+    const many = compileSnapshot(
+      { links: Array.from({ length: 100 }, (_, index) => ({ text: `L${index}`, href: `https://example.com/${index}` })) },
+      { maxLinks: 5 },
+    );
+    assert.equal(many.counts.links, 100);
+    assert.equal(many.omitted.links, 95);
+    assert.equal(many.truncated, true, 'omitting a section counts as truncation');
+    assert.equal((many.text.match(/^- link /gm) ?? []).length, 5);
+
+    // The total size is hard-capped.
+    const big = compileSnapshot({ text: 'x'.repeat(50_000) }, { maxTotalChars: 500 });
+    assert.ok(big.text.length < 700, `bounded snapshot, got ${big.text.length}`);
+    assert.ok(big.text.endsWith('chars omitted]'));
+    assert.equal(big.truncated, true);
+
+    // Control characters never reach the model.
+    const dirty = compileSnapshot({ title: 'bad\u0000title', text: 'a\u0007b' });
+    assert.ok(!dirty.text.includes('\u0000') && !dirty.text.includes('\u0007'));
+    console.log('BROWSER-SNAPSHOT CHECKS OK');
+  }
+
+  // Terminal tool contract: validation, modes, ownership, classification.
+  {
+    const failure = (tool: string, args: unknown): string => {
+      const result = parseTerminalCall(tool, args);
+      return result.ok ? 'ok' : result.error;
+    };
+
+    const command = parseTerminalCall('terminal_start', { command: 'ls -la', cwd: '/home/smar', label: 'list' });
+    assert.equal(command.ok, true);
+    assert.equal(command.ok && command.value.tool === 'terminal_start' && command.value.args.mode, 'command');
+    const shell = parseTerminalCall('terminal_start', {});
+    assert.equal(shell.ok && shell.value.tool === 'terminal_start' && shell.value.args.mode, 'interactive');
+    assert.equal(parseTerminalCall('terminal_start', '{"command":"pwd"}').ok, true, 'arguments may arrive as a JSON string');
+
+    assert.match(failure('terminal_start', { mode: 'command' }), /command is required/i);
+    assert.match(failure('terminal_start', { mode: 'interactive', command: 'ls' }), /cannot take a command/i);
+    assert.match(failure('terminal_start', { cwd: 'relative' }), /absolute/i);
+    assert.match(failure('terminal_start', { cwd: '/home/../etc' }), /\.\./);
+    assert.match(failure('terminal_start', { command: 'x'.repeat(8001) }), /too long/i);
+    assert.match(failure('terminal_nope', {}), /Unknown terminal tool/);
+    assert.match(failure('terminal_read', {}), /session_id is required/);
+
+    const read = parseTerminalCall('terminal_read', { session_id: 's1', wait_ms: 999999, max_chars: 0 });
+    assert.equal(read.ok && read.value.tool === 'terminal_read' && read.value.args.wait_ms, LIMITS.terminalWaitMaxMs);
+    assert.equal(read.ok && read.value.tool === 'terminal_read' && read.value.args.max_chars, 1);
+    assert.match(failure('terminal_read', { session_id: 's1', wait_ms: 'soon' }), /wait_ms must be a number/);
+
+    assert.match(failure('terminal_input', { session_id: 's1' }), /text is required/i);
+    assert.equal(
+      parseTerminalCall('terminal_input', { session_id: 's1', text: '', newline: true }).ok,
+      true,
+      'Enter with no text is allowed',
+    );
+    assert.equal(parseTerminalCall('terminal_list', {}).ok, true);
+
+    const mine: SessionFacts = {
+      sessionId: 's1',
+      owner: { kind: 'agent', agentId: 'senku' },
+      mode: 'command',
+      status: 'running',
+      control: 'agent',
+    };
+    assert.equal(checkSessionAccess('terminal_read', mine, 'senku').ok, true);
+    assert.equal(checkSessionAccess('terminal_start', undefined, 'senku').ok, true);
+    assert.equal(checkSessionAccess('terminal_list', undefined, 'senku').ok, true);
+    const missing = checkSessionAccess('terminal_read', undefined, 'senku');
+    assert.equal(!missing.ok && missing.code, 'NOT_FOUND');
+
+    const userOwned: SessionFacts = { ...mine, owner: { kind: 'user' } };
+    const userDenied = checkSessionAccess('terminal_input', userOwned, 'senku');
+    assert.equal(!userDenied.ok && userDenied.code, 'PERMISSION_DENIED');
+
+    const otherAgent: SessionFacts = { ...mine, owner: { kind: 'agent', agentId: 'fashion' } };
+    assert.equal(checkSessionAccess('terminal_kill', otherAgent, 'senku').ok, false);
+
+    const userControlled: SessionFacts = { ...mine, control: 'user' };
+    assert.equal(checkSessionAccess('terminal_read', userControlled, 'senku').ok, true, 'reading stays allowed');
+    const blocked = checkSessionAccess('terminal_input', userControlled, 'senku');
+    assert.equal(!blocked.ok && blocked.code, 'USER_IN_CONTROL');
+
+    assert.equal(isMutatingTerminalTool('terminal_start'), true);
+    assert.equal(isMutatingTerminalTool('terminal_read'), false);
+    assert.equal(isMutatingTerminalTool('terminal_wait'), false);
+    assert.equal(isMutatingTerminalTool('terminal_list'), false);
+    assert.equal(canBatchInParallel('terminal_list'), true);
+    assert.equal(canBatchInParallel('terminal_read'), false);
+    assert.equal(agentMayUseTerminal({ terminalAccess: true }), true);
+    assert.equal(agentMayUseTerminal({ terminalAccess: false }), false);
+    assert.equal(agentMayUseTerminal({}), false);
+    console.log('TERMINAL-CONTRACT CHECKS OK');
+  }
+
+  // Bridge batch manifests sanitise names, enforce caps, and report damage.
+  {
+    assert.equal(safeEntryName('fashion/style-profile.md'), 'style-profile.md');
+    assert.equal(safeEntryName('..\\..\\etc\\passwd'), 'passwd');
+    assert.equal(safeEntryName('..'), null);
+    assert.equal(safeEntryName(''), null);
+    assert.equal(safeEntryName('bad\u0000name.txt'), 'badname.txt');
+    const fitted = safeEntryName(`${'a'.repeat(300)}.csv`);
+    assert.ok(fitted && fitted.length <= 200 && fitted.endsWith('.csv'), 'long names keep the extension');
+
+    const sha = (n: number) => n.toString(16).padStart(64, '0');
+    const base = { batchId: 'batch-1', direction: 'inbox' as const, createdAt: 1_700_000_000_000 };
+    assert.equal(
+      buildManifest({ ...base, files: [{ name: 'report.csv', size: 10, sha256: sha(1), mime: 'text/csv' }] }).ok,
+      true,
+    );
+
+    const dupes = buildManifest({
+      ...base,
+      files: [
+        { name: 'a/report.csv', size: 1, sha256: sha(1) },
+        { name: 'b/report.csv', size: 1, sha256: sha(2) },
+        { name: 'report.csv', size: 1, sha256: sha(3) },
+      ],
+    });
+    assert.equal(dupes.ok, true);
+    assert.deepEqual(dupes.ok && dupes.manifest.files.map((file) => file.name), [
+      'report.csv',
+      'report-2.csv',
+      'report-3.csv',
+    ]);
+    assert.equal(dupes.ok && dupes.manifest.files[0].mime, 'application/octet-stream');
+
+    assert.equal(buildManifest({ ...base, files: [] }).ok, false);
+    assert.equal(buildManifest({ ...base, files: [{ name: 'x', size: 1, sha256: 'nope' }] }).ok, false);
+    assert.equal(
+      buildManifest({ ...base, batchId: '../escape', files: [{ name: 'x', size: 1, sha256: sha(1) }] }).ok,
+      false,
+    );
+    assert.equal(
+      buildManifest({
+        ...base,
+        files: Array.from({ length: 21 }, (_, index) => ({ name: `f${index}.txt`, size: 1, sha256: sha(index + 1) })),
+      }).ok,
+      false,
+    );
+    assert.equal(
+      buildManifest({
+        ...base,
+        files: [{ name: 'big.bin', size: LIMITS.batchMaxBytes + 1, sha256: sha(1), mime: 'application/octet-stream' }],
+      }).ok,
+      false,
+    );
+
+    const built = dupes.ok ? dupes.manifest : null;
+    assert.ok(built);
+    const parsed = parseManifest(serializeManifest(built!));
+    assert.equal(parsed.error, undefined);
+    assert.equal(parsed.discarded, 0);
+    assert.deepEqual(parsed.manifest, built);
+
+    // One damaged entry is counted, the rest still imports.
+    const damaged = parseManifest(
+      JSON.stringify({
+        version: 1,
+        batchId: 'b',
+        direction: 'outbox',
+        createdAt: 1,
+        files: [
+          { name: 'good.txt', size: 1, sha256: sha(1), mime: 'text/plain' },
+          { name: '', size: 1, sha256: sha(2), mime: 'text/plain' },
+        ],
+      }),
+    );
+    assert.equal(damaged.discarded, 1);
+    assert.equal(damaged.manifest?.files.length, 1);
+
+    // Cap and duplicate violations reject the whole stored manifest.
+    const overCap = parseManifest(
+      JSON.stringify({
+        version: 1,
+        batchId: 'b',
+        direction: 'outbox',
+        createdAt: 1,
+        files: Array.from({ length: 21 }, (_, index) => ({
+          name: `f${index}.txt`,
+          size: 1,
+          sha256: sha(index + 1),
+          mime: 'text/plain',
+        })),
+      }),
+    );
+    assert.ok(overCap.error);
+    const duplicated = parseManifest(
+      JSON.stringify({
+        version: 1,
+        batchId: 'b',
+        direction: 'inbox',
+        createdAt: 1,
+        files: [
+          { name: 'a.txt', size: 1, sha256: sha(1), mime: 'text/plain' },
+          { name: 'A.txt', size: 1, sha256: sha(2), mime: 'text/plain' },
+        ],
+      }),
+    );
+    assert.ok(duplicated.error);
+    assert.ok(parseManifest('{oops').error);
+    assert.ok(parseManifest(JSON.stringify({ version: 99, files: [] })).error);
+    console.log('BRIDGE-MANIFEST CHECKS OK');
+  }
+
+  // Session logs are append-only, bounded, and read by independent cursors.
+  {
+    const log = new SessionLog({ sessionId: 's1', maxBytes: 10 });
+    assert.equal(log.append('stdout', 'hello').seq, 1);
+    log.append('stderr', 'world!'); // 11 bytes total: the oldest chunk is dropped
+    assert.equal(log.oldestSeq(), 2);
+    assert.equal(log.newestSeq(), 2);
+    assert.equal(log.droppedChunks(), 1);
+    assert.equal(log.droppedBytes(), 5);
+    const lagging = log.read(1);
+    assert.equal(lagging.status, 'gap');
+    assert.equal(lagging.truncatedBefore, 2);
+    assert.equal(lagging.dropped, 1);
+    assert.equal(lagging.chunks[0].seq, 2);
+    assert.equal(lagging.next, 3);
+    assert.equal(log.read(2).truncatedBefore, undefined);
+
+    // Each subscriber has its own cursor.
+    const shared = new SessionLog({ sessionId: 's2', maxBytes: 1000 });
+    shared.append('stdout', 'a');
+    shared.append('stderr', 'b');
+    const registry = new CursorRegistry(shared);
+    const first = registry.subscribe()!;
+    const second = registry.subscribe()!;
+    assert.equal(registry.read(first)?.chunks.length, 2);
+    assert.equal(registry.read(second)?.chunks.length, 2, 'cursors are independent');
+    assert.equal(registry.read(first)?.chunks.length, 0, 'a read consumes only its own cursor');
+    const paged = registry.subscribe()!;
+    assert.equal(registry.read(paged, 1)?.next, 2);
+    assert.equal(registry.read(paged, 1)?.chunks[0].seq, 2);
+    let extra = 0;
+    while (registry.subscribe() !== null) extra += 1;
+    assert.equal(extra, 13);
+    assert.equal(registry.size(), 16, 'subscriber count is capped');
+
+    // Chunk-count cap and the single-oversized-chunk rule.
+    const counted = new SessionLog({ sessionId: 's3', maxBytes: 1000, maxChunks: 2 });
+    counted.append('stdout', '1');
+    counted.append('stdout', '2');
+    counted.append('stdout', '3');
+    assert.equal(counted.size(), 2);
+    assert.equal(counted.oldestSeq(), 2);
+
+    const tiny = new SessionLog({ sessionId: 's4', maxBytes: 4 });
+    tiny.append('stdout', '123456789');
+    assert.equal(tiny.size(), 1, 'a single oversized chunk is kept rather than losing the newest output');
+    tiny.append('stdout', 'x');
+    assert.equal(tiny.size(), 1);
+    assert.equal(tiny.oldestSeq(), 2);
+    assert.equal(tiny.droppedBytes(), 9);
+
+    const unicode = new SessionLog({ sessionId: 's5', maxBytes: 100 });
+    unicode.append('stdout', 'é😀');
+    assert.equal(unicode.totalBytes(), 6, 'UTF-8 byte length, not code units');
+
+    // Delivery window keeps the newest bytes and counts the rest.
+    const window = new DeliveryWindow(10);
+    assert.deepEqual(window.offer(4), { queued: 4, dropped: 0 });
+    assert.deepEqual(window.offer(8), { queued: 8, dropped: 2 });
+    assert.equal(window.pending(), 10);
+    assert.deepEqual(window.offer(20), { queued: 10, dropped: 20 });
+    assert.equal(window.pending(), 10);
+    window.ack(10);
+    assert.equal(window.pending(), 0);
+    window.ack(100);
+    assert.equal(window.pending(), 0, 'acks never go negative');
+    assert.equal(window.dropped(), 22);
+    console.log('SESSION-LOG CHECKS OK');
+  }
+
+  // Storage reservations are single-authority, persisted, and recoverable.
+  {
+    class MemoryStore {
+      text: string | null = null;
+      writes = 0;
+      failNext = false;
+      async read(): Promise<string | null> {
+        return this.text;
+      }
+      async write(next: string): Promise<void> {
+        if (this.failNext) {
+          this.failNext = false;
+          throw new Error('disk full');
+        }
+        this.writes += 1;
+        this.text = next;
+      }
+    }
+
+    const store = new MemoryStore();
+    let clock = 1_700_000_000_000;
+    const ledger = await StorageLedger.load(store, {
+      epoch: 'e1',
+      now: () => clock,
+      freeBytes: () => 10_000_000_000,
+      limits: { softBudgetBytes: 1000 },
+    });
+
+    assert.equal(ledger.claimedBytes(), 0);
+    assert.equal((await ledger.reserve({ id: 'r1', bytes: 750, purpose: 'node pack' })).ok, true);
+    assert.equal(ledger.availableBytes(), 250);
+    assert.equal(ledger.level(), 'warning');
+
+    const duplicate = await ledger.reserve({ id: 'r1', bytes: 1 });
+    assert.equal(!duplicate.ok && duplicate.code, 'DUPLICATE');
+    const tooBig = await ledger.reserve({ id: 'r2', bytes: 251 });
+    assert.equal(!tooBig.ok && tooBig.code, 'BUDGET');
+    assert.equal(!tooBig.ok && tooBig.shortfall, 1);
+    const invalid = await ledger.reserve({ id: '', bytes: 1 });
+    assert.equal(!invalid.ok && invalid.code, 'INVALID');
+
+    // A smaller actual size releases the rest; a larger one is capped.
+    const committed = await ledger.commit('r1', 450);
+    assert.equal(committed.ok && committed.committed, 450);
+    assert.equal(committed.ok && committed.released, 300);
+    assert.equal(ledger.usedBytes(), 450);
+    assert.equal(ledger.reservedBytes(), 0);
+    assert.equal((await ledger.reserve({ id: 'r2', bytes: 500 })).ok, true);
+    assert.equal(ledger.level(), 'critical');
+    const capped = await ledger.commit('r2', 900);
+    assert.equal(capped.ok && capped.committed, 500);
+    assert.equal(capped.ok && capped.capped, true);
+    assert.equal(ledger.usedBytes(), 950);
+    assert.equal((await ledger.release('nope')).ok, false);
+
+    // The device free-space reserve is checked at reserve time.
+    const tight = await StorageLedger.load(new MemoryStore(), {
+      epoch: 'e1',
+      freeBytes: () => 1024 * 1024 * 1024 + 100,
+      limits: { softBudgetBytes: 100_000, deviceReserveBytes: 1024 * 1024 * 1024 },
+    });
+    const noSpace = await tight.reserve({ id: 'd1', bytes: 101 });
+    assert.equal(!noSpace.ok && noSpace.code, 'DEVICE_SPACE');
+    assert.equal(!noSpace.ok && noSpace.shortfall, 1);
+    assert.equal((await tight.reserve({ id: 'd2', bytes: 100 })).ok, true, 'exactly at the reserve is allowed');
+
+    // Reservations persist, survive the same epoch, and die with the old one.
+    await ledger.reserve({ id: 'r3', bytes: 10 });
+    const sameEpoch = await StorageLedger.load(store, {
+      epoch: 'e1',
+      now: () => clock,
+      limits: { softBudgetBytes: 1000 },
+    });
+    assert.equal(sameEpoch.reservedBytes(), 10);
+    const newEpoch = await StorageLedger.load(store, { epoch: 'e2', limits: { softBudgetBytes: 1000 } });
+    assert.equal(newEpoch.reservedBytes(), 0, 'reservations from a dead engine epoch are dropped');
+    assert.equal(newEpoch.usedBytes(), 950, 'committed usage survives');
+
+    // A failed write never publishes the reservation.
+    store.failNext = true;
+    await assert.rejects(() => newEpoch.reserve({ id: 'boom', bytes: 1 }), /disk full/);
+    assert.equal(newEpoch.snapshot().reservations.some((item) => item.id === 'boom'), false);
+
+    // Stale reservations are recoverable after a crash.
+    clock += 31 * 60_000;
+    assert.equal(await sameEpoch.recover(), 1);
+    assert.equal(sameEpoch.reservedBytes(), 0);
+
+    // Concurrent reserves are serialized: they cannot all pass the same check.
+    const parallel = await StorageLedger.load(new MemoryStore(), {
+      epoch: 'e1',
+      limits: { softBudgetBytes: 1000 },
+    });
+    const results = await Promise.all([
+      parallel.reserve({ id: 'a', bytes: 600 }),
+      parallel.reserve({ id: 'b', bytes: 400 }),
+      parallel.reserve({ id: 'c', bytes: 500 }),
+    ]);
+    assert.equal(results.filter((result) => result.ok).length, 2);
+    assert.equal(parallel.reservedBytes(), 1000);
+
+    // Committed allocations are id-keyed: freed exactly once, never reused blindly.
+    const freeing = await StorageLedger.load(new MemoryStore(), { epoch: 'e1', limits: { softBudgetBytes: 1000 } });
+    await freeing.reserve({ id: 'pack', bytes: 300 });
+    await freeing.commit('pack');
+    assert.equal(freeing.usedBytes(), 300);
+    const reused = await freeing.reserve({ id: 'pack', bytes: 5 });
+    assert.equal(!reused.ok && reused.code, 'DUPLICATE', 'a committed id cannot be reserved again');
+    assert.equal((await freeing.releaseCommitted('pack')).ok, true);
+    assert.equal(freeing.usedBytes(), 0);
+    assert.equal((await freeing.releaseCommitted('pack')).ok, false, 'double release is refused');
+
+    const conflictedStore = new MemoryStore();
+    conflictedStore.text = JSON.stringify({
+      version: STORAGE_LEDGER_VERSION,
+      epoch: 'e1',
+      committed: { x: 10 },
+      reservations: [{ id: 'x', bytes: 5, purpose: '', createdAt: Date.now() }],
+    });
+    const conflicted = await StorageLedger.load(conflictedStore, { epoch: 'e1', limits: { softBudgetBytes: 1000 } });
+    const conflict = await conflicted.commit('x');
+    assert.equal(!conflict.ok && conflict.code, 'CONFLICT', 'a corrupt overlapping id is never overwritten');
+
+    // Damaged entries are counted; the envelope and caps are enforced.
+    assert.throws(() => parseStorageLedger('{oops'), StorageLedgerCorruptError);
+    const mixed = parseStorageLedger(
+      JSON.stringify({
+        version: STORAGE_LEDGER_VERSION,
+        epoch: 'e1',
+        committed: {},
+        reservations: [
+          { id: 'ok', bytes: 1, purpose: '', createdAt: 1 },
+          { id: 'bad', bytes: -1, purpose: '', createdAt: 1 },
+        ],
+      }),
+    );
+    assert.equal(mixed.state.reservations.length, 1);
+    assert.equal(mixed.discarded, 1);
+    const oversized = parseStorageLedger(
+      JSON.stringify({
+        version: STORAGE_LEDGER_VERSION,
+        epoch: 'e1',
+        committed: {},
+        reservations: Array.from({ length: MAX_STORAGE_RESERVATIONS + 2 }, (_, index) => ({
+          id: `r${index}`,
+          bytes: 1,
+          purpose: '',
+          createdAt: index + 1,
+        })),
+      }),
+    );
+    assert.equal(oversized.state.reservations.length, MAX_STORAGE_RESERVATIONS);
+    assert.equal(oversized.discarded, 2);
+    console.log('STORAGE-LEDGER CHECKS OK');
+  }
+
+  // Approval requests are hash-bound, expiring, single-use, and persistent.
+  {
+    class MemoryStore {
+      text: string | null = null;
+      failNext = false;
+      async read(): Promise<string | null> {
+        return this.text;
+      }
+      async write(next: string): Promise<void> {
+        if (this.failNext) {
+          this.failNext = false;
+          throw new Error('disk full');
+        }
+        this.text = next;
+      }
+    }
+
+    const store = new MemoryStore();
+    let clock = 1_700_000_000_000;
+    const now = () => clock;
+    const book = await ApprovalBook.load(store, { now, ttlMs: 60_000 });
+
+    const requested = await book.request({
+      approvalId: 'a1',
+      kind: 'import',
+      requestHash: 'hash-1',
+      summary: 'Import report.csv',
+    });
+    assert.equal(requested.ok, true);
+    assert.equal(book.peek('a1')?.state, 'pending');
+    assert.equal(
+      (await book.request({ approvalId: 'a1', kind: 'import', requestHash: 'hash-1' })).ok,
+      false,
+      'ids are unique',
+    );
+
+    // A decision for a different target is refused and the request dies.
+    const wrong = await book.decide('a1', 'approved', 'hash-other');
+    assert.equal(!wrong.ok && wrong.code, 'HASH_MISMATCH');
+    assert.equal(book.peek('a1')?.state, 'invalidated');
+    assert.equal((await book.decide('a1', 'approved', 'hash-1')).ok, false, 'invalidated is final');
+
+    await book.request({ approvalId: 'a2', kind: 'import', requestHash: 'hash-2' });
+    assert.equal((await book.decide('a2', 'approved', 'hash-2')).ok, true);
+    assert.equal((await book.decide('a2', 'denied', 'hash-2')).ok, false, 'a decided request cannot change');
+
+    // Single use: consume once, with the same target.
+    assert.equal((await book.consume('a2', 'hash-2')).ok, true);
+    assert.equal((await book.consume('a2', 'hash-2')).ok, false);
+
+    await book.request({ approvalId: 'a3', kind: 'upload', requestHash: 'hash-3' });
+    await book.decide('a3', 'approved', 'hash-3');
+    const staleTarget = await book.consume('a3', 'hash-other');
+    assert.equal(!staleTarget.ok && staleTarget.code, 'HASH_MISMATCH');
+    assert.equal(book.peek('a3')?.state, 'invalidated');
+
+    // Expiry means deny.
+    await book.request({ approvalId: 'a4', kind: 'private-network', requestHash: 'hash-4' });
+    clock += 60_001;
+    const expired = await book.decide('a4', 'approved', 'hash-4');
+    assert.equal(!expired.ok && expired.code, 'EXPIRED');
+    assert.equal(book.peek('a4')?.state, 'expired');
+
+    // An approval that is never used also lapses.
+    await book.request({ approvalId: 'a5', kind: 'payment', requestHash: 'hash-5' });
+    await book.decide('a5', 'approved', 'hash-5');
+    clock += 60_001;
+    const lapsed = await book.consume('a5', 'hash-5');
+    assert.equal(!lapsed.ok && lapsed.code, 'EXPIRED');
+    assert.equal(book.peek('a5')?.state, 'expired');
+
+    // Pending requests survive a reconnect.
+    await book.request({ approvalId: 'a6', kind: 'import', requestHash: 'hash-6' });
+    const reloaded = await ApprovalBook.load(store, { now });
+    assert.equal(reloaded.peek('a6')?.state, 'pending');
+
+    // Live requests are capped.
+    const capped = await ApprovalBook.load(new MemoryStore(), { now });
+    for (let index = 0; index < MAX_APPROVALS; index += 1) {
+      assert.equal(
+        (await capped.request({ approvalId: `bulk-${index}`, kind: 'import', requestHash: `h${index}` })).ok,
+        true,
+      );
+    }
+    const over = await capped.request({ approvalId: 'bulk-over', kind: 'import', requestHash: 'hover' });
+    assert.equal(!over.ok && over.code, 'LIMIT');
+
+    // Concurrent decisions: exactly one wins.
+    const race = await ApprovalBook.load(new MemoryStore(), { now });
+    await race.request({ approvalId: 'race', kind: 'import', requestHash: 'h' });
+    const decisions = await Promise.all([
+      race.decide('race', 'approved', 'h'),
+      race.decide('race', 'denied', 'h'),
+    ]);
+    assert.equal(decisions.filter((result) => result.ok).length, 1);
+
+    // A failed write never publishes the request.
+    const failingStore = new MemoryStore();
+    const failing = await ApprovalBook.load(failingStore, { now });
+    failingStore.failNext = true;
+    await assert.rejects(() => failing.request({ approvalId: 'x', kind: 'import', requestHash: 'h' }), /disk full/);
+    assert.equal(failing.peek('x'), undefined);
+
+    // Damaged entries are counted; the envelope is enforced.
+    assert.throws(() => parseApprovalBook('{oops'), ApprovalBookCorruptError);
+    const mixed = parseApprovalBook(
+      JSON.stringify({
+        version: APPROVAL_BOOK_VERSION,
+        requests: [
+          { approvalId: 'ok', kind: 'import', requestHash: 'h', state: 'pending', createdAt: 1, expiresAt: 2, consumed: false },
+          { approvalId: '', kind: 'import', requestHash: 'h', state: 'pending', createdAt: 1, expiresAt: 2, consumed: false },
+          { approvalId: 'bad', kind: 'nope', requestHash: 'h', state: 'pending', createdAt: 1, expiresAt: 2, consumed: false },
+        ],
+      }),
+    );
+    assert.equal(mixed.requests.length, 1);
+    assert.equal(mixed.discarded, 2);
+    console.log('APPROVALS CHECKS OK');
+  }
+
+  // Outbox imports compose the manifest, import ledger and storage ledger.
+  {
+    class MemoryStore {
+      text: string | null = null;
+      async read(): Promise<string | null> {
+        return this.text;
+      }
+      async write(next: string): Promise<void> {
+        this.text = next;
+      }
+    }
+
+    const clock = 1_700_000_000_000;
+    const now = () => clock;
+    const sha256 = async (bytes: Uint8Array) => createHash('sha256').update(bytes).digest('hex');
+    const encoder = new TextEncoder();
+    const small = encoder.encode('id,amount\n1,20\n');
+    const big = encoder.encode(`id,amount\n${'x'.repeat(120 * 1024)}`);
+    const binary = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff]);
+    const sources = new Map<string, Uint8Array>([
+      ['notes.csv', small],
+      ['big.csv', big],
+      ['photo.png', binary],
+    ]);
+    const read = async (name: string) => sources.get(name) ?? null;
+
+    const built = buildManifest({
+      batchId: 'batch-1',
+      direction: 'outbox',
+      createdAt: clock,
+      files: [
+        { name: 'notes.csv', size: small.length, sha256: await sha256(small), mime: 'text/csv' },
+        { name: 'big.csv', size: big.length, sha256: await sha256(big), mime: 'text/csv' },
+        { name: 'photo.png', size: binary.length, sha256: await sha256(binary), mime: 'image/png' },
+      ],
+    });
+    if (!built.ok) throw new Error('manifest fixture failed');
+    const manifest = built.manifest;
+    const single = { ...manifest, files: [manifest.files[0]] };
+
+    let writeFails = false;
+    const makeWorkspace = () => {
+      const files = new Map<string, { fileId: string; sha256?: string; representation?: string; text?: string }>();
+      const target = {
+        find: async (path: string) => files.get(path) ?? null,
+        write: async (entry: ImportWrite) => {
+          if (writeFails) throw new Error('workspace write failed');
+          const fileId = `file-${files.size + 1}`;
+          files.set(entry.path, { fileId, sha256: entry.sha256, representation: entry.representation, text: entry.text });
+          return { fileId, path: entry.path };
+        },
+      };
+      return { files, target };
+    };
+    const freshImport = () => ImportLedger.load(new MemoryStore(), now);
+    const freshStorage = () =>
+      StorageLedger.load(new MemoryStore(), { epoch: 'e1', now, limits: { softBudgetBytes: 10_000_000 } });
+
+    // Happy path: note / textOnDisk / binary, then a no-op retry.
+    const workspace = makeWorkspace();
+    const ledger = await freshImport();
+    const storage = await freshStorage();
+    const first = await runOutboxImport({ manifest, ledger, storage, target: workspace.target, read, sha256 });
+    assert.equal(first.imported, 3);
+    assert.equal(first.failed, 0);
+    assert.equal(workspace.files.get('notes.csv')?.representation, 'note');
+    assert.equal(workspace.files.get('big.csv')?.representation, 'textOnDisk');
+    assert.equal(workspace.files.get('photo.png')?.representation, 'binary');
+    assert.equal(storage.usedBytes(), small.length + big.length + binary.length);
+    assert.equal(ledger.size(), 3);
+    const second = await runOutboxImport({ manifest, ledger, storage, target: workspace.target, read, sha256 });
+    assert.equal(second.imported, 0);
+    assert.equal(second.skipped, 3);
+    assert.equal(workspace.files.size, 3, 'no duplicate writes');
+
+    // A changed file is refused before reserving or writing.
+    const tamperedStorage = await freshStorage();
+    const tampered = await runOutboxImport({
+      manifest,
+      ledger: await freshImport(),
+      storage: tamperedStorage,
+      target: {
+        find: async () => null,
+        write: async () => {
+          throw new Error('must not write');
+        },
+      },
+      read: async (name: string) => {
+        const source = sources.get(name);
+        if (!source) return null;
+        const copy = new Uint8Array(source);
+        copy[0] = copy[0] ^ 0xff;
+        return copy;
+      },
+      sha256,
+    });
+    assert.ok(tampered.outcomes.every((outcome) => outcome.status === 'hash-mismatch'));
+    assert.equal(tamperedStorage.reservedBytes(), 0);
+
+    // No space: the reservation refuses before anything is written.
+    const tight = await runOutboxImport({
+      manifest,
+      ledger: await freshImport(),
+      storage: await StorageLedger.load(new MemoryStore(), { epoch: 'e1', now, limits: { softBudgetBytes: 4 } }),
+      target: {
+        find: async () => null,
+        write: async () => {
+          throw new Error('must not write');
+        },
+      },
+      read,
+      sha256,
+    });
+    assert.ok(
+      tight.outcomes.every((outcome) => outcome.status === 'no-space'),
+      JSON.stringify(tight.outcomes.map((outcome) => [outcome.name, outcome.status, outcome.reason])),
+    );
+
+    // Pending + a different destination file = conflict, reservation released.
+    const importId = importIdFor('batch-1', 0, single.files[0].sha256);
+    const conflictStorage = await freshStorage();
+    const conflictLedger = await freshImport();
+    await conflictLedger.begin({ importId, path: 'notes.csv', sha256: single.files[0].sha256 });
+    await conflictStorage.reserve({ id: importId, bytes: single.files[0].size, purpose: 'test' });
+    const conflicted = await runOutboxImport({
+      manifest: single,
+      ledger: conflictLedger,
+      storage: conflictStorage,
+      target: {
+        find: async () => ({ fileId: 'other', sha256: 'different' }),
+        write: async () => {
+          throw new Error('must not write');
+        },
+      },
+      read,
+      sha256,
+    });
+    assert.equal(conflicted.outcomes[0].status, 'conflict');
+    assert.equal(conflictStorage.reservedBytes(), 0);
+
+    // Pending + the matching file already there = reconciled, no second write.
+    const reconcileStorage = await freshStorage();
+    const reconcileLedger = await freshImport();
+    await reconcileLedger.begin({ importId, path: 'notes.csv', sha256: single.files[0].sha256 });
+    await reconcileStorage.reserve({ id: importId, bytes: single.files[0].size, purpose: 'test' });
+    const reconciled = await runOutboxImport({
+      manifest: single,
+      ledger: reconcileLedger,
+      storage: reconcileStorage,
+      target: {
+        find: async () => ({ fileId: 'existing', sha256: single.files[0].sha256 }),
+        write: async () => {
+          throw new Error('must not write');
+        },
+      },
+      read,
+      sha256,
+    });
+    assert.equal(reconciled.outcomes[0].status, 'reconciled');
+    assert.equal(reconcileLedger.lookup(importId)?.status, 'applied');
+    assert.equal(reconcileStorage.usedBytes(), single.files[0].size);
+
+    // Write failure: reservation released, then the retry succeeds.
+    const retryWorkspace = makeWorkspace();
+    const retryLedger = await freshImport();
+    const retryStorage = await freshStorage();
+    writeFails = true;
+    const failed = await runOutboxImport({
+      manifest: single,
+      ledger: retryLedger,
+      storage: retryStorage,
+      target: retryWorkspace.target,
+      read,
+      sha256,
+    });
+    assert.equal(failed.outcomes[0].status, 'failed');
+    assert.equal(retryStorage.reservedBytes(), 0);
+    writeFails = false;
+    const retried = await runOutboxImport({
+      manifest: single,
+      ledger: retryLedger,
+      storage: retryStorage,
+      target: retryWorkspace.target,
+      read,
+      sha256,
+    });
+    assert.equal(retried.outcomes[0].status, 'imported');
+
+    // Crash after the write but before the confirm: the retry reconciles.
+    const crashWorkspace = makeWorkspace();
+    const crashLedger = await freshImport();
+    const crashStorage = await freshStorage();
+    let failOnce = true;
+    const flakyLedger = {
+      lookup: (id: string) => crashLedger.lookup(id),
+      begin: (input: { importId: string; path: string; sha256: string }) => crashLedger.begin(input),
+      confirm: async (id: string, fileId?: string) => {
+        if (failOnce) {
+          failOnce = false;
+          throw new Error('binder died');
+        }
+        return crashLedger.confirm(id, fileId);
+      },
+    };
+    const crashed = await runOutboxImport({
+      manifest: single,
+      ledger: flakyLedger,
+      storage: crashStorage,
+      target: crashWorkspace.target,
+      read,
+      sha256,
+    });
+    assert.equal(crashed.outcomes[0].status, 'failed');
+    assert.equal(crashWorkspace.files.size, 1, 'the write happened');
+    assert.equal(crashStorage.reservedBytes(), single.files[0].size, 'reservation kept for reconciliation');
+    const recovered = await runOutboxImport({
+      manifest: single,
+      ledger: crashLedger,
+      storage: crashStorage,
+      target: crashWorkspace.target,
+      read,
+      sha256,
+    });
+    assert.equal(recovered.outcomes[0].status, 'reconciled');
+
+    // Representation choice and strict note decoding.
+    assert.equal(chooseRepresentation('text/plain', 1000), 'note');
+    assert.equal(chooseRepresentation('text/plain', NOTE_TEXT_LIMIT_BYTES + 1), 'textOnDisk');
+    assert.equal(chooseRepresentation('image/png', 10), 'binary');
+    assert.equal(noteText(encoder.encode('hi')), 'hi');
+    assert.equal(noteText(new Uint8Array([0xff, 0xfe])), null);
+    console.log('IMPORT-FLOW CHECKS OK');
+  }
+
+  // Terminal tools are registered by permission and dispatch through the engine client.
+  {
+    const calls: string[] = [];
+    const facts = new Map<string, SessionFacts>([
+      ['own', { sessionId: 'own', owner: { kind: 'agent', agentId: 'builder' }, mode: 'command', status: 'running', control: 'agent' }],
+      ['user', { sessionId: 'user', owner: { kind: 'user' }, mode: 'interactive', status: 'running', control: 'agent' }],
+      ['busy', { sessionId: 'busy', owner: { kind: 'agent', agentId: 'builder' }, mode: 'interactive', status: 'running', control: 'user' }],
+    ]);
+    const fakeTerminal: TerminalClient = {
+      start: async (args) => {
+        calls.push(`start:${args.mode}`);
+        return { sessionId: 's1', mode: args.mode, status: 'running', cursor: 1, output: 'hello' };
+      },
+      read: async (args) => {
+        calls.push(`read:${args.session_id}`);
+        return { sessionId: args.session_id, output: 'chunk', cursor: 5, status: 'running', control: 'agent' };
+      },
+      wait: async (args) => {
+        calls.push(`wait:${args.session_id}`);
+        return { sessionId: args.session_id, status: 'exited', exitCode: 0, timedOut: false };
+      },
+      input: async (args) => {
+        calls.push(`input:${args.session_id}`);
+        return { sessionId: args.session_id, cursor: 6, status: 'running' };
+      },
+      interrupt: async (args) => ({ sessionId: args.session_id, status: 'running' }),
+      kill: async (args) => {
+        calls.push(`kill:${args.session_id}`);
+        return { sessionId: args.session_id, status: 'killed' };
+      },
+      list: async () => ({
+        sessions: [
+          {
+            sessionId: 'own',
+            owner: { kind: 'agent', agentId: 'builder' },
+            mode: 'command',
+            status: 'running',
+            control: 'agent',
+            cwd: '/home/smar',
+          },
+        ],
+      }),
+      close: async (args) => ({ sessionId: args.session_id, closed: true }),
+      stageInbox: async (input) => ({ batchId: 'b1', files: input.files.length, bytes: 1, path: '/home/smar/inbox/b1' }),
+      listOutbox: async () => [],
+      fetchOutboxFile: async () => null,
+      ackOutbox: async () => undefined,
+      storageBreakdown: async () => ({ areas: [], reservedBytes: 0, budgetBytes: 0 }),
+      getSettings: async () => ({
+        epoch: 'e1',
+        protocolVersion: 1,
+        settings: { terminalEnabled: true, browserAutomation: false, maxSessions: 4, storageBudgetBytes: 1024 },
+        updatedAt: 1,
+      }),
+      updateSettings: async (args) => ({
+        epoch: 'e1',
+        protocolVersion: 1,
+        settings: { terminalEnabled: true, browserAutomation: false, maxSessions: 4, storageBudgetBytes: 1024, ...args },
+        updatedAt: 2,
+      }),
+      exportDiagnostics: async () => ({ kind: 'smar-engine-diagnostics', version: 1 }),
+      listPacks: async () => ({ packs: [], installedBytes: 0, reservedBytes: 0, budgetBytes: 0 }),
+      installPack: async (args) => ({ jobId: 'j1', packId: args.packId, state: 'done' }),
+      removePack: async (args) => ({ jobId: 'j2', packId: args.packId, state: 'done' }),
+      cancelPack: async (args) => ({ jobId: args.jobId, cancelled: false }),
+      listApprovals: async () => ({ requests: [] }),
+      requestApproval: async (args) => ({
+        approvalId: args.approvalId,
+        kind: args.kind,
+        requestHash: args.requestHash,
+        summary: args.summary ?? '',
+        state: 'pending',
+        createdAt: 1,
+        expiresAt: 2,
+        consumed: false,
+      }),
+      decideApproval: async (args) => ({
+        approvalId: args.approvalId,
+        kind: 'import',
+        requestHash: args.requestHash,
+        summary: '',
+        state: args.decision,
+        createdAt: 1,
+        expiresAt: 2,
+        consumed: false,
+      }),
+      session: async (id) => facts.get(id),
+    };
+
+    const terminalState = createSeedState();
+    const senku = terminalState.agents.find((item) => item.id === 'builder')!;
+    const runner = createToolRunner({
+      state: terminalState,
+      agent: senku,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      terminal: fakeTerminal,
+    });
+    const names = runner.definitions.map((definition) => definition.function.name);
+    for (const name of [
+      'terminal_start',
+      'terminal_read',
+      'terminal_wait',
+      'terminal_input',
+      'terminal_interrupt',
+      'terminal_kill',
+      'terminal_list',
+      'terminal_close',
+    ]) {
+      assert.ok(names.includes(name), `missing ${name}`);
+    }
+
+    const started = await runner.run({
+      id: 't1',
+      name: 'terminal_start',
+      arguments: JSON.stringify({ command: 'ls -la' }),
+    });
+    assert.equal(started.step.ok, true, started.content);
+    assert.match(started.content, /Started s1 \(command, running\)/);
+    assert.match(started.content, /hello/);
+
+    const read = await runner.run({
+      id: 't2',
+      name: 'terminal_read',
+      arguments: JSON.stringify({ session_id: 'own', wait_ms: 99999 }),
+    });
+    assert.equal(read.step.ok, true, read.content);
+    assert.match(read.content, /cursor 5/);
+    assert.equal(calls.includes('read:own'), true);
+
+    // Ownership and control are enforced before the engine is called.
+    const denied = await runner.run({
+      id: 't3',
+      name: 'terminal_input',
+      arguments: JSON.stringify({ session_id: 'user', text: 'hi', newline: true }),
+    });
+    assert.equal(denied.step.ok, false);
+    assert.match(denied.content, /belongs to the user/);
+    const blocked = await runner.run({
+      id: 't4',
+      name: 'terminal_input',
+      arguments: JSON.stringify({ session_id: 'busy', text: 'hi', newline: true }),
+    });
+    assert.equal(blocked.step.ok, false);
+    assert.match(blocked.content, /user is in control/i);
+    assert.equal(calls.filter((item) => item.startsWith('input:')).length, 0, 'blocked input never reaches the engine');
+
+    // Invalid arguments are refused by the contract before dispatch.
+    const invalid = await runner.run({ id: 't5', name: 'terminal_read', arguments: '{}' });
+    assert.equal(invalid.step.ok, false);
+    assert.match(invalid.content, /session_id is required/);
+
+    // A disconnected engine is reported, not faked, and its tools are not advertised.
+    const noEngine = createToolRunner({
+      state: terminalState,
+      agent: senku,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+    assert.equal(noEngine.definitions.some((definition) => definition.function.name.startsWith('terminal_')), false);
+    const missing = await noEngine.run({ id: 't6', name: 'terminal_list', arguments: '{}' });
+    assert.equal(missing.step.ok, false);
+    assert.match(missing.content, /engine is not connected/i);
+
+    // PLAN mode refuses mutating terminal tools.
+    const planRunner = createToolRunner({
+      state: terminalState,
+      agent: { ...senku, mode: 'plan' },
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      terminal: fakeTerminal,
+    });
+    const planned = await planRunner.run({
+      id: 't7',
+      name: 'terminal_kill',
+      arguments: JSON.stringify({ session_id: 'own' }),
+    });
+    assert.equal(planned.step.ok, false);
+    assert.match(planned.content, /PLAN mode/);
+    assert.equal(calls.some((item) => item.startsWith('kill:')), false);
+
+    // Agents without shell access, or with the feature off, get no terminal tools.
+    const ordinary = terminalState.agents.find((item) => item.id === 'fashion')!;
+    const ordinaryRunner = createToolRunner({
+      state: terminalState,
+      agent: ordinary,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      terminal: fakeTerminal,
+    });
+    assert.equal(ordinaryRunner.definitions.some((definition) => definition.function.name.startsWith('terminal_')), false);
+
+    const offState = { ...terminalState, settings: { ...terminalState.settings, terminalEnabled: false } };
+    const offRunner = createToolRunner({
+      state: offState,
+      agent: senku,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      terminal: fakeTerminal,
+    });
+    assert.equal(offRunner.definitions.some((definition) => definition.function.name.startsWith('terminal_')), false);
+    console.log('TERMINAL-TOOLS CHECKS OK');
+  }
+
+  // Browser tools dispatch through the client behind the policy guard.
+  {
+    const opened: string[] = [];
+    const actions: string[] = [];
+    const pageOne = (generation: number, url: string): RawSnapshot => ({
+      title: 'Example',
+      url,
+      generation,
+      text: 'Hello',
+      buttons: [
+        { text: 'Continue', ref: `e${generation}:1` },
+        { text: 'Pay now', ref: `e${generation}:2` },
+      ],
+      inputs: [
+        { type: 'text', name: 'email', ref: `e${generation}:3` },
+        { type: 'password', name: 'password', ref: `e${generation}:4` },
+      ],
+    });
+    const fakeBrowser: BrowserClient = {
+      open: async (url) => {
+        opened.push(url);
+        return { generation: 1, url, note: 'Opened', observation: pageOne(1, url) };
+      },
+      snapshot: async () => ({ generation: 1, observation: pageOne(1, 'https://example.com/') }),
+      click: async (ref) => {
+        actions.push(`click:${ref}`);
+        return { generation: 1, note: `Clicked ${ref}` };
+      },
+      type: async (ref, text) => {
+        actions.push(`type:${ref}:${text}`);
+        return { generation: 1, note: `Typed into ${ref}` };
+      },
+      press: async (key) => {
+        actions.push(`press:${key}`);
+        return { generation: 1 };
+      },
+      scroll: async (dx, dy) => {
+        actions.push(`scroll:${dx},${dy}`);
+        return { generation: 1 };
+      },
+      wait: async (ms) => {
+        actions.push(`wait:${ms}`);
+        return { generation: 1 };
+      },
+      screenshot: async () => ({ image: 'data:image/png;base64,AAAA', note: 'Screenshot' }),
+      back: async () => ({ generation: 2, note: 'Back', observation: pageOne(2, 'https://example.com/prev') }),
+      close: async () => {
+        actions.push('close');
+      },
+    };
+
+    const browserState = createSeedState();
+    const senku = browserState.agents.find((item) => item.id === 'builder')!;
+    const runner = createToolRunner({
+      state: browserState,
+      agent: senku,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      browser: fakeBrowser,
+    });
+    const names = runner.definitions.map((definition) => definition.function.name);
+    for (const name of [
+      'browser_open',
+      'browser_snapshot',
+      'browser_click',
+      'browser_type',
+      'browser_press',
+      'browser_scroll',
+      'browser_wait',
+      'browser_screenshot',
+      'browser_back',
+      'browser_close',
+    ]) {
+      assert.ok(names.includes(name), `missing ${name}`);
+    }
+
+    const open = await runner.run({
+      id: 'b1',
+      name: 'browser_open',
+      arguments: JSON.stringify({ url: 'https://example.com/' }),
+    });
+    assert.equal(open.step.ok, true, open.content);
+    assert.match(open.content, /Page: Example/);
+    assert.equal(opened[0], 'https://example.com/');
+
+    // Element refs are only accepted from the latest page generation.
+    assert.equal(
+      (await runner.run({ id: 'b2', name: 'browser_click', arguments: JSON.stringify({ ref: 'e1:1' }) })).step.ok,
+      true,
+    );
+    const stale = await runner.run({ id: 'b3', name: 'browser_click', arguments: JSON.stringify({ ref: 'e0:1' }) });
+    assert.equal(stale.step.ok, false);
+    assert.match(stale.content, /older page/);
+    const unknown = await runner.run({ id: 'b4', name: 'browser_click', arguments: JSON.stringify({ ref: 'e1:99' }) });
+    assert.equal(unknown.step.ok, false);
+    assert.match(unknown.content, /not in the latest snapshot/);
+
+    // Password fields and payment buttons hand control to the user.
+    const password = await runner.run({
+      id: 'b5',
+      name: 'browser_type',
+      arguments: JSON.stringify({ ref: 'e1:4', text: 'secret' }),
+    });
+    assert.equal(password.step.ok, false);
+    assert.match(password.content, /Needs the user/);
+    const payment = await runner.run({ id: 'b6', name: 'browser_click', arguments: JSON.stringify({ ref: 'e1:2' }) });
+    assert.equal(payment.step.ok, false);
+    assert.match(payment.content, /Needs the user/);
+    assert.equal(
+      actions.some((action) => action.startsWith('type:') || action === 'click:e1:2'),
+      false,
+      'sensitive actions never reach the client',
+    );
+    assert.equal(
+      (await runner.run({ id: 'b7', name: 'browser_type', arguments: JSON.stringify({ ref: 'e1:3', text: 'hi' }) })).step.ok,
+      true,
+    );
+
+    // Wait is clamped to the protocol cap.
+    await runner.run({ id: 'b8', name: 'browser_wait', arguments: JSON.stringify({ ms: 999999 }) });
+    assert.ok(actions.includes(`wait:${LIMITS.browserWaitMaxMs}`));
+
+    // Private origins need explicit confirmation.
+    const lanClient: BrowserClient = {
+      ...fakeBrowser,
+      open: async (url) => {
+        opened.push(url);
+        return { note: 'Opened', url };
+      },
+    };
+    const lanRunner = createToolRunner({
+      state: browserState,
+      agent: senku,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      browser: lanClient,
+    });
+    const blocked = await lanRunner.run({
+      id: 'b9',
+      name: 'browser_open',
+      arguments: JSON.stringify({ url: 'http://192.168.1.5:8080/' }),
+    });
+    assert.equal(blocked.step.ok, false);
+    assert.match(blocked.content, /private-network/);
+    const confirmedRunner = createToolRunner({
+      state: browserState,
+      agent: senku,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      browser: lanClient,
+      confirmPrivateOrigin: async () => true,
+    });
+    const allowed = await confirmedRunner.run({
+      id: 'b10',
+      name: 'browser_open',
+      arguments: JSON.stringify({ url: 'http://192.168.1.5:8080/' }),
+    });
+    assert.equal(allowed.step.ok, true, allowed.content);
+    assert.equal(opened.includes('http://192.168.1.5:8080/'), true);
+
+    // Back navigates: the new generation makes older refs stale.
+    assert.equal((await runner.run({ id: 'b11', name: 'browser_back', arguments: '{}' })).step.ok, true);
+    assert.equal(
+      (await runner.run({ id: 'b12', name: 'browser_click', arguments: JSON.stringify({ ref: 'e1:1' }) })).step.ok,
+      false,
+    );
+
+    // Screenshots ride the existing image pipeline.
+    const shot = await runner.run({ id: 'b13', name: 'browser_screenshot', arguments: '{}' });
+    assert.equal(shot.step.ok, true);
+    assert.equal(shot.images?.[0], 'data:image/png;base64,AAAA');
+
+    // Browser automation off (or no client) means no browser tools.
+    const offState = { ...browserState, settings: { ...browserState.settings, terminalBrowserAutomation: false } };
+    const offRunner = createToolRunner({
+      state: offState,
+      agent: senku,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      browser: fakeBrowser,
+    });
+    assert.equal(offRunner.definitions.some((definition) => definition.function.name.startsWith('browser_')), false);
+    console.log('BROWSER-TOOLS CHECKS OK');
+  }
+
+  // Browser controller: one page, serialized actions, takeover fencing, staging.
+  {
+    let clock = 1_000;
+    const controller = new BrowserController({ now: () => clock, actionTimeoutMs: 5000 });
+
+    assert.equal(
+      controller.enqueue({ id: 'a0', tool: 'browser_click', generation: 1 }).ok,
+      false,
+      'no page yet',
+    );
+    controller.openPage({ url: 'https://example.com/', generation: 1 });
+    assert.equal(controller.page()?.generation, 1);
+
+    // Serialized queue: one executing action at a time, in order.
+    assert.equal(controller.enqueue({ id: 'a1', tool: 'browser_click', generation: 1 }).ok, true);
+    assert.equal(controller.enqueue({ id: 'a2', tool: 'browser_type', generation: 1 }).ok, true);
+    assert.equal(controller.enqueue({ id: 'a1', tool: 'browser_click', generation: 1 }).ok, false, 'ids are unique');
+    assert.equal(
+      controller.enqueue({ id: 'a3', tool: 'browser_click', generation: 0 }).ok,
+      false,
+      'stale generation refused',
+    );
+    assert.equal(controller.startNext()?.id, 'a1');
+    assert.equal(controller.startNext(), undefined, 'one action in flight');
+    controller.complete('a1');
+    assert.equal(controller.startNext()?.id, 'a2');
+
+    // Timeout is driven by the clock, not a real timer.
+    clock += 5001;
+    assert.equal(controller.tick()?.id, 'a2');
+    assert.equal(controller.tick(), undefined);
+
+    // User takeover fences everything and blocks new work.
+    controller.enqueue({ id: 'a4', tool: 'browser_click', generation: 1 });
+    controller.startNext();
+    controller.enqueue({ id: 'a5', tool: 'browser_click', generation: 1 });
+    const epoch = controller.controlEpoch();
+    const takeover = controller.takeOver();
+    assert.equal(takeover.fenced, 2);
+    assert.equal(takeover.epoch, epoch + 1);
+    assert.equal(controller.control(), 'user');
+    assert.equal(controller.enqueue({ id: 'a6', tool: 'browser_click', generation: 1 }).ok, false);
+    assert.equal(controller.startNext(), undefined, 'nothing starts while the user controls');
+    controller.resumeAgent();
+    assert.equal(controller.enqueue({ id: 'a7', tool: 'browser_click', generation: 1 }).ok, true);
+
+    // A new page lease cancels queued work and fences in-flight work.
+    controller.startNext();
+    controller.enqueue({ id: 'a8', tool: 'browser_click', generation: 1 });
+    const navigated = controller.openPage({ url: 'https://example.com/next', generation: 2 });
+    assert.equal(navigated.fenced, 1);
+    assert.equal(navigated.cancelled, 1);
+    assert.equal(controller.startNext(), undefined);
+    assert.equal(controller.enqueue({ id: 'a9', tool: 'browser_click', generation: 1 }).ok, false);
+
+    // Downloads stage, cap, verify and complete.
+    assert.equal(controller.startDownload({ id: 'd1', name: '../../evil/part.bin' }).ok, true);
+    assert.equal(controller.downloads()[0].name, 'part.bin');
+    assert.equal(controller.appendDownload('d1', 10).ok, true);
+    assert.equal(controller.finishDownload('d1', 'nope'), undefined, 'unverified hash refused');
+    const finished = controller.finishDownload('d1', 'a'.repeat(64), 'final.bin');
+    assert.equal(finished?.status, 'completed');
+    assert.equal(finished?.finalName, 'final.bin');
+    assert.equal(controller.markImported('d1'), true);
+    assert.equal(controller.discardDownload('d1'), false, 'imported downloads are already gone');
+
+    for (let index = 0; index < MAX_STAGED_DOWNLOADS; index += 1) {
+      assert.equal(controller.startDownload({ id: `stage-${index}`, name: `f${index}.bin` }).ok, true);
+    }
+    const full = controller.startDownload({ id: 'overflow', name: 'x.bin' });
+    assert.equal(!full.ok && full.code, 'FULL');
+
+    const big = new BrowserController({ now: () => clock });
+    big.startDownload({ id: 'huge', name: 'huge.bin' });
+    const tooMuch = big.appendDownload('huge', MAX_DOWNLOAD_BYTES + 1);
+    assert.equal(!tooMuch.ok && tooMuch.code, 'SIZE_CAP');
+    assert.equal(big.downloads()[0].status, 'failed');
+
+    // Clear data needs confirmation and fences everything.
+    assert.equal(controller.clearData({ confirm: false }).cleared, false);
+    const cleared = controller.clearData({ confirm: true });
+    assert.equal(cleared.cleared, true);
+    assert.equal(cleared.needsProfileClear, true);
+    assert.equal(cleared.discarded, MAX_STAGED_DOWNLOADS);
+    assert.equal(controller.page(), undefined);
+    assert.equal(controller.control(), 'user', 'automation stays fenced until the user resumes');
+    console.log('BROWSER-CONTROLLER CHECKS OK');
+  }
+
+  // The terminal view-model turns engine status into what the screen shows.
+  {
+    const session = (
+      id: string,
+      owner: SessionSummary['owner'],
+      control: SessionSummary['control'] = 'agent',
+    ): SessionSummary => ({
+      sessionId: id,
+      owner,
+      mode: 'command',
+      status: 'running',
+      control,
+      cwd: '/home/smar',
+      label: id.toUpperCase(),
+    });
+    const storage = { level: 'ok' as const, claimedBytes: 512 * 1024 * 1024, budgetBytes: 2048 * 1024 * 1024 };
+
+    // The normal build shows nothing, even when the setting is on.
+    const hidden = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: false,
+      engine: 'missing',
+      sessions: [],
+      browserEnabled: true,
+    });
+    assert.equal(hidden.visible, false);
+    assert.equal(hidden.setup, undefined);
+    assert.equal(hidden.tabs.length, 0);
+    assert.equal(hidden.banner, undefined);
+    assert.equal(hidden.actions.newShell, false);
+    assert.equal(hidden.actions.openBrowser, false);
+
+    // Power build, engine missing: setup card, no shell actions.
+    const missing = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: true,
+      engine: 'missing',
+      sessions: [],
+      browserEnabled: true,
+      storage,
+    });
+    assert.equal(missing.visible, true);
+    assert.equal(missing.setup?.actions.some((action) => action.id === 'install'), true);
+    assert.equal(missing.actions.newShell, false);
+    assert.equal(missing.actions.openBrowser, true);
+
+    // Provisioning has no action; a failure offers retry.
+    assert.equal(
+      buildTerminalViewModel({ enabled: true, powerBuild: true, engine: 'provisioning', sessions: [], browserEnabled: false })
+        .setup?.actions.length,
+      0,
+    );
+    assert.equal(
+      buildTerminalViewModel({
+        enabled: true,
+        powerBuild: true,
+        engine: 'failed',
+        engineDetail: 'Disk full',
+        sessions: [],
+        browserEnabled: false,
+      }).setup?.actions.some((action) => action.id === 'retry'),
+      true,
+    );
+
+    // Ready with no sessions: empty state.
+    const empty = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: true,
+      engine: 'ready',
+      sessions: [],
+      browserEnabled: false,
+      storage,
+    });
+    assert.equal(empty.setup, undefined);
+    assert.ok(empty.empty);
+    assert.equal(empty.actions.newShell, true);
+    assert.equal(empty.actions.stopAll, false);
+
+    // Ready with sessions: tabs, active selection, actions.
+    const agentSession = session('s1', { kind: 'agent', agentId: 'builder' });
+    const userSession = session('s2', { kind: 'user' }, 'user');
+    const ready = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: true,
+      engine: 'ready',
+      sessions: [agentSession, userSession],
+      activeSessionId: 's2',
+      browserEnabled: false,
+      storage,
+    });
+    assert.equal(ready.tabs.length, 2);
+    assert.equal(ready.tabs[0].owner, 'builder');
+    assert.equal(ready.tabs[1].owner, 'You');
+    assert.equal(ready.tabs[1].active, true);
+    assert.equal(ready.activeTabId, 's2');
+    assert.equal(ready.actions.stopAll, true);
+    assert.equal(ready.actions.interrupt, true);
+    assert.equal(ready.actions.sendInput, true);
+    // Control arbitration: the active session is user-controlled, so the
+    // action is "hand back", not "take control".
+    assert.equal(ready.actions.resumeAgent, true);
+    assert.equal(ready.actions.takeControl, false);
+    const agentActive = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: true,
+      engine: 'ready',
+      sessions: [agentSession],
+      activeSessionId: 's1',
+      browserEnabled: false,
+      storage,
+    });
+    assert.equal(agentActive.actions.takeControl, true);
+    assert.equal(agentActive.actions.resumeAgent, false);
+    assert.equal(ready.empty, undefined);
+    assert.match(ready.banner?.text ?? '', /in control/i);
+
+    // A finished session's exit code reaches the tab (off the wire field).
+    const exitedSession = { ...session('s3', { kind: 'agent', agentId: 'builder' }), status: 'exited' as const, exitCode: 9 };
+    const withExit = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: true,
+      engine: 'ready',
+      sessions: [exitedSession],
+      browserEnabled: false,
+      storage,
+    });
+    assert.equal(withExit.tabs[0].exitCode, 9);
+    assert.equal(withExit.tabs[0].busy, false);
+
+    // A session recovered after an engine restart explains itself.
+    const recoveredSession = {
+      ...session('s4', { kind: 'agent', agentId: 'builder' }),
+      status: 'detached' as const,
+      recovered: true,
+      error: 'The engine restarted while this session was running.',
+      updatedAt: 5_000,
+    };
+    const recoveredView = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: true,
+      engine: 'ready',
+      sessions: [recoveredSession],
+      browserEnabled: false,
+      storage,
+    });
+    assert.equal(recoveredView.tabs[0].recovered, true);
+    assert.match(recoveredView.tabs[0].error ?? '', /restarted/);
+
+    // Storage and typed errors take precedence over the information banner.
+    const critical = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: true,
+      engine: 'ready',
+      sessions: [],
+      browserEnabled: false,
+      storage: { ...storage, level: 'critical' },
+    });
+    assert.equal(critical.banner?.tone, 'warning');
+    const errored = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: true,
+      engine: 'ready',
+      sessions: [],
+      browserEnabled: false,
+      storage: { ...storage, level: 'over' },
+      error: { code: 'QUOTA_EXCEEDED' },
+    });
+    assert.equal(errored.banner?.tone, 'error');
+    assert.match(errored.banner?.text ?? '', /QUOTA_EXCEEDED/);
+    assert.match(describeError('PROTOCOL_MISMATCH'), /versions do not match/);
+
+    // Detached jobs are announced when nothing else outranks them.
+    const detached = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: true,
+      engine: 'ready',
+      sessions: [{ ...agentSession, status: 'detached' }],
+      browserEnabled: false,
+      storage,
+    });
+    assert.match(detached.banner?.text ?? '', /kept running/);
+
+    // Feature off hides the screen even in a Power build.
+    assert.equal(
+      buildTerminalViewModel({
+        enabled: false,
+        powerBuild: true,
+        engine: 'ready',
+        sessions: [agentSession],
+        browserEnabled: true,
+      }).visible,
+      false,
+    );
+
+    // Storage text is human-readable.
+    assert.match(ready.storage.text, /512 MB of 2048 MB/);
+    assert.equal(ready.storage.level, 'ok');
+    console.log('TERMINAL-VIEW CHECKS OK');
+  }
+
+  // The renderer adapter tracks cursors, gaps and bounded text per session.
+  {
+    const renderer = new TerminalRendererModel({ maxSessions: 2 });
+    renderer.apply({ type: 'init', sessionId: 's1' });
+    assert.equal(renderer.cursor('s1'), 0);
+    const first = renderer.apply({ type: 'output', sessionId: 's1', fromSeq: 0, nextSeq: 5, data: 'hello' });
+    assert.deepEqual(first, [{ type: 'write', sessionId: 's1', data: 'hello' }]);
+    assert.equal(renderer.text('s1'), 'hello');
+    assert.equal(renderer.cursor('s1'), 5);
+
+    // A page that ends at the cursor is a duplicate and is ignored.
+    assert.deepEqual(renderer.apply({ type: 'output', sessionId: 's1', fromSeq: 0, nextSeq: 5, data: 'hello' }), []);
+
+    // Skipped-ahead pages produce an explicit gap marker.
+    const skipped = renderer.apply({ type: 'output', sessionId: 's1', fromSeq: 8, nextSeq: 10, data: 'XY' });
+    assert.equal(skipped[0].type, 'gap');
+    assert.match(renderer.text('s1'), /output missing: seq 5-8/);
+    assert.equal(renderer.cursor('s1'), 10);
+
+    // Retention gaps use truncatedBefore.
+    renderer.apply({ type: 'output', sessionId: 's1', fromSeq: 20, nextSeq: 22, data: 'ok', truncatedBefore: 18 });
+    assert.match(renderer.text('s1'), /output missing: seq 10-18/);
+
+    // Overlapping pages are refused rather than written twice.
+    const overlap = renderer.apply({ type: 'output', sessionId: 's1', fromSeq: 20, nextSeq: 30, data: 'DUP' });
+    assert.equal(overlap[0].type, 'notice');
+    assert.ok(!renderer.text('s1').includes('DUP'));
+
+    // Text is capped per session and the drop is counted.
+    const small = new TerminalRendererModel({ maxCharsPerSession: 20 });
+    small.apply({ type: 'init', sessionId: 's' });
+    small.apply({ type: 'output', sessionId: 's', fromSeq: 0, nextSeq: 1, data: 'a'.repeat(50) });
+    assert.equal(small.text('s').length, 20);
+    assert.equal(small.droppedChars('s'), 30);
+
+    // Sessions are capped, with a notice for extras.
+    renderer.apply({ type: 'init', sessionId: 's2' });
+    const third = renderer.apply({ type: 'init', sessionId: 's3' });
+    assert.equal(third[0].type, 'notice');
+    assert.equal(renderer.sessionIds().length, 2);
+
+    // Status, clear (keeps the cursor) and close.
+    assert.deepEqual(renderer.apply({ type: 'status', sessionId: 's1', status: 'exited', exitCode: 0 })[0], {
+      type: 'status',
+      sessionId: 's1',
+      status: 'exited',
+      exitCode: 0,
+    });
+    const cursorBeforeClear = renderer.cursor('s1');
+    assert.equal(renderer.apply({ type: 'clear', sessionId: 's1' })[0].type, 'reset');
+    assert.equal(renderer.text('s1'), '');
+    assert.equal(renderer.cursor('s1'), cursorBeforeClear);
+    assert.equal(renderer.apply({ type: 'close', sessionId: 's1' })[0].type, 'close');
+    assert.equal(renderer.cursor('s1'), undefined);
+    assert.equal(gapMarker(1, 3).includes('1-3'), true);
+  }
+
+  // The extra-key row maps phone keys to terminal sequences.
+  {
+    assert.equal(new Set(TERMINAL_KEYS.map((key) => key.id)).size, TERMINAL_KEYS.length);
+    assert.equal(TERMINAL_KEYS.find((key) => key.id === 'up')?.sequence, '\u001b[A');
+    assert.equal(TERMINAL_KEYS.find((key) => key.id === 'ctrl-c')?.sequence, '\u0003');
+    assert.equal(applyModifiers('c', { ctrl: true, alt: false }), '\u0003');
+    assert.equal(applyModifiers('a', { ctrl: true, alt: true }), '\u001b\u0001');
+    assert.equal(applyModifiers('x', { ctrl: false, alt: true }), '\u001bx');
+    assert.equal(applyModifiers('[', { ctrl: true, alt: false }), '\u001b');
+    assert.equal(applyModifiers('?', { ctrl: true, alt: false }), '\u007f');
+    assert.equal(applyModifiers('|', { ctrl: true, alt: false }), '\u001c');
+    assert.equal(applyModifiers('|', { ctrl: false, alt: false }), '|');
+    const ctrl = TERMINAL_KEYS.find((key) => key.id === 'ctrl')!;
+    const esc = TERMINAL_KEYS.find((key) => key.id === 'esc')!;
+    assert.deepEqual(nextModifiers({ ctrl: false, alt: false }, ctrl), { ctrl: true, alt: false });
+    assert.deepEqual(nextModifiers({ ctrl: true, alt: false }, esc), { ctrl: false, alt: false });
+    console.log('TERMINAL-RENDERER CHECKS OK');
+  }
+
+  // The Power flavor is opt-in; the normal build stays the default.
+  {
+    assert.equal(isPowerBuild({ EXPO_PUBLIC_SMAR_POWER: '1' }), true);
+    assert.equal(isPowerBuild({ EXPO_PUBLIC_SMAR_POWER: 'true' }), true);
+    assert.equal(isPowerBuild({ EXPO_PUBLIC_SMAR_POWER: '0' }), false);
+    assert.equal(isPowerBuild({ EXPO_PUBLIC_SMAR_POWER: 'yes' }), false);
+    assert.equal(isPowerBuild({}), false);
+    console.log('BUILD-FLAVOR CHECKS OK');
+  }
+
+  // Pure SHA-256 matches the platform implementation.
+  {
+    const encoder = new TextEncoder();
+    const cases: Uint8Array[] = [
+      new Uint8Array(),
+      encoder.encode('abc'),
+      encoder.encode('a'.repeat(1000)),
+      Uint8Array.from({ length: 256 }, (_, index) => index),
+      new Uint8Array(55),
+      new Uint8Array(56),
+      new Uint8Array(63),
+      new Uint8Array(64),
+      new Uint8Array(65),
+    ];
+    for (const bytes of cases) {
+      assert.equal(sha256Hex(bytes), createHash('sha256').update(bytes).digest('hex'));
+    }
+    // Incremental updates hash the concatenation.
+    const hasher = new Sha256();
+    hasher.update(encoder.encode('ab'));
+    hasher.update(encoder.encode('c'));
+    assert.equal(hasher.digestHex(), createHash('sha256').update('abc').digest('hex'));
+    // Async chunked hashing is the same hash.
+    const big = encoder.encode('x'.repeat(10_000));
+    assert.equal(await sha256HexAsync(big, 777), createHash('sha256').update(big).digest('hex'));
+    // The manual UTF-8 encoder matches the platform one (and hashing uses it).
+    assert.deepEqual(utf8Encode('aé😀'), encoder.encode('aé😀'));
+    assert.equal(sha256HexText('aé😀'), createHash('sha256').update('aé😀').digest('hex'));
+    console.log('SHA256 CHECKS OK');
+  }
+
+  // The bridge view-model validates selections, outbox batches and reviews.
+  {
+    const send = describeSend([
+      { name: 'notes.txt', mime: 'text/plain', text: 'hello' },
+      { name: 'a/photo.png', mime: 'image/png', bytes: new Uint8Array([1, 2, 3]) },
+    ]);
+    assert.equal(send.ok, true);
+    assert.equal(send.files[0].name, 'notes.txt');
+    assert.equal(send.files[1].name, 'photo.png');
+    assert.equal(send.totalBytes, 8);
+    assert.equal(describeSend([]).ok, false);
+    assert.equal(describeSend([{ name: '..', mime: 'text/plain', text: 'x' }]).ok, false);
+    assert.equal(describeSend([{ name: 'both.txt', mime: 'text/plain', text: 'x', bytes: new Uint8Array([1]) }]).ok, false);
+    // Only the length is inspected, so this avoids allocating the whole cap.
+    const huge = { length: LIMITS.batchMaxBytes + 1 } as Uint8Array;
+    assert.equal(describeSend([{ name: 'big.bin', mime: 'application/octet-stream', bytes: huge }]).ok, false);
+
+    const sha = (n: number) => n.toString(16).padStart(64, '0');
+    const batches = describeOutbox([
+      { batchId: 'ok-batch', files: [{ name: 'a.txt', size: 10, sha256: sha(1), mime: 'text/plain' }] },
+      { batchId: 'bad-batch', files: [{ name: '', size: 1, sha256: 'x', mime: 'nope' }] },
+    ]);
+    assert.equal(batches[0].ok, true);
+    assert.equal(batches[0].totalBytes, 10);
+    assert.equal(batches[1].ok, false);
+    assert.ok(batches[1].errors.length);
+
+    const review = reviewImport({
+      outcomes: [
+        { importId: 'i1', name: 'a.txt', path: 'general/a.txt', status: 'imported' },
+        { importId: 'i2', name: 'b.txt', path: 'general/b.txt', status: 'conflict', reason: 'exists' },
+      ],
+      imported: 1,
+      skipped: 0,
+      failed: 1,
+    });
+    assert.equal(review.tone, 'warning');
+    assert.equal(review.retryable, true);
+    assert.match(review.summary, /1 imported/);
+    assert.equal(review.rows[1].tone, 'warning');
+    console.log('BRIDGE-VIEW CHECKS OK');
+  }
+
+  // The pack manager validates engine lists and gates install/remove actions.
+  {
+    const validated = validatePackList({
+      packs: [
+        { packId: 'node', version: '1.0.0', state: 'installed', downloadBytes: 10, installedBytes: 20, available: true },
+        { packId: 'python', state: 'not-installed', downloadBytes: 10, installedBytes: 20, available: true },
+        { packId: 'media', state: 'broken', downloadBytes: 10, installedBytes: 30, available: true, error: 'tree missing' },
+        { packId: 'busy', state: 'downloading', downloadBytes: 10, installedBytes: 40, available: true },
+      ],
+      installedBytes: 50,
+      reservedBytes: 40,
+      budgetBytes: 100,
+      jobs: [{ jobId: 'pack-job-1', packId: 'busy', kind: 'install', state: 'running' }],
+      catalog: {
+        configured: true,
+        source: 'pack-catalog.json',
+        pinnedSha256: 'b'.repeat(64),
+        packCount: 4,
+      },
+    });
+    assert.equal(validated.ok, true);
+    if (!validated.ok) throw new Error(validated.error);
+    const view = derivePackManager(validated.value);
+    assert.deepEqual(view.installable, ['python']);
+    assert.deepEqual(view.removable, ['node', 'media']);
+    assert.equal(view.busy, true);
+    assert.equal(view.storage.level, 'ok');
+    assert.equal(view.rows.find((row) => row.packId === 'media')?.tone, 'error');
+    assert.equal(view.rows.find((row) => row.packId === 'busy')?.canInstall, false);
+    assert.equal(derivePackManager({ ...validated.value, installedBytes: 95 }).storage.level, 'critical');
+    assert.equal(view.activeJobs.length, 1);
+    // Catalog status: source, pinned hash and why installs are unavailable.
+    assert.equal(view.catalog?.configured, true);
+    assert.equal(view.catalog?.tone, 'ok');
+    assert.equal(view.catalog?.source, 'pack-catalog.json');
+    assert.equal(view.catalog?.hashShort, 'b'.repeat(12));
+    assert.match(view.catalog?.label ?? '', /4 packs/);
+    const missingCatalog = derivePackManager({
+      ...validated.value,
+      catalog: { configured: false, source: 'pack-catalog.json', packCount: 0, error: 'The signed pack catalog is not installed.' },
+    });
+    assert.equal(missingCatalog.catalog?.tone, 'error');
+    assert.equal(missingCatalog.catalog?.detail, 'The signed pack catalog is not installed.');
+    assert.equal(derivePackManager({ ...validated.value, catalog: undefined }).catalog, null);
+    assert.equal(
+      validatePackList({ packs: [], catalog: { configured: true, source: 'x', pinnedSha256: 'nope', packCount: 0 } }).ok,
+      false,
+    );
+    assert.equal(validatePackList({ packs: [], catalog: { configured: true, source: '', packCount: 0 } }).ok, false);
+    assert.equal(validatePackList({ packs: [], catalog: { configured: true, source: 'x', packCount: 65 } }).ok, false);
+    assert.equal(validatePackList({ packs: [], catalog: { configured: true, source: 'x', packCount: 1 } }).ok, true);
+
+    // Loopback round-trip carries the catalog status through the RPC.
+    const packEngine = new LoopbackEngine();
+    const packClient = new LoopbackTerminalClient(packEngine);
+    packEngine.seedPack({ packId: 'node', state: 'installed', downloadBytes: 1, installedBytes: 2, available: true });
+    const roundTrip = validatePackList(await packClient.listPacks());
+    assert.equal(roundTrip.ok, true);
+    if (roundTrip.ok) {
+      assert.equal(roundTrip.value.catalog?.configured, true);
+      assert.equal(roundTrip.value.catalog?.packCount, 1);
+    }
+    assert.equal(describePackJob({ jobId: 'j1', packId: 'node', state: 'done', packState: 'installed' }).tone, 'ok');
+    assert.equal(describePackJob({ jobId: 'j2', packId: 'node', state: 'failed', message: 'boom' }).tone, 'error');
+    assert.equal(describePackJob({ jobId: 'j3', packId: 'node', state: 'running' }).terminal, false);
+    assert.equal(validatePackJob({ jobId: 'j1', packId: 'node', state: 'running' }).ok, true);
+    assert.equal(validatePackJob({ jobId: '', packId: 'node', state: 'running' }).ok, false);
+    assert.equal(validatePackJob({ jobId: 'j1', packId: 'NODE', state: 'running' }).ok, false);
+    assert.equal(validatePackJob({ jobId: 'j1', packId: 'node', state: 'nope' }).ok, false);
+    const running = { jobId: 'j1', packId: 'node', state: 'running' } as const;
+    assert.equal(mergePackJobs([running], running).length, 1);
+    assert.equal(mergePackJobs([], running).length, 1);
+    assert.match(removalPrompt('node'), /\/opt\/smar\/node/);
+    assert.equal(view.rows.find((row) => row.packId === 'node')?.version, '1.0.0');
+    // Target hashes are deterministic, 64-hex and order-insensitive.
+    assert.match(packRemovalTarget('node', '1.0.0'), /^[0-9a-f]{64}$/);
+    // Pinned to the Kotlin ApprovalTargets values.
+    assert.equal(packRemovalTarget('node', '1.0.0'), 'dc3a792da41e70fa0bf7071acc461eef965b6fd298d654a75b76e65f107554d2');
+    assert.equal(outboxImportTarget('out-1', ['b', 'a']), '13c56446c39407c83b734b953ea0bd7f75e81669571d3a88c97fea2928ce3c83');
+    assert.equal(packRemovalTarget('node', '1.0.0'), packRemovalTarget('node', '1.0.0'));
+    assert.notEqual(packRemovalTarget('node', '1.0.0'), packRemovalTarget('node', '2.0.0'));
+    assert.equal(outboxImportTarget('out-1', ['b', 'a']), outboxImportTarget('out-1', ['a', 'b']));
+    // A bad list is refused whole, never partially applied.
+    assert.equal(validatePackList({ packs: [{ packId: '../x', state: 'installed' }] }).ok, false);
+    assert.equal(validatePackList({ packs: [{ packId: 'node', state: 'nonsense' }], installedBytes: 1 }).ok, false);
+    assert.equal(validatePackList({ packs: [{ packId: 'node', state: 'installed' }, { packId: 'node', state: 'installed' }] }).ok, false);
+    console.log('PACK-MANAGER CHECKS OK');
+  }
+
+  // Approval cards: hash-bound, expiry-aware, default deny.
+  {
+    const now = 1_000_000;
+    const validated = validateApprovalList({
+      requests: [
+        { approvalId: 'ap-1', kind: 'import', requestHash: 'a'.repeat(64), summary: 'Import notes', state: 'pending', createdAt: now - 10_000, expiresAt: now + 30_000, consumed: false },
+        { approvalId: 'ap-2', kind: 'password', requestHash: 'b'.repeat(64), summary: 'Enter password', state: 'pending', createdAt: now - 1_000, expiresAt: now + 200_000, consumed: false },
+        { approvalId: 'ap-3', kind: 'pack-removal', requestHash: 'c'.repeat(64), summary: 'Remove node', state: 'approved', createdAt: now - 20_000, expiresAt: now + 100_000, consumed: false },
+        { approvalId: 'ap-4', kind: 'upload', requestHash: 'd'.repeat(64), summary: 'Upload', state: 'expired', createdAt: now - 500_000, expiresAt: now - 200_000, consumed: false },
+      ],
+    });
+    assert.equal(validated.ok, true);
+    if (!validated.ok) throw new Error(validated.error);
+    const view = buildApprovalView(validated.value.requests, now);
+    assert.equal(view.pending, 2);
+    assert.equal(view.approved, 1);
+    assert.equal(view.expired, 1);
+    assert.equal(view.attention, true);
+    assert.equal(view.banner?.tone, 'warning');
+    assert.equal(view.rows[0].approvalId, 'ap-1'); // pending, soonest expiry first
+    assert.equal(view.rows[0].canApprove, true);
+    assert.equal(view.rows[0].countdown, '30s');
+    assert.equal(view.rows[0].requestHash, 'a'.repeat(64));
+    assert.equal(view.rows.find((row) => row.approvalId === 'ap-3')?.canConsume, true);
+    assert.equal(view.rows.find((row) => row.approvalId === 'ap-4')?.canApprove, false);
+    assert.equal(describeDecision('EXPIRED').tone, 'warning');
+    assert.equal(describeDecision('HASH_MISMATCH').tone, 'error');
+    assert.equal(describeDecision().tone, 'ok');
+    // The browser screen only shows uploads; an absent filter shows everything.
+    const uploadsOnly = filterApprovals(validated.value.requests, ['upload']);
+    assert.deepEqual(uploadsOnly.map((request) => request.approvalId), ['ap-4']);
+    assert.equal(filterApprovals(validated.value.requests).length, 4);
+    assert.equal(filterApprovals(validated.value.requests, []).length, 4);
+    assert.equal(filterApprovals(validated.value.requests, ['upload', 'import']).length, 2);
+    assert.equal(filterApprovals(validated.value.requests, ['payment']).length, 0);
+    // Kind chips for the central approvals view: All first, then each kind.
+    const options = approvalKindOptions(validated.value.requests);
+    assert.equal(options[0].kind, 'all');
+    assert.equal(options[0].count, 4);
+    assert.equal(options[0].active, true);
+    assert.deepEqual(
+      options.slice(1).map((option) => option.kind),
+      ['import', 'password', 'pack-removal', 'upload'],
+    );
+    assert.equal(options[1].label, 'Import files');
+    const uploadOnly = approvalKindOptions(validated.value.requests, 'upload');
+    assert.equal(uploadOnly.find((option) => option.kind === 'upload')?.active, true);
+    assert.equal(uploadOnly[0].active, false);
+    // A selection that is no longer present falls back to All.
+    assert.equal(approvalKindOptions(validated.value.requests, 'payment')[0].active, true);
+    // Invalid entries reject the whole list.
+    assert.equal(
+      validateApprovalList({ requests: [{ approvalId: 'x', kind: 'nope', requestHash: 'h', state: 'pending', createdAt: 1, expiresAt: 2, consumed: false }] }).ok,
+      false,
+    );
+    assert.equal(
+      validateApprovalList({ requests: [{ approvalId: 'x', kind: 'import', requestHash: 'h', state: 'bogus', createdAt: 1, expiresAt: 2, consumed: false }] }).ok,
+      false,
+    );
+    console.log('APPROVAL-VIEW CHECKS OK');
+  }
+
+  // Audit viewer: action chips, text filtering, tones and bounded rows.
+  {
+    const entries = [
+      { at: Date.UTC(2026, 0, 2, 3, 4, 5), actor: 'You', action: 'terminal.shell-access', summary: 'Shell access enabled for Senku', correlationId: 'turn-1' },
+      { at: Date.UTC(2026, 0, 2, 3, 3, 0), actor: 'Senku', action: 'terminal.outbox-import', summary: 'Imported 2 files' },
+      { at: Date.UTC(2026, 0, 2, 3, 2, 0), actor: 'You', action: 'terminal.overwrite', summary: 'Replaced notes.txt' },
+      { at: Date.UTC(2026, 0, 2, 3, 1, 0), actor: 'Senku', action: 'mcp-add', summary: 'Added docs server' },
+      { at: Date.UTC(2026, 0, 2, 3, 0, 0), actor: 'You', action: 'mcp-remove', summary: 'Removed old server' },
+    ];
+    const all = filterAuditEntries(entries);
+    assert.equal(all.total, 5);
+    assert.equal(all.shown, 5);
+    assert.equal(all.rows[0].action, 'terminal.shell-access'); // newest first
+    assert.equal(all.actions[0].action, 'all');
+    assert.equal(all.actions[0].count, 5);
+    assert.deepEqual(
+      all.actions.slice(1).map((option) => option.action),
+      ['mcp-add', 'mcp-remove', 'terminal.outbox-import', 'terminal.overwrite', 'terminal.shell-access'],
+    );
+    assert.equal(all.tone, 'error'); // an overwrite is visible
+    assert.match(all.summary, /5 of 5 entries/);
+    assert.equal(all.empty, undefined);
+
+    // Tones by action family.
+    assert.equal(auditTone('terminal.overwrite'), 'error');
+    assert.equal(auditTone('terminal.shell-access'), 'warning');
+    assert.equal(auditTone('mcp-remove'), 'warning');
+    assert.equal(auditTone('pack-removal'), 'warning');
+    assert.equal(auditTone('mcp-add'), 'ok');
+    assert.equal(auditTone('terminal.outbox-import'), 'ok');
+    assert.equal(auditTone('browser.sensitive'), 'info');
+
+    // Action chip.
+    const byAction = filterAuditEntries(entries, { action: 'mcp-add' });
+    assert.equal(byAction.shown, 1);
+    assert.equal(byAction.rows[0].summary, 'Added docs server');
+    assert.equal(byAction.actions.find((option) => option.action === 'mcp-add')?.active, true);
+
+    // Text filter over actor, action, summary and correlation id.
+    assert.equal(filterAuditEntries(entries, { query: 'senku' }).matched, 3); // 2 actors + 1 summary
+    assert.equal(filterAuditEntries(entries, { query: 'IMPORT' }).matched, 1);
+    assert.equal(filterAuditEntries(entries, { query: 'turn-1' }).matched, 1);
+    assert.equal(filterAuditEntries(entries, { query: 'shell' }).matched, 1);
+
+    // Display cap keeps the newest entries while matched stays complete.
+    const capped = filterAuditEntries(entries, {}, 2);
+    assert.equal(capped.matched, 5);
+    assert.equal(capped.shown, 2);
+    assert.equal(capped.rows[0].action, 'terminal.shell-access');
+
+    // Skipped malformed lines are reported, not hidden.
+    assert.match(filterAuditEntries(entries, {}, 50, 3).summary, /3 malformed lines skipped/);
+
+    const none = filterAuditEntries(entries, { query: 'nothing' });
+    assert.equal(none.rows.length, 0);
+    assert.equal(none.empty, 'No entries match this filter.');
+    assert.equal(filterAuditEntries([]).empty, 'No audit entries yet.');
+
+    assert.equal(auditTime(0), '--');
+    assert.equal(auditTime(Date.UTC(2026, 0, 2, 3, 4, 5)), '2026-01-02 03:04:05');
+    console.log('AUDIT-VIEW CHECKS OK');
+  }
+
+  // Importing an outbox batch writes real Workspace entries through the ledger.
+  {
+    resetImportLedger();
+    const state = createSeedState();
+    const update = (recipe: (draft: typeof state) => void) => recipe(state);
+    const encoder = new TextEncoder();
+    const contents = new Map<string, Uint8Array>([
+      ['notes.csv', encoder.encode('id,amount\n1,20\n')],
+      ['photo.png', new Uint8Array([0x89, 0x50, 0x4e, 0x47])],
+      ['large.log', encoder.encode('x'.repeat(120 * 1024))],
+    ]);
+    const built = buildManifest({
+      batchId: 'outbox-1',
+      direction: 'outbox',
+      createdAt: 1,
+      files: [...contents.entries()].map(([name, bytes]) => ({
+        name,
+        size: bytes.length,
+        sha256: sha256Hex(bytes),
+        mime: name.endsWith('.png') ? 'image/png' : name.endsWith('.csv') ? 'text/csv' : 'text/plain',
+      })),
+    });
+    if (!built.ok) throw new Error('manifest fixture failed');
+
+    const importBatch = () =>
+      importOutboxBatch({
+        batchId: 'outbox-1',
+        files: built.manifest.files,
+        state,
+        update,
+        read: async (name) => contents.get(name) ?? null,
+        sha256: async (bytes) => sha256Hex(bytes),
+        folder: 'general/imports',
+      });
+
+    const result = await importBatch();
+    assert.equal(result.imported, 3, JSON.stringify(result.outcomes));
+    const textEntry = fileAtPath(state, 'general/imports/notes.csv');
+    assert.ok(textEntry && !textEntry.binary && textEntry.notes.includes('1,20'));
+    const binaryEntry = fileAtPath(state, 'general/imports/photo.png');
+    assert.ok(binaryEntry?.binary && binaryEntry.textOnDisk === undefined);
+    const largeEntry = fileAtPath(state, 'general/imports/large.log');
+    assert.ok(largeEntry?.binary && largeEntry.textOnDisk === true, 'large text stays on disk');
+
+    // A retry with the same batch is a no-op thanks to the ledger.
+    const retry = await importBatch();
+    assert.equal(retry.imported, 0);
+    assert.equal(retry.skipped, 3);
+
+    // Writes-disabled blocks imports before anything is touched.
+    const off = createSeedState();
+    off.settings.writes = false;
+    const offResult = await importOutboxBatch({
+      batchId: 'outbox-2',
+      files: built.manifest.files,
+      state: off,
+      update: (recipe) => recipe(off),
+      read: async (name) => contents.get(name) ?? null,
+      sha256: async (bytes) => sha256Hex(bytes),
+    });
+    assert.match(offResult.error ?? '', /writes are disabled/i);
+    console.log('BRIDGE-IMPORT CHECKS OK');
+  }
+
+  // Import reconciliation uses the stored/derived hash, never the path alone.
+  {
+    const state = createSeedState();
+    const update = (recipe: (draft: typeof state) => void) => recipe(state);
+    const target = workspaceImportTarget({ state, update, folder: 'general/imports' });
+    const encoder = new TextEncoder();
+    const text = 'id,amount\n1,20\n';
+    const bytes = encoder.encode(text);
+    const hash = sha256Hex(bytes);
+    const destination = (name: string) => `general/imports/${name}`;
+
+    const written = await target.write({
+      importId: 'i1',
+      path: 'general/imports/rc.csv',
+      name: 'rc.csv',
+      mime: 'text/csv',
+      size: bytes.length,
+      sha256: hash,
+      representation: 'note',
+      text,
+      bytes,
+    });
+    assert.equal((await target.find('general/imports/rc.csv'))?.sha256, hash);
+
+    // A changed note no longer matches: reconciliation must not trust it.
+    const entry = fileById(state, written.fileId)!;
+    entry.notes = `${entry.notes}edited`;
+    assert.notEqual((await target.find('general/imports/rc.csv'))?.sha256, hash);
+
+    // Restore the exact content and reconcile a pending import instead of conflicting.
+    entry.notes = text;
+    const ledger = await importLedger();
+    const manifestResult = buildManifest({
+      batchId: 'rc-a',
+      direction: 'outbox',
+      createdAt: 1,
+      files: [{ name: 'rc.csv', size: bytes.length, sha256: hash, mime: 'text/csv' }],
+    });
+    if (!manifestResult.ok) throw new Error('manifest fixture failed');
+    const importId = importIdFor('rc-a', 0, hash);
+    await ledger.begin({ importId, path: 'general/imports/rc.csv', sha256: hash });
+    const reconciled = await runOutboxImport({
+      manifest: manifestResult.manifest,
+      ledger,
+      target,
+      destination,
+      read: async () => bytes,
+      sha256: async (value) => sha256Hex(value),
+    });
+    assert.equal(reconciled.outcomes[0].status, 'reconciled', JSON.stringify(reconciled.outcomes));
+
+    // A different existing file stays a conflict and is never overwritten.
+    const other = encoder.encode('other content');
+    const otherHash = sha256Hex(other);
+    await target.write({
+      importId: 'i2',
+      path: 'general/imports/conflict.csv',
+      name: 'conflict.csv',
+      mime: 'text/csv',
+      size: other.length,
+      sha256: otherHash,
+      representation: 'note',
+      text: 'other content',
+      bytes: other,
+    });
+    const filesBefore = state.files.length;
+    const second = buildManifest({
+      batchId: 'rc-b',
+      direction: 'outbox',
+      createdAt: 1,
+      files: [{ name: 'conflict.csv', size: bytes.length, sha256: hash, mime: 'text/csv' }],
+    });
+    if (!second.ok) throw new Error('manifest fixture failed');
+    const conflictId = importIdFor('rc-b', 0, hash);
+    await ledger.begin({ importId: conflictId, path: 'general/imports/conflict.csv', sha256: hash });
+    const conflicted = await runOutboxImport({
+      manifest: second.manifest,
+      ledger,
+      target,
+      destination,
+      read: async () => bytes,
+      sha256: async (value) => sha256Hex(value),
+    });
+    assert.equal(conflicted.outcomes[0].status, 'conflict');
+    assert.equal(state.files.length, filesBefore, 'nothing new was written');
+
+    // Disk-backed entries keep their hash for the same reconciliation.
+    const binaryBytes = new Uint8Array([1, 2, 3]);
+    const binaryHash = sha256Hex(binaryBytes);
+    await target.write({
+      importId: 'i3',
+      path: 'general/imports/img.png',
+      name: 'img.png',
+      mime: 'image/png',
+      size: binaryBytes.length,
+      sha256: binaryHash,
+      representation: 'binary',
+      bytes: binaryBytes,
+    });
+    assert.equal((await target.find('general/imports/img.png'))?.sha256, binaryHash);
+    console.log('BRIDGE-RECONCILE CHECKS OK');
+  }
+
+  // Replacing a conflicting file requires an approval bound to both hashes.
+  {
+    const state = createSeedState();
+    const update = (recipe: (draft: typeof state) => void) => recipe(state);
+    const target = workspaceImportTarget({ state, update, folder: 'general/imports' });
+    const encoder = new TextEncoder();
+    const oldBytes = encoder.encode('old content');
+    const newBytes = encoder.encode('new content');
+    const oldHash = sha256Hex(oldBytes);
+    const newHash = sha256Hex(newBytes);
+
+    const existing = await target.write({
+      importId: 'o1',
+      path: 'general/imports/report.csv',
+      name: 'report.csv',
+      mime: 'text/csv',
+      size: oldBytes.length,
+      sha256: oldHash,
+      representation: 'note',
+      text: 'old content',
+      bytes: oldBytes,
+    });
+
+    const built = buildManifest({
+      batchId: 'ow',
+      direction: 'outbox',
+      createdAt: 1,
+      files: [{ name: 'report.csv', size: newBytes.length, sha256: newHash, mime: 'text/csv' }],
+    });
+    if (!built.ok) throw new Error('manifest fixture failed');
+    const manifest = built.manifest;
+    const destination = (name: string) => `general/imports/${name}`;
+    const ledger = await importLedger();
+    const read = async () => newBytes;
+    const sha256 = async (value: Uint8Array) => sha256Hex(value);
+
+    // A pending import that meets the different existing file conflicts.
+    const pendingId = importIdFor('ow', 0, newHash);
+    await ledger.begin({ importId: pendingId, path: 'general/imports/report.csv', sha256: newHash });
+    const conflict = await runOutboxImport({ manifest, ledger, target, destination, read, sha256 });
+    assert.equal(conflict.outcomes[0].status, 'conflict');
+    assert.equal(fileById(state, existing.fileId)?.notes, 'old content');
+
+    // Approved overwrite replaces the same entry under a fresh import id.
+    const overwriteTarget = workspaceImportTarget({
+      state,
+      update,
+      folder: 'general/imports',
+      overwrite: {
+        path: 'general/imports/report.csv',
+        existingFileId: existing.fileId,
+        existingSha256: oldHash,
+        newSha256: newHash,
+      },
+    });
+    const replaced = await runOutboxImport({
+      manifest: { ...manifest, batchId: 'ow-replace' },
+      ledger,
+      target: overwriteTarget,
+      destination,
+      read,
+      sha256,
+    });
+    assert.equal(replaced.outcomes[0].status, 'imported', JSON.stringify(replaced.outcomes));
+    assert.equal(state.files.filter((file) => file.path === 'general/imports/report.csv').length, 1, 'replaced in place');
+    assert.equal(fileById(state, existing.fileId)?.notes, 'new content');
+
+    // A stale approval (the file changed after the user looked) is refused.
+    const staleTarget = workspaceImportTarget({
+      state,
+      update,
+      folder: 'general/imports',
+      overwrite: {
+        path: 'general/imports/report.csv',
+        existingFileId: existing.fileId,
+        existingSha256: oldHash,
+        newSha256: newHash,
+      },
+    });
+    await assert.rejects(
+      () =>
+        staleTarget.write({
+          importId: 'o2',
+          path: 'general/imports/report.csv',
+          name: 'report.csv',
+          mime: 'text/csv',
+          size: newBytes.length,
+          sha256: newHash,
+          representation: 'note',
+          text: 'new content',
+          bytes: newBytes,
+        }),
+      /changed/,
+    );
+
+    // Approving different content than the batch is refused before anything runs.
+    const mismatch = await importOutboxBatch({
+      batchId: 'ow',
+      files: manifest.files,
+      state,
+      update,
+      read,
+      sha256,
+      attempt: 'mismatch',
+      overwrite: {
+        path: 'general/imports/report.csv',
+        existingFileId: existing.fileId,
+        existingSha256: oldHash,
+        newSha256: sha256Hex(encoder.encode('other')),
+      },
+    });
+    assert.match(mismatch.error ?? '', /does not match/);
+    console.log('BRIDGE-OVERWRITE CHECKS OK');
+  }
+
+  // The Power <-> Engine RPC contract validates every envelope.
+  {
+    assert.equal(new Set(RPC_METHODS).size, RPC_METHODS.length);
+    assert.ok(RPC_METHODS.includes('session.start') && RPC_METHODS.includes('bridge.stageInbox'));
+
+    assert.equal(validateRpcRequest({ operationId: 'op-1', method: 'session.start', params: { command: 'ls' } }).ok, true);
+    assert.equal(validateRpcRequest({ operationId: 'bad id!', method: 'session.start' }).ok, false);
+    assert.equal(validateRpcRequest({ operationId: 'op-1', method: 'nope' }).ok, false);
+    assert.equal(validateRpcRequest({ operationId: 'op-1', method: 'ping', params: { x: 1 } }).ok, false);
+    assert.equal(validateRpcRequest({ operationId: 'op-1', method: 'ping' }).ok, true);
+
+    assert.equal(validateRpcResponse({ operationId: 'op-1', ok: true, result: { sessionId: 's' } }, 'op-1').ok, true);
+    assert.equal(validateRpcResponse({ operationId: 'op-1', ok: true, result: 1 }, 'op-2').ok, false);
+    assert.equal(validateRpcResponse({ operationId: 'op-1', ok: false, error: { code: 'NOPE', message: 'x' } }).ok, false);
+    assert.equal(validateRpcResponse({ operationId: 'op-1', ok: false, error: { code: 'BUSY', message: 'engine busy' } }).ok, true);
+    const normalized = validateRpcResponse({
+      operationId: 'op-1',
+      ok: false,
+      error: { code: 'BUSY', message: 'engine busy', retryable: false },
+    });
+    assert.equal(normalized.ok && normalized.value.ok === false && normalized.value.error.retryable, true, 'retryability comes from the taxonomy');
+    assert.equal(validateRpcResponse({ operationId: 'op-1', ok: true }).ok, false);
+
+    assert.equal(rpcError('BUSY', 'engine busy').retryable, true);
+    assert.equal(rpcError('PERMISSION_DENIED', 'no').retryable, false);
+    assert.equal(rpcError('QUOTA_EXCEEDED', 'full').retryable, false);
+
+    const first = validateEngineEvent({ engineEpoch: 'e1', seq: 1, type: 'session', payload: {} });
+    assert.equal(first.ok, true);
+    if (!first.ok) throw new Error('event fixture failed');
+    const duplicate = validateEngineEvent({ engineEpoch: 'e1', seq: 1, type: 'session', payload: {} }, first.next);
+    assert.equal(!duplicate.ok && duplicate.reason, 'duplicate');
+    const gap = validateEngineEvent({ engineEpoch: 'e1', seq: 4, type: 'session', payload: {} }, first.next);
+    assert.equal(!gap.ok && gap.reason, 'gap');
+    const changed = validateEngineEvent({ engineEpoch: 'e2', seq: 2, type: 'session', payload: {} }, first.next);
+    assert.equal(!changed.ok && changed.reason, 'epoch-changed');
+    const second = validateEngineEvent({ engineEpoch: 'e1', seq: 2, type: 'output', payload: { data: 'x' } }, first.next);
+    assert.equal(second.ok && second.next.lastSeq, 2);
+    assert.equal(validateEngineEvent({ engineEpoch: 'e1', seq: 0, type: 'session', payload: {} }).ok, false);
+    assert.equal(validateEngineEvent({ engineEpoch: 'e1', seq: 1, type: 'nope', payload: {} }).ok, false);
+
+    const sessionFacts = {
+      sessionId: 's1',
+      owner: { kind: 'agent', agentId: 'builder' },
+      mode: 'command',
+      status: 'running',
+      control: 'agent',
+      cwd: '/home/smar',
+    };
+    const snapshot = validateEngineSnapshot({
+      engineEpoch: 'e1',
+      seq: 12,
+      protocolVersion: PROTOCOL_VERSION,
+      sessions: [sessionFacts],
+    });
+    assert.equal(snapshot.ok, true);
+    // Exit codes from the engine are kept, and out-of-range ones are refused.
+    const finishedSnapshot = validateEngineSnapshot({
+      engineEpoch: 'e1',
+      seq: 13,
+      protocolVersion: PROTOCOL_VERSION,
+      sessions: [{ ...sessionFacts, status: 'exited', exitCode: 7 }],
+    });
+    assert.equal(finishedSnapshot.ok, true);
+    if (finishedSnapshot.ok) assert.equal(finishedSnapshot.snapshot.sessions[0].exitCode, 7);
+    assert.equal(
+      validateEngineSnapshot({
+        engineEpoch: 'e1',
+        seq: 13,
+        protocolVersion: PROTOCOL_VERSION,
+        sessions: [{ ...sessionFacts, exitCode: 999 }],
+      }).ok,
+      false,
+      'out-of-range exit code is refused',
+    );
+    // Recovered-session detail is validated, not trusted blindly.
+    const recoveredSnapshot = validateEngineSnapshot({
+      engineEpoch: 'e1',
+      seq: 14,
+      protocolVersion: PROTOCOL_VERSION,
+      sessions: [
+        {
+          ...sessionFacts,
+          status: 'detached',
+          error: 'The engine restarted while this session was running.',
+          updatedAt: 5_000,
+          recovered: true,
+        },
+      ],
+    });
+    assert.equal(recoveredSnapshot.ok, true);
+    if (recoveredSnapshot.ok) {
+      const recovered = recoveredSnapshot.snapshot.sessions[0];
+      assert.equal(recovered.recovered, true);
+      assert.equal(recovered.updatedAt, 5_000);
+      assert.match(recovered.error ?? '', /restarted/);
+    }
+    assert.equal(
+      validateEngineSnapshot({
+        engineEpoch: 'e1',
+        seq: 14,
+        protocolVersion: PROTOCOL_VERSION,
+        sessions: [{ ...sessionFacts, error: 'bad\u0000error' }],
+      }).ok,
+      false,
+      'control characters in an error are refused',
+    );
+    assert.equal(
+      validateEngineSnapshot({ engineEpoch: 'e1', seq: 1, protocolVersion: PROTOCOL_VERSION + 5, sessions: [] }).ok,
+      false,
+      'future protocol is refused',
+    );
+    assert.equal(
+      validateEngineSnapshot({
+        engineEpoch: 'e1',
+        seq: 1,
+        protocolVersion: PROTOCOL_VERSION,
+        sessions: [{ ...sessionFacts, status: 'zombie' }],
+      }).ok,
+      false,
+      'unknown session state is refused',
+    );
+    assert.equal(
+      validateEngineSnapshot({
+        engineEpoch: 'e1',
+        seq: 1,
+        protocolVersion: PROTOCOL_VERSION,
+        sessions: [{ ...sessionFacts, owner: { kind: 'agent' } }],
+      }).ok,
+      false,
+      'owner without an agent id is refused',
+    );
+    console.log('RPC-CONTRACT CHECKS OK');
+  }
+
+  // The loopback client maps every TerminalClient method onto the RPC contract.
+  {
+    const engine = new LoopbackEngine();
+    const client = new LoopbackTerminalClient(engine);
+
+    const started = await client.start({ mode: 'command', command: 'echo hi' });
+    assert.equal(started.sessionId, 's1');
+    assert.match(started.output, /echo hi/);
+    assert.equal((await client.session('s1'))?.sessionId, 's1');
+    assert.equal(await client.session('nope'), undefined);
+    assert.equal((await client.list()).sessions.length, 1);
+    const read = await client.read({ session_id: 's1', cursor: 1 });
+    assert.match(read.output, /echo hi/);
+    assert.equal((await client.read({ session_id: 's1', cursor: read.cursor })).output, '');
+    await client.input({ session_id: 's1', text: 'hello\n' });
+    await client.interrupt({ session_id: 's1' });
+    await client.wait({ session_id: 's1', timeout_ms: 10 });
+    await client.kill({ session_id: 's1' });
+    await client.close({ session_id: 's1' });
+
+    const inbox = await client.stageInbox({ files: [{ name: 'a.txt', mime: 'text/plain', text: 'hi' }] });
+    assert.equal(inbox.files, 1);
+    engine.seedOutbox(
+      'out-1',
+      [{ name: 'r.csv', size: 2, sha256: 'a'.repeat(64), mime: 'text/csv' }],
+      new Map([['r.csv', new Uint8Array([1, 2])]]),
+    );
+    assert.equal((await client.listOutbox())[0].batchId, 'out-1');
+    assert.deepEqual(await client.fetchOutboxFile({ batchId: 'out-1', name: 'r.csv' }), new Uint8Array([1, 2]));
+    assert.equal(await client.fetchOutboxFile({ batchId: 'out-1', name: 'missing' }), null);
+    await client.ackOutbox({ batchId: 'out-1', importIds: ['i1'] });
+    assert.equal(engine.acks[0].batchId, 'out-1');
+
+    engine.seedPack({ packId: 'node', version: '1.0.0', state: 'not-installed', downloadBytes: 10, installedBytes: 20, available: true });
+    const packs = await client.listPacks();
+    assert.equal(packs.packs.length, 1);
+    assert.equal(packs.budgetBytes, 2 * 1024 * 1024 * 1024);
+    assert.equal((await client.installPack({ packId: 'node' })).state, 'done');
+    assert.equal((await client.removePack({ packId: 'node' })).state, 'done');
+    engine.seedPackJob({ jobId: 'pack-job-9', packId: 'python', state: 'running' });
+    assert.equal((await client.cancelPack({ jobId: 'pack-job-9' })).cancelled, true);
+
+    assert.deepEqual(engine.calls, [
+      'session.start',
+      'session.facts',
+      'session.facts',
+      'session.list',
+      'session.read',
+      'session.read',
+      'session.input',
+      'session.interrupt',
+      'session.wait',
+      'session.kill',
+      'session.close',
+      'bridge.stageInbox',
+      'bridge.listOutbox',
+      'bridge.fetchOutboxFile',
+      'bridge.fetchOutboxFile',
+      'bridge.ackOutbox',
+      'pack.list',
+      'pack.install',
+      'pack.remove',
+      'pack.cancel',
+    ]);
+
+    // Typed errors travel through the same envelopes.
+    await assert.rejects(
+      () => client.read({ session_id: 'missing' }),
+      (error: unknown) => error instanceof RpcCallError && error.code === 'NOT_FOUND',
+    );
+    await assert.rejects(
+      () => client.installPack({ packId: 'ghost' }),
+      (error: unknown) => error instanceof RpcCallError && error.code === 'NOT_FOUND',
+    );
+    const second = await client.start({ mode: 'interactive' });
+    engine.setControl(second.sessionId, 'user');
+    await assert.rejects(
+      () => client.input({ session_id: second.sessionId, text: 'x' }),
+      (error: unknown) => error instanceof RpcCallError && error.code === 'USER_IN_CONTROL',
+    );
+
+    // Event cursors drive session state; gaps and epochs force a snapshot reset.
+    const eventsEngine = new LoopbackEngine();
+    const eventsClient = new LoopbackTerminalClient(eventsEngine);
+    const cursor = new SessionEventCursor();
+    await eventsClient.start({ mode: 'interactive' });
+    await eventsClient.start({ mode: 'interactive' });
+    await eventsClient.kill({ session_id: 's1' });
+    const events = eventsEngine.events();
+    assert.equal(events.length, 3);
+    assert.equal(cursor.apply(events[0]).ok, true);
+    assert.equal(cursor.sessionsSnapshot().length, 1);
+    const duplicate = cursor.apply(events[0]);
+    assert.equal(!duplicate.ok && duplicate.reason, 'duplicate');
+    const gap = cursor.apply(events[2]);
+    assert.equal(!gap.ok && gap.reason, 'gap');
+
+    const snapshot = validateEngineSnapshot(eventsEngine.snapshot());
+    assert.equal(snapshot.ok, true);
+    if (!snapshot.ok) throw new Error('snapshot fixture failed');
+    cursor.reset(snapshot.snapshot);
+    assert.equal(cursor.sessionsSnapshot().length, 2);
+    assert.equal(cursor.cursorState()?.lastSeq, 3);
+    const replay = cursor.apply(events[1]);
+    assert.equal(!replay.ok && replay.reason, 'duplicate', 'a missed event is not applied after resync');
+
+    eventsEngine.epoch = 'epoch-2';
+    await eventsClient.start({ mode: 'interactive' });
+    const changed = cursor.apply(eventsEngine.events()[3]);
+    assert.equal(!changed.ok && changed.reason, 'epoch-changed');
+
+    // A response for the wrong operation is rejected, not returned.
+    class BadEngine extends LoopbackEngine {
+      async handle(request: RpcRequest): Promise<RpcResponse> {
+        const response = await super.handle(request);
+        return { ...response, operationId: 'op-wrong' };
+      }
+    }
+    const badClient = new LoopbackTerminalClient(new BadEngine());
+    await assert.rejects(() => badClient.list(), /not "op-1"/);
+    console.log('RPC-LOOPBACK CHECKS OK');
+  }
+
+  // Approvals over the RPC contract: request, decide once, invalidate on drift.
+  {
+    const engine = new LoopbackEngine();
+    const client = new LoopbackTerminalClient(engine);
+    const created = await client.requestApproval({ approvalId: 'ap-1', kind: 'import', requestHash: 'h1', summary: 'Import a file' });
+    assert.equal(created.state, 'pending');
+    assert.equal((await client.listApprovals()).requests.length, 1);
+    const decided = await client.decideApproval({ approvalId: 'ap-1', decision: 'approved', requestHash: 'h1' });
+    assert.equal(decided.state, 'approved');
+    await assert.rejects(
+      () => client.decideApproval({ approvalId: 'ap-1', decision: 'denied', requestHash: 'h1' }),
+      (error: unknown) => error instanceof RpcCallError,
+    );
+    await client.requestApproval({ approvalId: 'ap-2', kind: 'overwrite', requestHash: 'h2' });
+    await assert.rejects(
+      () => client.decideApproval({ approvalId: 'ap-2', decision: 'denied', requestHash: 'other' }),
+      (error: unknown) => error instanceof RpcCallError && error.code === 'INVALIDATED',
+    );
+    const after = (await client.listApprovals()).requests.find((request) => request.approvalId === 'ap-2');
+    assert.equal(after?.state, 'invalidated');
+
+    // The browser screen's entry point: request an upload, show only uploads,
+    // decide it, and the card becomes consumable instead of actionable.
+    await client.requestApproval({ approvalId: 'ap-up', kind: 'upload', requestHash: 'u1', summary: 'Send 2 files' });
+    const listed = validateApprovalList(await client.listApprovals());
+    assert.equal(listed.ok, true);
+    if (listed.ok) {
+      const card = buildApprovalView(filterApprovals(listed.value.requests, ['upload']), 1_000_000);
+      assert.equal(card.rows.length, 1);
+      assert.equal(card.rows[0].approvalId, 'ap-up');
+      assert.equal(card.rows[0].canApprove, true);
+      const decided = await client.decideApproval({
+        approvalId: 'ap-up',
+        decision: 'approved',
+        requestHash: card.rows[0].requestHash,
+      });
+      assert.equal(decided.state, 'approved');
+      const reloaded = validateApprovalList(await client.listApprovals());
+      const row = reloaded.ok
+        ? buildApprovalView(filterApprovals(reloaded.value.requests, ['upload']), 1_000_000).rows.find(
+            (item) => item.approvalId === 'ap-up',
+          )
+        : undefined;
+      assert.equal(row?.canApprove, false);
+      assert.equal(row?.canConsume, true);
+    }
+    console.log('APPROVAL-LOOPBACK CHECKS OK');
+  }
+
+  // Browser tool calls map onto browser.action and results are validated.
+  {
+    const open = parseBrowserCall('browser_open', { url: 'https://example.com' });
+    assert.equal(open.ok, true);
+    if (!open.ok) throw new Error(open.error);
+    assert.deepEqual(browserRpcParams(open.value), { action: 'open', args: { url: 'https://example.com' } });
+
+    const typed = parseBrowserCall('browser_type', { ref: 'e2:3', text: 'hi', submit: true });
+    assert.equal(typed.ok, true);
+    if (typed.ok) {
+      assert.deepEqual(browserRpcParams(typed.value), { action: 'type', args: { ref: 'e2:3', text: 'hi', submit: true } });
+    }
+
+    // Uploads are metadata-only and go through the inbox bridge, not the page.
+    const upload = parseBrowserCall('browser_upload', { files: [{ name: 'a/../notes.txt', mime: 'text/plain' }] });
+    assert.equal(upload.ok, true);
+    if (upload.ok) {
+      assert.deepEqual(upload.value.args, { files: [{ name: 'notes.txt', mime: 'text/plain' }] });
+      assert.equal(browserRpcParams(upload.value), null);
+    }
+    assert.equal(isEffectfulBrowserTool('browser_upload'), true);
+    assert.equal(parseBrowserCall('browser_upload', {}).ok, false);
+    assert.equal(parseBrowserCall('browser_upload', { files: [{ name: 'x', mime: 'nope' }] }).ok, false);
+
+    assert.equal(validateBrowserResult({ generation: 1, url: 'https://example.com', note: 'Opened' }).ok, true);
+    assert.equal(validateBrowserResult({ image: 'data:image/png;base64,AA==' }).ok, true);
+    assert.equal(validateBrowserResult({ image: 'not-an-image' }).ok, false);
+    assert.equal(validateBrowserResult({ generation: -1 }).ok, false);
+    assert.equal(validateBrowserResult({ observation: 'text' }).ok, false);
+    assert.equal(validateBrowserResult({ closed: 'yes' }).ok, false);
+
+    // The loopback browser client speaks the same RPC contract.
+    const engine = new LoopbackEngine();
+    const browser = new LoopbackBrowserClient(engine);
+    const opened = await browser.open('https://example.com');
+    assert.equal(opened.url, 'https://example.com');
+    assert.equal(opened.generation, 1);
+    await browser.snapshot();
+    await browser.click('e1:2');
+    await browser.type('e1:2', 'hi', true);
+    await browser.press('Enter');
+    await browser.scroll(1, 2);
+    await browser.wait(5);
+    assert.match((await browser.screenshot()).image, /^data:image\//);
+    await browser.close();
+    assert.equal(engine.calls.filter((method) => method === 'browser.action').length, 9);
+    await assert.rejects(() => browser.snapshot(), (error: unknown) => error instanceof RpcCallError);
+
+    const fresh = new LoopbackBrowserClient(new LoopbackEngine());
+    await assert.rejects(() => fresh.open('file:///etc/passwd'), (error: unknown) => error instanceof RpcCallError);
+    console.log('BROWSER-RPC CHECKS OK');
+  }
+
+  // Browser tab view model: generation-scoped refs, takeover, rows and downloads.
+  {
+    const page = { url: 'https://example.com/', generation: 2, openedAt: 1 };
+    const raw: RawSnapshot = {
+      title: 'Example',
+      url: page.url,
+      generation: 2,
+      text: 'Hello',
+      links: [{ text: 'Docs', href: 'https://example.com/docs', ref: 'e2:1' }],
+      buttons: [{ text: 'Buy now', ref: 'e2:2' }],
+      inputs: [{ type: 'password', name: 'pw', ref: 'e2:3' }, { type: 'text', name: 'q', ref: 'e1:9' }],
+    };
+    const actions: BrowserAction[] = [
+      { id: 'a1', tool: 'browser_click', generation: 2, state: 'executing', enqueuedAt: 900 },
+      { id: 'a2', tool: 'browser_open', generation: 2, state: 'stale', enqueuedAt: 950 },
+    ];
+    const downloads: DownloadRecord[] = [
+      { id: 'd1', name: 'report.pdf', bytes: 10, status: 'completed', startedAt: 1 },
+    ];
+    const view = buildBrowserViewModel({ page, control: 'agent', epoch: 0, actions, downloads, snapshot: raw, now: 1000 });
+    assert.equal(view.title, 'Example');
+    assert.equal(view.address.valid, true);
+    assert.equal(view.generation, 2);
+    assert.equal(view.busy, true);
+    assert.equal(view.buttons.open, false); // busy
+    assert.equal(view.buttons.screenshot, false);
+    assert.equal(view.buttons.importDownload, true);
+    assert.equal(view.buttons.takeOver, true);
+    const rows = view.snapshot?.rows ?? [];
+    assert.equal(rows.find((item) => item.ref === 'e2:1')?.stale, false);
+    assert.equal(rows.find((item) => item.ref === 'e1:9')?.stale, true); // old generation
+    assert.equal(rows.find((item) => item.ref === 'e2:3')?.sensitive, true); // password
+    assert.equal(rows.find((item) => item.ref === 'e2:2')?.sensitive, true); // Buy now
+    assert.equal(view.actions.find((item) => item.id === 'a2')?.tone, 'warning');
+    assert.equal(view.downloads[0].tone, 'ok');
+
+    // Takeover pauses the agent until control is given back.
+    const taken = buildBrowserViewModel({ page, control: 'user', epoch: 1, actions: [], downloads: [], now: 1000 });
+    assert.equal(taken.banner?.tone, 'warning');
+    assert.equal(taken.banner?.action, 'resume');
+    assert.equal(taken.buttons.resume, true);
+    assert.equal(taken.buttons.takeOver, false);
+    assert.equal(taken.buttons.screenshot, false);
+
+    // No page: info banner and no page actions.
+    const empty = buildBrowserViewModel({ control: 'agent', epoch: 0, actions: [], downloads: [] });
+    assert.equal(empty.banner?.tone, 'info');
+    assert.equal(empty.buttons.back, false);
+
+    // Address validation mirrors what the engine will accept.
+    assert.equal(inspectAddress('https://example.com/x').valid, true);
+    assert.equal(inspectAddress('javascript:alert(1)').valid, false);
+    assert.equal(inspectAddress('https://user:pass@example.com').valid, false);
+    assert.equal(inspectAddress('').valid, false);
+
+    // Errors take over the banner.
+    const failed = buildBrowserViewModel({ page, control: 'agent', epoch: 0, actions: [], downloads: [], error: 'browser crashed' });
+    assert.equal(failed.banner?.tone, 'error');
+    console.log('BROWSER-VIEW CHECKS OK');
+  }
+
+  // Browser session folding: safe URLs, monotonic generations, stale snapshots.
+  {
+    const first: RawSnapshot = { title: 'One', text: 'hello', links: [] };
+    const second: RawSnapshot = { title: 'Two', text: 'again', links: [] };
+
+    assert.equal(safeBrowserUrl('https://example.com/a'), 'https://example.com/a');
+    assert.equal(safeBrowserUrl('http://example.com/'), 'http://example.com/');
+    assert.equal(safeBrowserUrl('javascript:alert(1)'), undefined);
+    assert.equal(safeBrowserUrl('https://user:pass@example.com'), undefined);
+    assert.equal(safeBrowserUrl(`https://example.com/${'a'.repeat(3000)}`), undefined);
+    assert.equal(safeBrowserUrl('https://example.com/\u0001'), undefined);
+    assert.equal(safeBrowserUrl('not a url'), undefined);
+
+    const opened = reduceBrowserResult(
+      EMPTY_BROWSER_SESSION,
+      { url: 'https://example.com/a', generation: 2, note: 'Opened\npage', observation: first },
+      'https://example.com',
+    );
+    assert.equal(opened.url, 'https://example.com/a');
+    assert.equal(opened.generation, 2);
+    assert.equal(opened.snapshot, first);
+    assert.equal(opened.note, 'Opened page');
+
+    // An untrusted result URL never replaces the requested one.
+    const hostile = reduceBrowserResult(opened, { url: 'javascript:alert(1)', generation: 3 }, 'https://example.com/b');
+    assert.equal(hostile.url, 'https://example.com/b');
+    assert.equal(hostile.generation, 3);
+    // New generation without an observation invalidates the old snapshot.
+    assert.equal(hostile.snapshot, undefined);
+
+    // Generations only move forward, and a same-generation snapshot replaces.
+    const regressed = reduceBrowserResult({ ...opened, generation: 5 }, { generation: 2, observation: second });
+    assert.equal(regressed.generation, 5);
+    assert.equal(regressed.snapshot, second);
+
+    const capped = reduceBrowserResult(EMPTY_BROWSER_SESSION, { note: `x${'y'.repeat(500)}` });
+    assert.equal(capped.note?.length, 200);
+
+    const failed = reduceBrowserError(opened, new Error('boom\nline'));
+    assert.equal(failed.error, 'boom line');
+    assert.equal(failed.url, opened.url);
+    assert.equal(failed.snapshot, opened.snapshot);
+    const recovered = reduceBrowserResult(failed, { note: 'retry' });
+    assert.equal(recovered.error, undefined);
+    assert.equal(recovered.url, opened.url);
+
+    assert.deepEqual(reduceBrowserClosed(), EMPTY_BROWSER_SESSION);
+
+    // The runtime seam is process-local and resettable.
+    resetBrowserRuntime();
+    assert.equal(getBrowserRuntime().client, undefined);
+    const fakeClient = {
+      open: async () => ({}),
+      snapshot: async () => ({}),
+      click: async () => ({}),
+      type: async () => ({}),
+      press: async () => ({}),
+      scroll: async () => ({}),
+      wait: async () => ({}),
+      screenshot: async () => ({ image: 'data:image/png;base64,AA==' }),
+      back: async () => ({}),
+      close: async () => undefined,
+    };
+    setBrowserRuntime({ client: fakeClient });
+    assert.equal(getBrowserRuntime().client, fakeClient);
+    resetBrowserRuntime();
+    assert.equal(getBrowserRuntime().client, undefined);
+
+    // Page host: an explicit not-connected state, never a blank box.
+    const offline = describePageHost({ connected: false, hasSurface: false, control: 'agent' });
+    assert.equal(offline.kind, 'not-connected');
+    assert.equal(offline.showSurface, false);
+    assert.equal(offline.title, 'Browser not available here');
+    assert.equal(describePageHost({ connected: true, hasSurface: false, control: 'agent' }).kind, 'no-surface');
+    assert.equal(describePageHost({ connected: true, hasSurface: true, control: 'agent' }).kind, 'idle');
+
+    const hosted = describePageHost({
+      connected: true,
+      hasSurface: true,
+      page: { url: 'https://example.com/', generation: 2 },
+      control: 'agent',
+    });
+    assert.equal(hosted.kind, 'page');
+    assert.equal(hosted.showSurface, true);
+    assert.equal(hosted.canTakeOver, true);
+    assert.equal(hosted.url, 'https://example.com/');
+    assert.equal(hosted.generation, 2);
+    const hostedUser = describePageHost({
+      connected: true,
+      hasSurface: true,
+      page: { url: 'https://example.com/', generation: 2 },
+      control: 'user',
+    });
+    assert.equal(hostedUser.canTakeOver, false);
+    assert.equal(hostedUser.title, 'You have control');
+    console.log('BROWSER-SESSION CHECKS OK');
+  }
+
+  // Browser screen gate: same policy as the agent tools, with a LAN
+  // confirmation bound to the exact origin.
+  {
+    const allowed = gateNavigation({ address: 'https://example.com/x' });
+    assert.equal(allowed.kind, 'allowed');
+    assert.equal(allowed.kind === 'allowed' && allowed.url, 'https://example.com/x');
+
+    for (const address of ['file:///etc/passwd', 'javascript:alert(1)', 'https://user:pass@example.com', 'not a url']) {
+      const blocked = gateNavigation({ address });
+      assert.equal(blocked.kind, 'blocked');
+      if (blocked.kind === 'blocked') assert.equal(blocked.message.length > 0, true);
+    }
+
+    const lan = gateNavigation({ address: 'http://192.168.1.20:8080/admin' });
+    assert.equal(lan.kind, 'confirm');
+    if (lan.kind === 'confirm') {
+      assert.equal(lan.origin, 'http://192.168.1.20:8080');
+      assert.equal(lan.host, '192.168.1.20');
+      assert.match(lan.prompt, /192\.168\.1\.20/);
+      assert.match(lan.prompt, /local network/);
+    }
+    assert.equal(
+      gateNavigation({ address: 'http://192.168.1.20:8080/admin', confirmedOrigins: ['http://192.168.1.20:8080'] }).kind,
+      'allowed',
+    );
+    // A different port is a different origin, so it asks again.
+    assert.equal(
+      gateNavigation({ address: 'http://192.168.1.20:8080/admin', confirmedOrigins: ['http://192.168.1.20:9090'] }).kind,
+      'confirm',
+    );
+    // Loopback is allowed without a card; a public host resolving private asks.
+    assert.equal(gateNavigation({ address: 'http://localhost:8080/' }).kind, 'allowed');
+    assert.equal(gateNavigation({ address: 'https://intranet.example.com', resolvedIps: ['10.0.0.7'] }).kind, 'confirm');
+    console.log('NAVIGATION-GATE CHECKS OK');
+  }
+
+  // Browser downloads are verified, deduped, approval-bound and sendable.
+  {
+    const one = utf8Encode('one');
+    const three = utf8Encode('three');
+    const four = utf8Encode('four');
+    const records: DownloadRecord[] = [
+      { id: 'd1', name: 'report.txt', bytes: 3, status: 'completed', startedAt: 1, sha256: sha256Hex(one), completedAt: 2 },
+      { id: 'd2', name: 'blob.bin', bytes: 3, status: 'completed', startedAt: 1, sha256: sha256Hex(one) },
+      { id: 'd3', name: 'wrong.txt', bytes: 99, status: 'completed', startedAt: 1, sha256: sha256Hex(three) },
+      { id: 'd4', name: 'hash.txt', bytes: 4, status: 'completed', startedAt: 1, sha256: '0'.repeat(64) },
+      { id: 'd5', name: '   ', bytes: 3, status: 'completed', startedAt: 1, sha256: sha256Hex(one) },
+      { id: 'd6', name: 'report.txt', bytes: 3, status: 'completed', startedAt: 1, sha256: sha256Hex(one) },
+      { id: 'd7', name: 'later.txt', bytes: 3, status: 'downloading', startedAt: 1 },
+      { id: 'd8', name: 'report.txt', bytes: 5, status: 'completed', startedAt: 1, sha256: sha256Hex(three) },
+    ];
+    const bytes = new Map<string, Uint8Array>([
+      ['d1', one],
+      ['d3', three],
+      ['d4', four],
+      ['d6', one],
+      ['d8', three],
+    ]);
+    const checks = await verifyDownloads(records, async (id) => bytes.get(id) ?? null, (data) => sha256Hex(data));
+    const byId = new Map(checks.map((check) => [check.id, check]));
+    assert.equal(byId.get('d1')?.ok, true);
+    assert.equal(byId.get('d2')?.reason, 'unreadable');
+    assert.equal(byId.get('d3')?.reason, 'size-mismatch');
+    assert.equal(byId.get('d4')?.reason, 'hash-mismatch');
+    assert.equal(byId.get('d5')?.reason, 'unsafe-name');
+    assert.equal(byId.get('d6')?.reason, 'duplicate');
+    assert.equal(byId.get('d7')?.reason, 'not-completed');
+    assert.equal(byId.get('d8')?.ok, true);
+
+    const prepared = prepareDownloads(checks);
+    assert.equal(prepared.ok, true);
+    if (!prepared.ok) throw new Error(prepared.error);
+    assert.deepEqual(prepared.entries.map((entry) => entry.name), ['report.txt', 'report (2).txt']);
+    assert.equal(prepared.totalBytes, 8);
+    assert.equal(prepared.skipped.length, 6);
+    assert.equal(prepareDownloads(checks.filter((check) => check.ok), { maxFiles: 1, maxBytes: 100 }).ok, false);
+    assert.equal(prepareDownloads(checks.filter((check) => check.ok), { maxFiles: 10, maxBytes: 2 }).ok, false);
+
+    const target = downloadApprovalTarget('import', 'batch-1', prepared.entries);
+    assert.equal(target.length, 64);
+    assert.equal(buildDownloadBatch({ batchId: 'batch-1', entries: prepared.entries }).ok, false);
+    assert.equal(
+      buildDownloadBatch({ batchId: 'batch-1', entries: prepared.entries, approval: { approvalId: 'ap-1', targetHash: '0'.repeat(64) } }).ok,
+      false,
+    );
+    const built = buildDownloadBatch({ batchId: 'batch-1', entries: prepared.entries, approval: { approvalId: 'ap-1', targetHash: target } });
+    assert.equal(built.ok, true);
+    if (built.ok) {
+      assert.equal(built.batch.manifest.length, 2);
+      assert.equal(built.batch.totalBytes, 8);
+      assert.equal(validateManifest({ batchId: 'batch-1', direction: 'outbox', createdAt: 1, files: built.batch.manifest }).ok, true);
+    }
+
+    const inboxTarget = downloadApprovalTarget('inbox', 'batch-1', prepared.entries);
+    assert.notEqual(inboxTarget, target);
+    const inbox = buildDownloadBatch({
+      batchId: 'batch-1',
+      mode: 'inbox',
+      entries: prepared.entries,
+      approval: { approvalId: 'ap-2', targetHash: inboxTarget },
+    });
+    assert.equal(inbox.ok, true);
+    if (inbox.ok) assert.equal(downloadsToInbox(inbox.batch)[0].bytes.length, 3);
+    console.log('BROWSER-DOWNLOADS CHECKS OK');
+  }
+
+  // Download staging: selection rules and the verified, bound send plan.
+  {
+    const bytes = new TextEncoder().encode('report');
+    const records = [
+      { id: 'd1', name: 'report.pdf', finalName: 'report-final.pdf', bytes: bytes.length, status: 'completed', startedAt: 1, sha256: 'a'.repeat(64) },
+      { id: 'd2', name: 'big.zip', bytes: 100, status: 'downloading', startedAt: 2 },
+      { id: 'd3', name: 'broken.bin', bytes: 5, status: 'failed', startedAt: 3, reason: 'hash mismatch' },
+      { id: 'd4', name: 'old.txt', bytes: 7, status: 'imported', startedAt: 4 },
+    ];
+    const view = deriveDownloadStaging(records, ['d1', 'd2', 'd4']);
+    assert.equal(view.rows.length, 4);
+    assert.deepEqual(view.importable, ['d1']);
+    assert.deepEqual(view.selectedIds, ['d1']); // only completed can be selected
+    assert.equal(view.rows.find((row) => row.id === 'd1')?.name, 'report-final.pdf');
+    assert.equal(view.rows.find((row) => row.id === 'd3')?.tone, 'error');
+    assert.equal(view.rows.find((row) => row.id === 'd3')?.reason, 'hash mismatch');
+    assert.equal(view.rows.find((row) => row.id === 'd4')?.canDiscard, false);
+    assert.equal(view.stagedBytes, bytes.length + 100);
+    assert.equal(view.completedBytes, bytes.length);
+    assert.equal(view.level, 'warning');
+    assert.equal(view.canSend, true);
+    assert.equal(view.sendLabel, 'Import 1 file');
+    assert.equal(view.inboxLabel, 'Send 1 file to terminal');
+    assert.equal(sendLabel('import', 0), 'Import');
+    assert.equal(sendLabel('inbox', 0), 'Send to terminal');
+    assert.equal(sendLabel('import', 2), 'Import 2 files');
+    assert.equal(sendLabel('inbox', 2), 'Send 2 files to terminal');
+    assert.equal(sendLabel('inbox', -3), 'Send to terminal');
+    assert.match(view.summary, /4 downloads/);
+    assert.match(view.summary, /1 ready/);
+
+    const none = deriveDownloadStaging([]);
+    assert.equal(none.canSend, false);
+    assert.equal(none.sendLabel, 'Import');
+    assert.equal(none.inboxLabel, 'Send to terminal');
+    assert.equal(none.empty, 'Files you download in the browser are staged here.');
+    assert.equal(deriveDownloadStaging(records).canSend, false);
+
+    const send = (overrides = {}) =>
+      prepareDownloadSend({
+        records,
+        selected: ['d1'],
+        batchId: 'dl-1',
+        read: async () => bytes,
+        sha256: () => 'a'.repeat(64),
+        ...overrides,
+      });
+    const prepared = await send();
+    assert.equal(prepared.ok, true, prepared.ok ? '' : prepared.error);
+    if (prepared.ok) {
+      assert.equal(prepared.value.entries.length, 1);
+      assert.equal(prepared.value.entries[0].name, 'report-final.pdf');
+      assert.equal(prepared.value.totalBytes, bytes.length);
+      assert.equal(prepared.value.batchId, 'dl-1');
+      assert.match(prepared.value.targetHash, /^[0-9a-f]{64}$/);
+      assert.equal(prepared.value.mode, 'import');
+    }
+    const repeated = await send();
+    assert.equal(repeated.ok && repeated.value.targetHash, prepared.ok ? prepared.value.targetHash : '');
+    const otherBatch = await send({ batchId: 'dl-2' });
+    assert.notEqual(otherBatch.ok && otherBatch.value.targetHash, prepared.ok ? prepared.value.targetHash : '');
+    // The two destinations are different approval targets.
+    const toInbox = await send({ mode: 'inbox' });
+    assert.equal(toInbox.ok, true);
+    if (toInbox.ok) {
+      assert.equal(toInbox.value.mode, 'inbox');
+      assert.notEqual(toInbox.value.targetHash, prepared.ok ? prepared.value.targetHash : '');
+    }
+
+    // Every failure stops before a batch can be built.
+    assert.equal((await send({ selected: [] })).ok, false);
+    assert.equal((await send({ selected: ['d2'] })).ok, false); // not completed
+    assert.equal((await send({ read: async () => null })).ok, false);
+    assert.equal((await send({ sha256: () => 'b'.repeat(64) })).ok, false);
+    let reads = 0;
+    const unsafe = await send({
+      batchId: '../escape',
+      read: async () => {
+        reads += 1;
+        return bytes;
+      },
+    });
+    assert.equal(unsafe.ok, false);
+    assert.equal(reads, 0, 'an unsafe batch id is refused before reading');
+    console.log('DOWNLOAD-STAGING CHECKS OK');
+  }
+
+  // Browser data controls: the confirmation names what is lost; the report
+  // says what actually happened.
+  {
+    const downloads = [
+      { id: 'd1', name: 'a.txt', bytes: 1, status: 'completed', startedAt: 1 },
+      { id: 'd2', name: 'b.txt', bytes: 2, status: 'downloading', startedAt: 2 },
+      { id: 'd3', name: 'c.txt', bytes: 3, status: 'imported', startedAt: 3 },
+      { id: 'd4', name: 'd.txt', bytes: 4, status: 'discarded', startedAt: 4 },
+    ];
+    const preview = previewClearData({ downloads, activeActions: 2, hasPage: true });
+    assert.equal(preview.downloads, 2); // imported/discarded are not at risk
+    assert.equal(preview.actions, 2);
+    assert.equal(preview.hasWork, true);
+    assert.match(preview.summary, /the open page/);
+    assert.match(preview.summary, /2 agent actions/);
+    assert.match(preview.summary, /2 staged downloads/);
+    assert.match(preview.summary, /Cookies and cache/);
+
+    const idle = previewClearData({ downloads: [], activeActions: 0, hasPage: false });
+    assert.equal(idle.hasWork, false);
+    assert.match(idle.summary, /Nothing is staged/);
+
+    const nothing = describeClearData({ cleared: false, cancelled: 0, discarded: 0, needsProfileClear: false });
+    assert.equal(nothing.cleared, false);
+    assert.equal(nothing.tone, 'info');
+    assert.equal(nothing.summary, 'Nothing was cleared.');
+
+    const cleared = describeClearData({ cleared: true, cancelled: 2, discarded: 3, needsProfileClear: true });
+    assert.equal(cleared.tone, 'warning');
+    assert.equal(cleared.needsProfileClear, true);
+    assert.equal(cleared.cancelled, 2);
+    assert.equal(cleared.discarded, 3);
+    assert.match(cleared.summary, /2 actions cancelled/);
+    assert.match(cleared.summary, /3 downloads discarded/);
+
+    const quiet = describeClearData({ cleared: true, cancelled: 0, discarded: 0, needsProfileClear: true });
+    assert.equal(quiet.tone, 'ok');
+    assert.equal(quiet.summary, 'Browser data cleared.');
+    console.log('BROWSER-DATA CHECKS OK');
+  }
+
+  // Browser uploads are sanitised, hashed, capped and approval-bound.
+  {
+    const alpha = utf8Encode('alpha');
+    const beta = utf8Encode('beta');
+    const prepared = prepareUploads([
+      { name: 'a.txt', mime: 'text/plain', bytes: alpha },
+      { name: 'a.txt', bytes: beta },
+      { name: '   ', bytes: alpha },
+    ]);
+    assert.equal(prepared.ok, true);
+    if (!prepared.ok) throw new Error(prepared.error);
+    assert.deepEqual(prepared.entries.map((entry) => entry.name), ['a.txt', 'a (2).txt']);
+    assert.equal(prepared.skipped.length, 1);
+    assert.equal(prepared.totalBytes, 9);
+    assert.equal(prepared.entries[0].mime, 'text/plain');
+    assert.equal(prepared.entries[1].mime, 'text/plain'); // .txt extension, even after renaming
+    const unknown = prepareUploads([{ name: 'blob', bytes: alpha }]);
+    assert.equal(unknown.ok && unknown.entries[0].mime, 'application/octet-stream');
+
+    assert.equal(prepareUploads([{ name: 'a.txt', bytes: alpha }], { maxFiles: 0, maxBytes: 100 }).ok, false);
+    assert.equal(prepareUploads([{ name: 'a.txt', bytes: alpha }], { maxFiles: 5, maxBytes: 2 }).ok, false);
+
+    const target = uploadApprovalTarget('up-1', prepared.entries);
+    assert.equal(target.length, 64);
+    assert.equal(buildUploadBatch({ batchId: 'up-1', entries: prepared.entries }).ok, false);
+    assert.equal(
+      buildUploadBatch({ batchId: 'up-1', entries: prepared.entries, approval: { approvalId: 'ap-1', targetHash: '0'.repeat(64) } }).ok,
+      false,
+    );
+    const built = buildUploadBatch({
+      batchId: 'up-1',
+      entries: prepared.entries,
+      approval: { approvalId: 'ap-1', targetHash: target },
+    });
+    assert.equal(built.ok, true);
+    if (built.ok) {
+      assert.equal(built.batch.files.length, 2);
+      assert.equal(built.batch.totalBytes, 9);
+      assert.deepEqual(Array.from(built.batch.files[0].bytes as Uint8Array), Array.from(alpha));
+    }
+    console.log('BROWSER-UPLOADS CHECKS OK');
+  }
+
+  // Storage breakdown: validated engine report, separate Power areas, cached.
+  {
+    const validated = validateStorageSnapshot({
+      areas: [
+        { area: 'base', bytes: 100 },
+        { area: 'packs', bytes: 50 },
+        { area: 'inbox', bytes: 25 },
+      ],
+      reservedBytes: 25,
+      budgetBytes: 400,
+    });
+    assert.equal(validated.ok, true);
+    if (!validated.ok) throw new Error(validated.error);
+    const view = buildStorageView(validated.value, { workspaceBytes: 999, browserProfileBytes: 111 });
+    assert.equal(view.usedBytes, 200);
+    assert.equal(view.ratio, 0.5);
+    assert.equal(view.level, 'ok');
+    assert.equal(view.engineRows.length, 4); // three areas + reservations
+    assert.equal(view.engineRows.find((row) => row.area === 'reservations')?.bytes, 25);
+    assert.equal(view.powerRows.length, 2);
+    assert.equal(view.powerRows[0].bytes, 999);
+    assert.equal(formatStorageBytes(1024), '1.0 KB');
+    assert.equal(buildStorageView({ ...validated.value, budgetBytes: 250 }, { workspaceBytes: 0, browserProfileBytes: 0 }).level, 'warning');
+    assert.equal(buildStorageView({ ...validated.value, budgetBytes: 200 }, { workspaceBytes: 0, browserProfileBytes: 0 }).level, 'critical');
+
+    // Bad reports are refused whole.
+    assert.equal(validateStorageSnapshot({ areas: [{ area: 'nope', bytes: 1 }] }).ok, false);
+    assert.equal(validateStorageSnapshot({ areas: [{ area: 'base', bytes: -1 }] }).ok, false);
+    assert.equal(validateStorageSnapshot({ areas: [{ area: 'base', bytes: 1 }, { area: 'base', bytes: 2 }] }).ok, false);
+
+    // The cache dedupes concurrent loads and expires.
+    let loads = 0;
+    const cache = createBreakdownCache(1000);
+    const loader = async () => {
+      loads += 1;
+      return view;
+    };
+    const [a, b] = await Promise.all([cache.load(loader, 0), cache.load(loader, 0)]);
+    assert.equal(a, b);
+    assert.equal(loads, 1);
+    assert.equal(cache.peek(500), view);
+    assert.equal(cache.peek(1001), undefined);
+    await cache.load(loader, 1001);
+    assert.equal(loads, 2);
+    cache.invalidate();
+    await cache.load(loader, 1002);
+    assert.equal(loads, 3);
+
+    // The loopback client speaks the same storage RPC.
+    const engine = new LoopbackEngine();
+    engine.seedStorage({ areas: [{ area: 'base', bytes: 10 }], reservedBytes: 5, budgetBytes: 100 });
+    const reported = validateStorageSnapshot(await new LoopbackTerminalClient(engine).storageBreakdown());
+    assert.equal(reported.ok, true);
+    if (reported.ok) {
+      assert.equal(buildStorageView(reported.value, { workspaceBytes: 0, browserProfileBytes: 0 }).usedBytes, 15);
+    }
+    console.log('STORAGE-BREAKDOWN CHECKS OK');
+  }
+
+  // Settings sync: local values map onto the engine mirror and the diff drives
+  // the pending update.
+  {
+    const local = engineSettingsFromLocal({
+      terminalEnabled: true,
+      terminalBrowserAutomation: true,
+      terminalMaxSessions: 9,
+      terminalStorageBudgetMB: 2048,
+    });
+    assert.equal(local.maxSessions, LIMITS.maxSessions);
+    assert.equal(local.storageBudgetBytes, 2048 * 1024 * 1024);
+    assert.equal(local.browserAutomation, true);
+
+    const validated = validateSettingsSnapshot({
+      epoch: 'e1',
+      protocolVersion: 3,
+      settings: { terminalEnabled: true, browserAutomation: false, maxSessions: 4, storageBudgetBytes: 2 * 1024 * 1024 * 1024 },
+      updatedAt: 5,
+    });
+    assert.equal(validated.ok, true);
+    if (!validated.ok) throw new Error(validated.error);
+
+    const inSync = buildSettingsSync(validated.value.settings, validated.value.settings);
+    assert.equal(inSync.pending, false);
+    assert.equal(inSync.level, 'ok');
+    assert.deepEqual(inSync.changes, {});
+
+    const drifted = buildSettingsSync(
+      { ...validated.value.settings, browserAutomation: true, maxSessions: 2 },
+      validated.value.settings,
+    );
+    assert.equal(drifted.pending, true);
+    assert.equal(drifted.level, 'warning');
+    assert.deepEqual(drifted.changes, { browserAutomation: true, maxSessions: 2 });
+    assert.equal(drifted.rows.find((row) => row.key === 'browserAutomation')?.same, false);
+
+    assert.equal(validateSettingsUpdate({ maxSessions: 99 }).ok, false);
+    assert.equal(validateSettingsUpdate({ terminalEnabled: 'yes' }).ok, false);
+    assert.equal(validateSettingsUpdate({ terminalEnabled: false }).ok, true);
+    assert.equal(
+      validateSettingsSnapshot({ epoch: 'e1', protocolVersion: 1, settings: { maxSessions: 99 }, updatedAt: 1 }).ok,
+      false,
+    );
+
+    // Loopback round-trip through the RPC contract.
+    const engine = new LoopbackEngine();
+    const client = new LoopbackTerminalClient(engine);
+    assert.equal(validateSettingsSnapshot(await client.getSettings()).ok, true);
+    const updated = validateSettingsSnapshot(await client.updateSettings({ terminalEnabled: false, maxSessions: 99 }));
+    assert.equal(updated.ok, true);
+    if (updated.ok) {
+      assert.equal(updated.value.settings.terminalEnabled, false);
+      assert.equal(updated.value.settings.maxSessions, LIMITS.maxSessions);
+    }
+
+    // The panel's cycle: local drift -> validated update -> engine mirror -> in sync.
+    const cycleEngine = new LoopbackEngine();
+    const cycleClient = new LoopbackTerminalClient(cycleEngine);
+    const before = validateSettingsSnapshot(await cycleClient.getSettings());
+    assert.equal(before.ok, true);
+    if (before.ok) {
+      const driftedLocal = engineSettingsFromLocal({
+        terminalEnabled: true,
+        terminalBrowserAutomation: true,
+        terminalMaxSessions: 2,
+        terminalStorageBudgetMB: 2048,
+      });
+      const drift = buildSettingsSync(driftedLocal, before.value.settings);
+      assert.equal(drift.pending, true);
+      assert.deepEqual(drift.changes, { browserAutomation: true, maxSessions: 2 });
+      const update = validateSettingsUpdate(drift.changes);
+      assert.equal(update.ok, true);
+      if (update.ok) {
+        const after = validateSettingsSnapshot(await cycleClient.updateSettings(update.value));
+        assert.equal(after.ok, true);
+        if (after.ok) {
+          assert.equal(buildSettingsSync(driftedLocal, after.value.settings).pending, false);
+          assert.equal(buildSettingsSync(driftedLocal, after.value.settings).level, 'ok');
+        }
+      }
+    }
+    console.log('SETTINGS-SYNC CHECKS OK');
+  }
+
+  // Engine diagnostics: the bundle validates strictly, the view formats it,
+  // and the share text always crosses the redaction boundary.
+  {
+    const bundle = {
+      kind: 'smar-engine-diagnostics',
+      version: 1,
+      generatedAt: Date.UTC(2026, 0, 2, 3, 4, 5),
+      engine: { version: '0.1.0', protocolVersion: 3, epoch: 'epoch-1' },
+      logs: {
+        discarded: 0,
+        lines: [
+          { at: 1, level: 'info', tag: 'service', message: 'started' },
+          { at: 2, level: 'warn', tag: 'net', message: 'Authorization: Bearer abc.def' },
+        ],
+      },
+      audit: {
+        discarded: 0,
+        entries: [{ at: 3, actor: 'You', action: 'engine.install', summary: 'password=hunter2' }],
+      },
+      sessions: [
+        {
+          sessionId: 's1',
+          ownerAgentId: 'senku',
+          mode: 'command',
+          state: 'interrupted',
+          cursor: 4,
+          cwd: '/home/smar/project',
+          label: 'key sk-abcdefghijklmnop',
+          updatedAt: 20,
+        },
+      ],
+      storage: {
+        areas: [{ area: 'base', bytes: 100 }, { area: 'packs', bytes: 50 }],
+        reservedBytes: 25,
+        budgetBytes: 1_000,
+        totalBytes: 175,
+      },
+    };
+
+    const validated = validateDiagnosticsBundle(bundle);
+    assert.equal(validated.ok, true);
+    if (!validated.ok) throw new Error(validated.error);
+    assert.equal(validated.value.sessions[0].exitCode, undefined);
+
+    const view = buildDiagnosticsView(validated.value);
+    assert.equal(view.level, 'ok');
+    assert.equal(view.summary.includes('Linux engine 0.1.0'), true);
+    assert.equal(view.summary.includes('healthy'), true);
+    assert.deepEqual(
+      view.sections.map((section) => section.key),
+      ['environment', 'activity', 'sessions', 'storage'],
+    );
+    assert.equal(view.sections[0].rows.find((row) => row.label === 'Protocol')?.value, 'v3');
+    assert.equal(view.sections[3].rows.find((row) => row.label === 'Used')?.value, '175 B');
+
+    // The share text is redacted; the source bundle is untouched.
+    assert.equal(view.shareText.includes('abc.def'), false);
+    assert.equal(view.shareText.includes('hunter2'), false);
+    assert.equal(view.shareText.includes('abcdefghijklmnop'), false);
+    assert.equal(view.shareText.includes('[redacted]'), true);
+    assert.equal(bundle.logs.lines[1].message, 'Authorization: Bearer abc.def');
+    assert.equal(buildDiagnosticsShareText(validated.value), view.shareText);
+
+    // Levels: over budget is critical, discarded/errors are warnings.
+    const overBudget = validateDiagnosticsBundle({
+      ...bundle,
+      storage: { ...bundle.storage, budgetBytes: 100, totalBytes: 175 },
+    });
+    assert.equal(overBudget.ok && buildDiagnosticsView(overBudget.value).level, 'critical');
+    const withDiscarded = validateDiagnosticsBundle({
+      ...bundle,
+      logs: { ...bundle.logs, discarded: 2 },
+    });
+    assert.equal(withDiscarded.ok && buildDiagnosticsView(withDiscarded.value).level, 'warning');
+    const withError = validateDiagnosticsBundle({
+      ...bundle,
+      logs: { ...bundle.logs, lines: [{ at: 1, level: 'error', tag: 'x', message: 'boom' }] },
+    });
+    assert.equal(withError.ok && buildDiagnosticsView(withError.value).level, 'warning');
+
+    // Malformed bundles are refused, never rendered.
+    const rejects: unknown[] = [
+      null,
+      { ...bundle, kind: 'other' },
+      { ...bundle, version: 2 },
+      { ...bundle, generatedAt: -1 },
+      { ...bundle, engine: { ...bundle.engine, protocolVersion: -1 } },
+      { ...bundle, logs: { ...bundle.logs, lines: [{ at: 1, level: 'loud', tag: 'x', message: 'm' }] } },
+      { ...bundle, logs: { ...bundle.logs, lines: Array.from({ length: 201 }, () => bundle.logs.lines[0]) } },
+      { ...bundle, audit: { ...bundle.audit, entries: [{ at: 1, actor: 'You', action: 'BAD ACTION', summary: 'x' }] } },
+      { ...bundle, sessions: [{ ...bundle.sessions[0], cursor: -1 }] },
+      { ...bundle, storage: { ...bundle.storage, areas: [{ area: 'base', bytes: 1 }, { area: 'base', bytes: 2 }] } },
+      { ...bundle, storage: { ...bundle.storage, areas: [{ area: 'Base!', bytes: 1 }] } },
+      { ...bundle, storage: { ...bundle.storage, totalBytes: -5 } },
+    ];
+    for (const candidate of rejects) {
+      assert.equal(validateDiagnosticsBundle(candidate).ok, false);
+    }
+
+    // Loopback round-trip: export → validate → view.
+    const engine = new LoopbackEngine();
+    const client = new LoopbackTerminalClient(engine);
+    const exported = validateDiagnosticsBundle(await client.exportDiagnostics());
+    assert.equal(exported.ok, true);
+    if (exported.ok) assert.equal(buildDiagnosticsView(exported.value).sections.length, 4);
+    assert.equal(engine.calls.includes('diagnostics.export'), true);
+    console.log('ENGINE-DIAGNOSTICS-VIEW CHECKS OK');
+  }
+
+  // Log tail: level counts, filtering, newest-first rows and empty states.
+  {
+    const lines = [
+      { at: Date.UTC(2026, 0, 2, 3, 4, 5), level: 'info', tag: 'service', message: 'started' },
+      { at: Date.UTC(2026, 0, 2, 3, 4, 6), level: 'warn', tag: 'net', message: 'slow link' },
+      { at: Date.UTC(2026, 0, 2, 3, 4, 7), level: 'error', tag: 'net', message: 'request failed' },
+      { at: Date.UTC(2026, 0, 2, 3, 4, 8), level: 'debug', tag: 'loop', message: 'tick' },
+    ] as const;
+    const all = filterLogLines([...lines]);
+    assert.equal(all.total, 4);
+    assert.equal(all.matched, 4);
+    assert.equal(all.shown, 4);
+    assert.deepEqual(all.counts, { debug: 1, info: 1, warn: 1, error: 1 });
+    assert.equal(all.rows[0].message, 'tick'); // newest first
+    assert.equal(all.rows[0].time, '03:04:08');
+    assert.equal(all.tone, 'error'); // an error is visible
+    assert.match(all.summary, /4 of 4 lines/);
+    assert.match(all.summary, /1 error/);
+    assert.equal(all.empty, undefined);
+    assert.equal(all.levels.find((option) => option.level === 'all')?.active, true);
+    assert.equal(all.levels.find((option) => option.level === 'error')?.count, 1);
+
+    const errors = filterLogLines([...lines], { level: 'error' });
+    assert.equal(errors.shown, 1);
+    assert.equal(errors.rows[0].tone, 'error');
+    assert.match(errors.summary, /1 of 4 lines · Error/);
+    assert.equal(errors.levels.find((option) => option.level === 'error')?.active, true);
+
+    const warned = filterLogLines([...lines], { level: 'warn' });
+    assert.equal(warned.tone, 'warning');
+    assert.equal(warned.rows.length, 1);
+
+    const byTag = filterLogLines([...lines], { query: 'NET' });
+    assert.equal(byTag.matched, 2);
+    assert.equal(byTag.rows.every((row) => row.tag === 'net'), true);
+
+    const byMessage = filterLogLines([...lines], { query: 'request' });
+    assert.equal(byMessage.rows.length, 1);
+    assert.equal(byMessage.rows[0].level, 'error');
+
+    const capped = filterLogLines([...lines], {}, 2);
+    assert.equal(capped.matched, 4);
+    assert.equal(capped.shown, 2);
+    assert.equal(capped.rows[0].message, 'tick'); // keeps the newest
+
+    const none = filterLogLines([...lines], { query: 'nothing' });
+    assert.equal(none.rows.length, 0);
+    assert.equal(none.empty, 'No lines match this filter.');
+    assert.equal(none.tone, 'ok');
+
+    const empty = filterLogLines([]);
+    assert.equal(empty.empty, 'No log lines yet.');
+    assert.equal(empty.summary, '0 of 0 lines');
+
+    assert.equal(clockTime(0), '--:--:--');
+    assert.equal(clockTime(Number.NaN), '--:--:--');
+    assert.equal(clockTime(Date.UTC(2026, 0, 2, 3, 4, 5)), '03:04:05');
+
+    // Round-trip: the log tail is built from the exported, validated bundle.
+    const engine = new LoopbackEngine();
+    const client = new LoopbackTerminalClient(engine);
+    engine.seedDiagnostics({
+      kind: 'smar-engine-diagnostics',
+      version: 1,
+      generatedAt: 1,
+      engine: { version: 'v', protocolVersion: 1, epoch: 'e' },
+      logs: { discarded: 0, lines },
+      audit: { discarded: 0, entries: [] },
+      sessions: [],
+      storage: { areas: [], reservedBytes: 0, budgetBytes: 0, totalBytes: 0 },
+    });
+    const exported = validateDiagnosticsBundle(await client.exportDiagnostics());
+    assert.equal(exported.ok, true);
+    if (exported.ok) {
+      assert.equal(filterLogLines(exported.value.logs.lines, { level: 'error' }).shown, 1);
+      assert.equal(filterLogLines(exported.value.logs.lines).shown, 4);
+    }
+    console.log('LOG-TAIL-VIEW CHECKS OK');
+  }
+
+  // Session wait: the output pump long-polls instead of reading on a timer.
+  {
+    assert.equal(clampWaitTimeout(undefined), DEFAULT_WAIT_TIMEOUT_MS);
+    assert.equal(clampWaitTimeout(Number.NaN), DEFAULT_WAIT_TIMEOUT_MS);
+    assert.equal(clampWaitTimeout(-5), 0);
+    assert.equal(clampWaitTimeout(1_234.9), 1_234);
+    assert.equal(clampWaitTimeout(10 * 60_000), LIMITS.terminalWaitMaxMs);
+
+    for (const status of SESSION_STATES) {
+      assert.equal(isTerminalState(status), ['exited', 'killed', 'failed', 'closed'].includes(status));
+    }
+
+    const idle = describeWait({ sessionId: 's1', status: 'running', timedOut: true });
+    assert.deepEqual(idle, { keepWaiting: true, readNow: false, label: 'Waiting for output…', tone: 'muted' });
+    assert.equal(nextWaitDelay(idle), WAIT_RETRY_DELAY_MS);
+
+    const changed = describeWait({ sessionId: 's1', status: 'running', timedOut: false });
+    assert.equal(changed.readNow, true);
+    assert.equal(changed.keepWaiting, true);
+    assert.equal(nextWaitDelay(changed), 0);
+
+    // A recovered session has no process: read its durable log once, then stop.
+    assert.deepEqual(describeWait({ sessionId: 's1', status: 'detached', timedOut: false }, { recovered: true }), {
+      keepWaiting: false,
+      readNow: true,
+      label: 'Recovered log',
+      tone: 'warning',
+    });
+
+    assert.deepEqual(describeWait({ sessionId: 's1', status: 'exited', exitCode: 7, timedOut: false }), {
+      keepWaiting: false,
+      readNow: true,
+      label: 'Exited · exit 7',
+      tone: 'ok',
+    });
+    const killed = describeWait({ sessionId: 's1', status: 'killed', timedOut: false });
+    assert.equal(killed.keepWaiting, false);
+    assert.equal(killed.tone, 'warning');
+    assert.equal(killed.label, 'Session killed');
+
+    // Loopback: wait round-trips through the RPC contract.
+    const engine = new LoopbackEngine();
+    const client = new LoopbackTerminalClient(engine);
+    const started = await client.start({ mode: 'command', command: 'echo hi' });
+    const waited = await client.wait({ session_id: started.sessionId, timeout_ms: clampWaitTimeout() });
+    assert.equal(waited.sessionId, started.sessionId);
+    assert.equal(describeWait(waited).keepWaiting, waited.status !== 'exited');
+    assert.equal(engine.calls.includes('session.wait'), true);
+    console.log('SESSION-WAIT CHECKS OK');
+  }
+
+  // Control handoff round-trips through the RPC contract.
+  {
+    const engine = new LoopbackEngine();
+    const client = new LoopbackTerminalClient(engine);
+    const started = await client.start({ mode: 'interactive' });
+    const taken = await client.setControl({ session_id: started.sessionId, control: 'user' });
+    assert.equal(taken.control, 'user');
+    assert.equal((await client.session(started.sessionId))?.control, 'user');
+    const handedBack = await client.setControl({ session_id: started.sessionId, control: 'agent' });
+    assert.equal(handedBack.control, 'agent');
+    await assert.rejects(() => client.setControl({ session_id: 'nope', control: 'user' }), /No session/);
+    await assert.rejects(
+      () => client.setControl({ session_id: started.sessionId, control: 'nobody' as never }),
+      /control/,
+    );
+    // The loopback has no durable records: a live session cannot be dismissed.
+    await assert.rejects(
+      () => client.dismissSession({ session_id: started.sessionId }),
+      /Close the live session first/,
+    );
+    await assert.rejects(() => client.dismissSession({ session_id: 'nope' }), /No session/);
+    console.log('SESSION-CONTROL CHECKS OK');
+  }
+
+  // Scrollback viewer: gap markers are segmented and counted, the status line
+  // summarises the cursor, and auto-follow pauses above the bottom.
+  {
+    const marker = gapMarker(3, 7);
+    const text = `before${marker}after`;
+    const segments = splitGapMarkers(text);
+    assert.deepEqual(segments.map((segment) => segment.kind), ['text', 'gap', 'text']);
+    assert.equal(segments.map((segment) => segment.text).join(''), text);
+    assert.equal(segments[1].from, 3);
+    assert.equal(segments[1].to, 7);
+
+    assert.deepEqual(splitGapMarkers(''), []);
+    assert.deepEqual(splitGapMarkers('plain'), [{ kind: 'text', text: 'plain' }]);
+    // A malformed marker stays literal text.
+    const malformed = '[output missing: seq x-y]';
+    assert.deepEqual(splitGapMarkers(malformed), [{ kind: 'text', text: malformed }]);
+
+    assert.deepEqual(gapSummary(text), { gaps: 1, missing: 4 });
+    assert.deepEqual(gapSummary(`${marker}${marker}`), { gaps: 2, missing: 8 });
+    assert.deepEqual(gapSummary('no gaps'), { gaps: 0, missing: 0 });
+
+    assert.deepEqual(viewerStatus({}), { text: 'Waiting for output', tone: 'ok' });
+    assert.deepEqual(viewerStatus({ cursor: 12 }), { text: 'seq 12 · up to date', tone: 'ok' });
+    assert.deepEqual(viewerStatus({ cursor: 12, gaps: 1 }), { text: 'seq 12 · 1 gap', tone: 'warning' });
+    assert.deepEqual(viewerStatus({ cursor: 12, gaps: 2, droppedChars: 50 }), {
+      text: 'seq 12 · 2 gaps · 50 chars dropped',
+      tone: 'warning',
+    });
+
+    assert.equal(followsAfterScroll(0), true);
+    assert.equal(followsAfterScroll(FOLLOW_THRESHOLD_PX), true);
+    assert.equal(followsAfterScroll(FOLLOW_THRESHOLD_PX + 1), false);
+    assert.equal(followsAfterScroll(-10), true);
+    assert.equal(followsAfterScroll(Number.NaN), true);
+    console.log('SCROLLBACK-VIEW CHECKS OK');
+  }
+
+  // Terminal surface host: the xterm surface is optional; text is the fallback.
+  {
+    const noSession = describeTerminalSurfaceHost({ connected: true, hasSurface: true });
+    assert.equal(noSession.kind, 'no-session');
+    assert.equal(noSession.showSurface, false);
+
+    const surface = describeTerminalSurfaceHost({ connected: true, hasSurface: true, sessionId: 's1' });
+    assert.equal(surface.kind, 'surface');
+    assert.equal(surface.showSurface, true);
+
+    const text = describeTerminalSurfaceHost({ connected: true, hasSurface: false, sessionId: 's1' });
+    assert.equal(text.kind, 'text');
+    assert.equal(text.showSurface, false);
+    assert.equal(text.title, 'Text view');
+    // A surface without a connected client is not mounted.
+    assert.equal(describeTerminalSurfaceHost({ connected: false, hasSurface: true, sessionId: 's1' }).kind, 'text');
+    console.log('TERMINAL-SURFACE CHECKS OK');
+  }
+
+  // Reattach UX: detached sessions offer a fresh read; gaps are announced.
+  {
+    const base = {
+      sessionId: 's1',
+      owner: { kind: 'agent', agentId: 'senku' },
+      mode: 'interactive',
+      status: 'running',
+      control: 'agent',
+      cwd: '/home/smar',
+    };
+    assert.equal(reattachFor(undefined).offered, false);
+    assert.equal(reattachFor({ ...base, status: 'running' }).offered, false);
+    assert.equal(reattachFor({ ...base, status: 'exited', exitCode: 0 }).offered, false);
+    const detached = reattachFor({ ...base, status: 'detached', label: 'build' });
+    assert.equal(detached.offered, true);
+    assert.match(detached.hint, /build kept running/);
+
+    // Dismiss is only for reviewed recovered sessions.
+    assert.equal(canDismissRecovered(undefined), false);
+    assert.equal(canDismissRecovered({ ...base, status: 'detached' }), false);
+    assert.equal(canDismissRecovered({ ...base, status: 'detached', recovered: true }), true);
+    assert.equal(canDismissRecovered({ ...base, status: 'exited', recovered: true }), true);
+    assert.equal(canDismissRecovered({ ...base, status: 'running', recovered: true }), false);
+
+    // A trimmed log produces the renderer gap command and the notice text.
+    const renderer = new TerminalRendererModel();
+    renderer.apply({ type: 'init', sessionId: 's1' });
+    const commands = renderer.apply({
+      type: 'output',
+      sessionId: 's1',
+      fromSeq: 5,
+      nextSeq: 6,
+      data: 'hello',
+      truncatedBefore: 5,
+    });
+    const gap = gapFromCommands(commands);
+    assert.deepEqual(gap, { missedFrom: 0, missedTo: 5 });
+    if (gap) assert.match(describeGap(gap), /before seq 5/);
+    assert.equal(renderer.text('s1').includes('[output missing: seq 0-5]'), true);
+    assert.equal(
+      gapFromCommands(renderer.apply({ type: 'output', sessionId: 's1', fromSeq: 6, nextSeq: 7, data: '!' })),
+      undefined,
+    );
+    console.log('REATTACH CHECKS OK');
+  }
+
+  // Session log export keeps gap markers and the newest scrollback.
+  {
+    const marker = gapMarker(3, 7);
+    const log = buildSessionExport({
+      sessionId: 's1',
+      label: 'build',
+      text: `alpha${marker}omega`,
+      status: 'running',
+      cursor: 9,
+      exportedAt: Date.UTC(2026, 0, 2, 3, 4, 5),
+    });
+    assert.match(log.text, /^SMAR terminal log\n/);
+    assert.match(log.text, /session: s1 \(build\)/);
+    assert.match(log.text, /status: running/);
+    assert.match(log.text, /cursor: 9/);
+    assert.match(log.text, /2026-01-02T03:04:05/);
+    assert.equal(log.text.includes(marker), true);
+    assert.equal(log.gaps, 1);
+    assert.equal(log.truncated, false);
+    assert.equal(log.empty, false);
+    assert.equal(log.bytes, utf8Encode(log.text).length);
+
+    // Exit codes ride along; control characters are stripped but layout stays.
+    const dirty = buildSessionExport({ text: 'a\u0001b\nc\td', status: 'exited', exitCode: 2 });
+    assert.match(dirty.text, /status: exited · exit 2/);
+    assert.match(dirty.text, /ab\nc\td/);
+
+    // The newest text wins when capped, and the cut is announced.
+    const long = buildSessionExport({ text: `${'x'.repeat(100)}TAIL`, maxChars: 50 });
+    assert.equal(long.truncated, true);
+    assert.match(long.text, /export truncated: 54 chars omitted/);
+    assert.equal(long.text.endsWith('TAIL\n'), true);
+    assert.equal(long.text.includes('x'.repeat(51)), false);
+
+    // An empty log still gives a usable header.
+    const empty = buildSessionExport({ text: '' });
+    assert.equal(empty.empty, true);
+    assert.match(empty.text, /No output yet\./);
+    assert.equal(empty.gaps, 0);
+    console.log('SESSION-EXPORT CHECKS OK');
+  }
+
+  // Guest-init frames round-trip, fragment, and reject bad input.
+  {
+    // Every frame type encodes and decodes unchanged.
+    for (const type of GUEST_FRAME_TYPES) {
+      assert.equal(frameTypeFromCode(frameTypeCode(type)), type);
+      const payload = new TextEncoder().encode(`payload-${type}`);
+      const encoded = encodeFrame({ type, sessionId: 'sess-1', payload });
+      const decoded = decodeFrame(encoded);
+      assert.equal(decoded.ok, true);
+      if (!decoded.ok) continue;
+      assert.equal(decoded.frame.type, type);
+      assert.equal(decoded.frame.sessionId, 'sess-1');
+      assert.deepEqual(decoded.frame.payload, payload);
+      assert.equal(decoded.consumed, encoded.length);
+    }
+
+    // Fragmentation: one byte at a time decodes only when complete.
+    const encoded = encodeFrame({ type: 'output', sessionId: 's1', payload: new TextEncoder().encode('hello') });
+    let buffered = new Uint8Array();
+    let lastSession = '';
+    for (let index = 0; index < encoded.length; index += 1) {
+      const next = new Uint8Array(buffered.length + 1);
+      next.set(buffered);
+      next[buffered.length] = encoded[index];
+      buffered = next;
+      const result = decodeFrame(buffered);
+      if (index < encoded.length - 1) assert.equal(result.ok ? 'early' : result.reason, 'incomplete');
+      else assert.equal(result.ok, true);
+      if (result.ok) lastSession = result.frame.sessionId;
+    }
+    assert.equal(lastSession, 's1');
+
+    // Pipelined frames: `consumed` splits them.
+    const first = encodeFrame({ type: 'input', sessionId: 'a', payload: new Uint8Array([1]) });
+    const second = encodeFrame({ type: 'exit', sessionId: '', payload: new Uint8Array() });
+    const joined = new Uint8Array(first.length + second.length);
+    joined.set(first);
+    joined.set(second, first.length);
+    const one = decodeFrame(joined);
+    assert.equal(one.ok, true);
+    if (one.ok) {
+      const two = decodeFrame(joined.subarray(one.consumed));
+      assert.equal(two.ok, true);
+      assert.equal(two.ok && two.frame.type, 'exit');
+      assert.equal(two.ok && two.frame.sessionId, '', 'session-less frames are allowed');
+    }
+
+    // Oversized payloads are refused on encode and on decode (declared size).
+    assert.throws(
+      () => encodeFrame({ type: 'output', sessionId: 's1', payload: new Uint8Array(MAX_FRAME_PAYLOAD_BYTES + 1) }),
+      /cap/,
+    );
+    const header = encodeFrame({ type: 'output', sessionId: 's1', payload: new Uint8Array() });
+    const oversized = new Uint8Array(header.length);
+    oversized.set(header);
+    new DataView(oversized.buffer).setUint32(9 + 2, MAX_FRAME_PAYLOAD_BYTES + 1);
+    const tooBig = decodeFrame(oversized);
+    assert.equal(!tooBig.ok && tooBig.reason, 'oversized');
+
+    // Malformed headers are rejected, not guessed.
+    const corrupt = (mutate: (bytes: Uint8Array) => void) => {
+      const copy = encodeFrame({ type: 'output', sessionId: 's1', payload: new Uint8Array([1]) });
+      mutate(copy);
+      const result = decodeFrame(copy);
+      return result.ok ? 'ok' : result.reason;
+    };
+    assert.equal(corrupt((bytes) => { bytes[0] = 0; }), 'bad-magic');
+    assert.equal(corrupt((bytes) => { bytes[4] = 9; }), 'bad-version');
+    assert.equal(corrupt((bytes) => { bytes[5] = 200; }), 'unknown-type');
+    assert.equal(corrupt((bytes) => { bytes[8] = 65; }), 'bad-session-id');
+    assert.equal(corrupt((bytes) => { bytes[9] = 0x2f; }), 'bad-session-id');
+    assert.equal(decodeFrame(new Uint8Array([0x53])).ok, false, 'short header needs more bytes');
+    console.log('FRAMES CHECKS OK');
+  }
+
+  // The provisioning journal is atomic, guarded, and recoverable.
+  {
+    class MemoryStore {
+      text: string | null = null;
+      failNext = false;
+      async read(): Promise<string | null> {
+        return this.text;
+      }
+      async write(next: string): Promise<void> {
+        if (this.failNext) {
+          this.failNext = false;
+          throw new Error('disk full');
+        }
+        this.text = next;
+      }
+    }
+    const store = new MemoryStore();
+    let clock = 1_700_000_000_000;
+    const now = () => clock;
+    const journal = await ProvisioningJournal.load(store, { epoch: 'e1', now });
+    assert.equal(journal.stateName(), 'idle');
+
+    const rootfs = (version: string) => ({ version, schema: 1, path: `/data/rootfs/${version}` });
+    assert.equal(
+      (await journal.start({ id: 'job-1', target: rootfs('1.0'), downloadPath: '/data/dl/1.0.tar.zst' })).ok,
+      true,
+    );
+    assert.equal(journal.stateName(), 'downloading');
+    assert.equal((await journal.finalize()).ok, false, 'cannot activate before extracting');
+    assert.equal((await journal.markVerifying()).ok, true);
+    assert.equal((await journal.markExtracting('/data/tmp/extract')).ok, true);
+
+    // Activation is refused while sessions run, and nothing changes.
+    const blocked = await journal.markActivating(2);
+    assert.equal(!blocked.ok && blocked.code, 'SESSIONS_RUNNING');
+    assert.equal(journal.stateName(), 'extracting');
+    assert.equal((await journal.markActivating(0)).ok, true);
+
+    // The swap is one step: active set, previous remembered, job cleared.
+    assert.equal((await journal.finalize()).ok, true);
+    assert.equal(journal.stateName(), 'ready');
+    assert.equal(journal.activeRootfs()?.version, '1.0');
+    assert.equal(journal.previousRootfs(), null);
+
+    // A second update remembers the previous rootfs for rollback.
+    await journal.start({ id: 'job-2', target: rootfs('1.1') });
+    await journal.markVerifying();
+    await journal.markExtracting('/data/tmp/extract-2');
+    await journal.markActivating(0);
+    await journal.finalize();
+    assert.equal(journal.activeRootfs()?.version, '1.1');
+    assert.equal(journal.previousRootfs()?.version, '1.0');
+
+    // Failed writes publish nothing.
+    store.failNext = true;
+    await assert.rejects(() => journal.start({ id: 'job-3', target: rootfs('1.2') }), /disk full/);
+    assert.equal(journal.activeRootfs()?.version, '1.1');
+
+    // Persistence keeps committed rootfs across reloads and engine restarts.
+    const reloaded = await ProvisioningJournal.load(store, { epoch: 'e1', now });
+    assert.equal(reloaded.activeRootfs()?.version, '1.1');
+    assert.equal(reloaded.previousRootfs()?.version, '1.0');
+    const newEpoch = await ProvisioningJournal.load(store, { epoch: 'e2', now });
+    assert.equal(newEpoch.activeRootfs()?.version, '1.1', 'committed rootfs survives an engine restart');
+
+    // Recovery decides each interrupted state.
+    const recoverStore = (state: string) => {
+      const seeded = new MemoryStore();
+      seeded.text = state;
+      return seeded;
+    };
+    const active = rootfs('2.0');
+    const target = rootfs('2.1');
+    const base = { version: JOURNAL_VERSION, epoch: 'e1' };
+
+    const extracting = await ProvisioningJournal.load(
+      recoverStore(
+        JSON.stringify({
+          ...base,
+          state: 'extracting',
+          active,
+          previous: null,
+          job: { id: 'j', target, extractPath: '/data/tmp/x', updatedAt: 1 },
+        }),
+      ),
+      { epoch: 'e1', now },
+    );
+    const extractingPlan = await extracting.recover();
+    assert.equal(extractingPlan.action, 'discard-extract');
+    assert.deepEqual(extractingPlan.gcPaths, ['/data/tmp/x']);
+    assert.equal(extracting.stateName(), 'failed');
+
+    const activating = await ProvisioningJournal.load(
+      recoverStore(
+        JSON.stringify({ ...base, state: 'activating', active, previous: null, job: { id: 'j', target, updatedAt: 1 } }),
+      ),
+      { epoch: 'e1', now },
+    );
+    assert.equal((await activating.recover({ runningSessions: 1 })).action, 'blocked-activation');
+    assert.equal(activating.activeRootfs()?.version, '2.0');
+    assert.equal((await activating.recover({ runningSessions: 0 })).action, 'finalize-activation');
+    assert.equal(activating.activeRootfs()?.version, '2.1');
+    assert.equal(activating.previousRootfs()?.version, '2.0');
+
+    // A crash after the swap write but before the job clear is finalized, not redone.
+    const halfDone = await ProvisioningJournal.load(
+      recoverStore(
+        JSON.stringify({ ...base, state: 'activating', active: target, previous: active, job: { id: 'j', target, updatedAt: 1 } }),
+      ),
+      { epoch: 'e1', now },
+    );
+    assert.equal((await halfDone.recover()).action, 'finalize-activation');
+    assert.equal(halfDone.stateName(), 'ready');
+
+    // A crash during reset completes it and reports every path to delete.
+    const resetting = await ProvisioningJournal.load(
+      recoverStore(
+        JSON.stringify({
+          ...base,
+          state: 'resetting',
+          active,
+          previous: target,
+          job: { id: 'j', target, downloadPath: '/data/dl/a', extractPath: '/data/tmp/b', updatedAt: 1 },
+        }),
+      ),
+      { epoch: 'e1', now },
+    );
+    const resetPlan = await resetting.recover();
+    assert.equal(resetPlan.action, 'finalize-reset');
+    assert.equal(resetPlan.gcPaths.length, 4);
+    assert.equal(resetting.stateName(), 'idle');
+    assert.equal(resetting.activeRootfs(), undefined);
+
+    // A resumable download keeps its archive.
+    const downloading = await ProvisioningJournal.load(
+      recoverStore(
+        JSON.stringify({ ...base, state: 'downloading', job: { id: 'j', target, downloadPath: '/data/dl/x', updatedAt: 1 } }),
+      ),
+      { epoch: 'e1', now },
+    );
+    const downloadPlan = await downloading.recover();
+    assert.equal(downloadPlan.action, 'resume-download');
+    assert.equal(downloadPlan.keepPath, '/data/dl/x');
+
+    // A corrupt journal is surfaced, never silently reset.
+    assert.throws(() => parseJournal('{oops'), ProvisioningJournalCorruptError);
+    assert.throws(
+      () => parseJournal(JSON.stringify({ version: 99, epoch: 'e1', state: 'idle' })),
+      ProvisioningJournalCorruptError,
+    );
+    assert.throws(() => parseJournal(JSON.stringify({ ...base, state: 'extracting' })), ProvisioningJournalCorruptError);
+    console.log('PROVISIONING-JOURNAL CHECKS OK');
+  }
+
+  // Guest-init messages round-trip and validate their payloads.
+  {
+    const messages: GuestMessage[] = [
+      {
+        type: 'spawn',
+        sessionId: 's1',
+        command: ['bash', '-l'],
+        cwd: '/home/smar',
+        env: { TERM: 'xterm-256color' },
+        cols: 80,
+        rows: 24,
+        label: 'shell',
+      },
+      { type: 'input', sessionId: 's1', data: new TextEncoder().encode('ls\n') },
+      { type: 'resize', sessionId: 's1', cols: 120, rows: 40 },
+      { type: 'signal', sessionId: 's1', signal: 'INT' },
+      { type: 'close', sessionId: 's1', exitCode: 0 },
+      { type: 'output', sessionId: 's1', data: new TextEncoder().encode('file.txt\n') },
+      { type: 'exit', sessionId: 's1', code: 1, signal: 'TERM' },
+      { type: 'state', sessionId: 's1', status: 'running', foreground: 'bash', pgid: 42 },
+      { type: 'heartbeat', sessionId: 's1', at: 123 },
+      { type: 'ack', sessionId: 's1', seq: 7 },
+    ];
+    for (const message of messages) {
+      const decoded = decodeGuestMessage(encodeGuestMessage(message));
+      assert.equal(decoded.ok, true, message.type);
+      if (!decoded.ok) continue;
+      assert.deepEqual(decoded.message, message);
+      assert.equal(decoded.consumed, encodeGuestMessage(message).length);
+    }
+    assert.equal(new Set(messages.map((message) => message.type)).size, messages.length, 'one round-trip per frame type');
+
+    // A frame for another session is refused by the expected-id check.
+    const encoded = encodeGuestMessage(messages[1]);
+    const wrong = decodeGuestMessage(encoded, 'other');
+    assert.equal(!wrong.ok && wrong.reason, 'wrong-session');
+
+    // Malformed payloads and empty session ids never reach the supervisor.
+    const malformed = (type: 'resize' | 'ack', payload: string) =>
+      decodeGuestMessage(encodeFrame({ type, sessionId: 's1', payload: utf8Encode(payload) }));
+    assert.equal(malformed('resize', '{"cols":0,"rows":10}').ok, false);
+    assert.equal(malformed('resize', 'not json').ok, false);
+    assert.equal(malformed('ack', '{"seq":-1}').ok, false);
+    const noSession = decodeGuestMessage(encodeFrame({ type: 'heartbeat', sessionId: '', payload: utf8Encode('{"at":1}') }));
+    assert.equal(!noSession.ok && noSession.reason, 'malformed-payload');
+
+    // Encoding refuses what decoding would reject.
+    assert.throws(
+      () => encodeGuestMessage({ type: 'spawn', sessionId: 's1', command: [], cols: 80, rows: 24 }),
+      /Invalid spawn/,
+    );
+    assert.throws(
+      () => encodeGuestMessage({ type: 'spawn', sessionId: 's1', command: ['bash'], cwd: 'relative', cols: 80, rows: 24 }),
+      /Invalid spawn/,
+    );
+
+    // Truncated frames ask for more bytes.
+    const partial = decodeGuestMessage(encoded.slice(0, 6));
+    assert.equal(!partial.ok && partial.reason, 'incomplete');
+    console.log('GUEST-MESSAGES CHECKS OK');
+  }
+
+  // Pack manifests validate, resolve dependencies, and plan safe removals.
+  {
+    const sha = (n: number) => n.toString(16).padStart(64, '0');
+    const manifest = (
+      id: string,
+      version: string,
+      dependencies: string[] = [],
+      files = [`opt/smar/${id}/bin/${id}`],
+    ): PackManifest => ({
+      id,
+      version,
+      title: id,
+      dependencies,
+      installedBytes: 100,
+      aptPackages: [`${id}-pkg`],
+      files: files.map((path, index) => ({ path, size: 10 + index, sha256: sha(index + 1) })),
+    });
+
+    assert.equal(validatePackManifest(manifest('node', '22.11.0')).ok, true);
+    const invalid = (patch: Record<string, unknown>) =>
+      validatePackManifest({ ...manifest('node', '22.11.0'), ...patch }).ok;
+    assert.equal(invalid({ id: 'Node' }), false);
+    assert.equal(invalid({ id: 'node', dependencies: ['node'] }), false);
+    assert.equal(invalid({ id: 'node', files: [{ path: '/etc/passwd', size: 1, sha256: sha(1) }] }), false);
+    assert.equal(invalid({ id: 'node', files: [{ path: 'opt/../etc', size: 1, sha256: sha(1) }] }), false);
+    assert.equal(invalid({ id: 'node', files: [{ path: 'a/b', size: 1, sha256: 'nope' }] }), false);
+    assert.equal(
+      invalid({
+        id: 'node',
+        files: [
+          { path: 'a/b', size: 1, sha256: sha(1) },
+          { path: 'a/b', size: 2, sha256: sha(2) },
+        ],
+      }),
+      false,
+    );
+    assert.equal(invalid({ aptPackages: ['Bad Name'] }), false);
+
+    const registry = (packs: PackManifest[]): PackRegistry =>
+      Object.fromEntries(packs.map((pack) => [pack.id, { manifest: pack, installedAt: 1 }]));
+
+    // Transitive dependencies must be present.
+    const a = manifest('a', '1', ['b']);
+    const b = manifest('b', '1', ['c']);
+    const c = manifest('c', '1');
+    assert.deepEqual(missingDependencies(a, registry([b])), ['c']);
+    assert.deepEqual(missingDependencies(a, registry([b, c])), []);
+    assert.equal(planInstall(a, registry([b])).ok, false);
+
+    // A path owned by another pack is a conflict; replacing itself is not.
+    const clash = manifest('d', '1', [], ['opt/smar/b/bin/b']);
+    const clashPlan = planInstall(clash, registry([b, c]));
+    assert.equal(clashPlan.ok, false);
+    assert.deepEqual(clashPlan.conflicts, [{ path: 'opt/smar/b/bin/b', owner: 'b' }]);
+    assert.equal(planInstall(b, registry([b, c])).action, 'already-installed');
+    assert.equal(planInstall(manifest('b', '2', ['c']), registry([b, c])).action, 'replace');
+
+    // Removal is refused while any pack depends on it, directly or transitively.
+    const removeC = planRemoval('c', registry([a, b, c]));
+    assert.equal(removeC.ok, false);
+    assert.equal(removeC.code, 'DEPENDENTS');
+    assert.deepEqual(removeC.dependents, ['a', 'b']);
+    const removeA = planRemoval('a', registry([a, b, c]));
+    assert.equal(removeA.ok, true);
+    assert.deepEqual(removeA.files.map((file) => file.path), ['opt/smar/a/bin/a']);
+    assert.deepEqual(removeA.aptPackages, ['a-pkg']);
+    assert.equal(removeA.freedBytes, 100);
+    assert.equal(planRemoval('zzz', registry([])).code, 'NOT_FOUND');
+
+    // A shared APT package is kept for the pack that still needs it.
+    const sharedB = { ...b, aptPackages: ['a-pkg'] };
+    const sharedRemove = planRemoval('a', registry([a, sharedB]));
+    assert.deepEqual(sharedRemove.aptPackages, []);
+    assert.deepEqual(sharedRemove.sharedAptPackages, ['a-pkg']);
+
+    // Only unchanged, manifest-recorded bytes may be deleted.
+    assert.equal(verifyOwnedFile({ path: 'x', size: 1, sha256: sha(1) }, sha(1)), true);
+    assert.equal(verifyOwnedFile({ path: 'x', size: 1, sha256: sha(1) }, sha(2)), false);
+
+    // Repair restores managed packs and says exactly what is lost.
+    const repair = baseRepairPlan(registry([a, b, c]));
+    assert.deepEqual(repair.restore.map((item) => item.id), ['a', 'b', 'c']);
+    assert.deepEqual(repair.managedAptPackages, ['a-pkg', 'b-pkg', 'c-pkg']);
+    assert.match(repair.warn, /installed yourself are lost/);
+    console.log('PACKS CHECKS OK');
+  }
+
+  // ANSI preparation keeps text, styles, and line edits bounded.
+  {
+    const plain = prepareAnsi('hello');
+    assert.equal(plain.text, 'hello');
+    assert.deepEqual(plain.segments[0].style, DEFAULT_ANSI_STYLE);
+
+    const colored = prepareAnsi('\u001b[31mred\u001b[0m plain');
+    assert.equal(colored.text, 'red plain');
+    assert.equal(colored.segments[0].text, 'red');
+    assert.equal(colored.segments[0].style.fg, 'ansi-1');
+    assert.equal(colored.segments[1].style.fg, undefined);
+    assert.equal(colored.style.fg, undefined, 'reset clears the carried style');
+
+    const bold = prepareAnsi('\u001b[1;4mbold\u001b[22mund\u001b[24m');
+    assert.equal(bold.text, 'boldund');
+    assert.equal(bold.segments[0].style.bold, true);
+    assert.equal(bold.segments[0].style.underline, true);
+    assert.equal(bold.segments[1].style.bold, false);
+
+    // 256-colour and true-colour.
+    assert.equal(prepareAnsi('\u001b[38;5;196mx').segments[0].style.fg, 'ansi-196');
+    assert.equal(prepareAnsi('\u001b[38;2;255;128;0mx').segments[0].style.fg, '#ff8000');
+
+    // Cursor/erase codes are consumed, not printed.
+    assert.equal(prepareAnsi('\u001b[2J\u001b[Hhome').text, 'home');
+    // OSC titles are skipped with either terminator.
+    assert.equal(prepareAnsi('\u001b]0;title\u0007text').text, 'text');
+    assert.equal(prepareAnsi('\u001b]0;title\u001b\\text').text, 'text');
+
+    // Line editing: carriage return overwrites, backspace steps back, tab aligns.
+    assert.equal(prepareAnsi('abcdef\rxy').text, 'xycdef');
+    assert.equal(prepareAnsi('abc\bX').text, 'abX');
+    assert.equal(prepareAnsi('a\tb').text, `a${' '.repeat(7)}b`);
+    assert.equal(prepareAnsi('a\u0007b').text, 'ab', 'BEL is dropped');
+
+    // An escape split across calls is carried, and the style threads through.
+    const split = prepareAnsi('x\u001b[3');
+    assert.equal(split.text, 'x');
+    assert.equal(split.pending, '\u001b[3');
+    const continued = prepareAnsi(`${split.pending}1mred`, { style: split.style });
+    assert.equal(continued.text, 'red');
+    assert.equal(continued.segments[0].style.fg, 'ansi-1');
+
+    // The work cap returns the rest instead of dropping it.
+    const long = 'a'.repeat(100);
+    let remaining = long;
+    let output = '';
+    let guard = 0;
+    while (remaining && guard < 200) {
+      const page = prepareAnsi(remaining, { maxChars: 7 });
+      output += page.text;
+      remaining = page.rest;
+      guard += 1;
+    }
+    assert.equal(output, long);
+    assert.equal(remaining, '');
+    console.log('ANSI CHECKS OK');
+  }
+
+  // Release payloads are checked for replay, protocol, ABI and tampered assets.
+  {
+    const sha = (n: number) => n.toString(16).padStart(64, '0');
+    const asset = (name: string, kind: string, extra: Record<string, unknown> = {}) => ({
+      name,
+      kind,
+      url: `https://github.com/smar/releases/download/v1/${name}`,
+      sha256: sha(1),
+      size: 100,
+      ...extra,
+    });
+    const manifest = {
+      manifestVersion: 5,
+      releasedAt: 1_700_000_000_000,
+      protocolMin: 1,
+      protocolMax: 2,
+      abi: 'arm64-v8a',
+      rootfsSchema: 1,
+      assets: [
+        asset('smar-power.apk', 'power-apk'),
+        asset('smar-engine.apk', 'engine-apk'),
+        asset('rootfs.tar.zst', 'rootfs'),
+        asset('node.tar.zst', 'pack'),
+      ],
+      packs: [{ id: 'node', version: '22.11.0', asset: 'node.tar.zst' }],
+    };
+    const context: VerifyContext = {
+      installedManifestVersion: 4,
+      protocolVersion: 1,
+      abi: 'arm64-v8a',
+      trustedKeyIds: ['key-1'],
+    };
+
+    const valid = verifyReleaseManifest(manifest, context);
+    assert.equal(valid.ok, true, valid.ok ? '' : valid.errors.join(' '));
+
+    const replay = verifyReleaseManifest(manifest, { ...context, installedManifestVersion: 5 });
+    assert.equal(replay.ok, false);
+    assert.match(replay.ok ? '' : replay.errors.join(' '), /replay/);
+
+    assert.equal(verifyReleaseManifest(manifest, { ...context, protocolVersion: 3 }).ok, false, 'future protocol');
+    assert.equal(verifyReleaseManifest(manifest, { ...context, abi: 'x86_64' }).ok, false, 'wrong device ABI');
+
+    const tampered = (patch: Record<string, unknown>) => verifyReleaseManifest({ ...manifest, ...patch }, context).ok;
+    assert.equal(tampered({ assets: [{ ...manifest.assets[0], sha256: 'nope' }, ...manifest.assets.slice(1)] }), false);
+    assert.equal(tampered({ assets: [{ ...manifest.assets[0], url: 'http://example.com/apk' }, ...manifest.assets.slice(1)] }), false);
+    assert.equal(
+      tampered({ assets: [{ ...manifest.assets[0], url: 'https://user:pass@example.com/apk' }, ...manifest.assets.slice(1)] }),
+      false,
+    );
+    assert.equal(tampered({ assets: manifest.assets.filter((item) => item.kind !== 'rootfs') }), false, 'rootfs is required');
+    assert.equal(
+      tampered({ assets: [manifest.assets[0], manifest.assets[0], ...manifest.assets.slice(1)] }),
+      false,
+      'asset names are unique',
+    );
+    assert.equal(tampered({ packs: [{ id: 'node', version: '1', asset: 'missing.tar.zst' }] }), false);
+    assert.equal(
+      tampered({
+        packs: [
+          { id: 'node', version: '1', asset: 'node.tar.zst' },
+          { id: 'node', version: '2', asset: 'node.tar.zst' },
+        ],
+      }),
+      false,
+    );
+    assert.equal(
+      tampered({ keyRotation: { fromKeyId: 'untrusted', toKeyId: 'key-2', toPublicKey: 'A'.repeat(64) } }),
+      false,
+      'rotation must start from a trusted key',
+    );
+    const rotation = verifyReleaseManifest(
+      { ...manifest, keyRotation: { fromKeyId: 'key-1', toKeyId: 'key-2', toPublicKey: 'A'.repeat(64) } },
+      context,
+    );
+    assert.equal(rotation.ok, true, rotation.ok ? '' : rotation.errors.join(' '));
+
+    // Install flow: the signature and the APK bytes are checked before the
+    // installer is asked to do anything.
+    const bytes = new Uint8Array(100);
+    const source = (overrides: Record<string, unknown> = {}) => ({
+      fetchManifest: async () => ({ raw: manifest, signatureValid: true }),
+      fetchAsset: async () => bytes,
+      ...overrides,
+    });
+    const prepare = (overrides: Record<string, unknown> = {}, extra: Record<string, unknown> = {}) =>
+      prepareEngineInstall({
+        source: source(overrides),
+        context,
+        engineInstalled: false,
+        sha256: () => sha(1),
+        ...extra,
+      });
+
+    const prepared = await prepare();
+    assert.equal(prepared.ok, true, prepared.ok ? '' : prepared.error);
+    const plan = prepared.ok ? prepared.value : undefined;
+    if (!plan) throw new Error('install plan missing');
+    assert.equal(plan.asset.name, 'smar-engine.apk');
+    assert.equal(plan.asset.kind, 'engine-apk');
+    assert.equal(plan.manifestVersion, 5);
+    assert.equal(plan.update, false);
+    assert.equal(plan.sha256, sha(1));
+
+    const update = await prepare({}, { engineInstalled: true });
+    assert.equal(update.ok && update.value.update, true);
+
+    const unsigned = await prepare({ fetchManifest: async () => ({ raw: manifest, signatureValid: false }) });
+    assert.equal(unsigned.ok, false);
+    assert.match(unsigned.ok ? '' : unsigned.error, /signature/);
+
+    const replayed = await prepare({}, { context: { ...context, installedManifestVersion: 5 } });
+    assert.equal(replayed.ok, false);
+    assert.match(replayed.ok ? '' : replayed.error, /replay/);
+
+    const short = await prepare({ fetchAsset: async () => new Uint8Array(99) });
+    assert.equal(short.ok, false);
+    assert.match(short.ok ? '' : short.error, /expected 100/);
+
+    const badHash = await prepare({}, { sha256: () => sha(2) });
+    assert.equal(badHash.ok, false);
+    assert.match(badHash.ok ? '' : badHash.error, /signed manifest/);
+
+    const opened: string[] = [];
+    const handed = await handOffEngineInstall(plan, {
+      install: async (apk) => {
+        opened.push(apk.name);
+        return { started: true };
+      },
+    });
+    assert.equal(handed.ok, true);
+    assert.deepEqual(opened, ['smar-engine.apk']);
+    const refused = await handOffEngineInstall(plan, { install: async () => ({ started: false }) });
+    assert.equal(refused.ok, false);
+
+    // Two-step install: the manifest is verified and described first; no APK
+    // bytes are fetched until the user confirms.
+    let assetFetches = 0;
+    const twoStepSource = {
+      fetchManifest: async () => ({ raw: manifest, signatureValid: true }),
+      fetchAsset: async () => {
+        assetFetches += 1;
+        return bytes;
+      },
+    };
+    const resolved = await resolveEngineRelease({ source: twoStepSource, context, engineInstalled: true });
+    assert.equal(resolved.ok, true, resolved.ok ? '' : resolved.error);
+    assert.equal(assetFetches, 0, 'nothing is downloaded before confirmation');
+    if (resolved.ok) {
+      assert.equal(resolved.value.manifestVersion, 5);
+      assert.equal(resolved.value.asset.name, 'smar-engine.apk');
+      assert.equal(resolved.value.update, true);
+      assert.equal(describeResolvedRelease(resolved.value), 'Release 5 · smar-engine.apk · 100 B');
+      const downloaded = await fetchEngineApk({ source: twoStepSource, resolved: resolved.value, sha256: () => sha(1) });
+      assert.equal(downloaded.ok, true, downloaded.ok ? '' : downloaded.error);
+      assert.equal(assetFetches, 1);
+      if (downloaded.ok) assert.equal(downloaded.value.bytes.length, 100);
+      const tampered = await fetchEngineApk({ source: twoStepSource, resolved: resolved.value, sha256: () => sha(2) });
+      assert.equal(tampered.ok, false);
+    }
+    assert.equal(formatReleaseSize(0), '0 B');
+    assert.equal(formatReleaseSize(1023), '1023 B');
+    assert.equal(formatReleaseSize(1024), '1.0 KB');
+    assert.equal(formatReleaseSize(1536), '1.5 KB');
+    assert.equal(formatReleaseSize(10 * 1024 * 1024), '10 MB');
+    assert.equal(formatReleaseSize(2 * 1024 * 1024 * 1024), '2.0 GB');
+
+    // Release feed configuration is validated once, then assembled.
+    const feed = {
+      manifestUrl: 'https://github.com/smar/releases/latest/download/release.json',
+      trustedKeyIds: ['key-1'],
+      installedManifestVersion: 4,
+      abi: 'arm64-v8a',
+    };
+    const feedValid = validateReleaseFeedConfig(feed);
+    assert.equal(feedValid.ok, true, feedValid.ok ? '' : feedValid.error);
+    if (feedValid.ok) {
+      let verified = 0;
+      const env = {
+        fetchJson: async () => ({ payload: manifest, signature: 'sig' }),
+        fetchBytes: async () => bytes,
+        verifyManifest: async () => {
+          verified += 1;
+          return true;
+        },
+        install: async () => ({ started: true }),
+      };
+      const release = createReleaseRuntime(feedValid.value, env);
+      assert.equal(release.manifestUrl, feedValid.value.manifestUrl);
+      assert.deepEqual(release.trustedKeyIds, ['key-1']);
+      assert.equal(release.abi, 'arm64-v8a');
+      const fetched = await release.source.fetchManifest();
+      assert.equal(fetched.signatureValid, true);
+      assert.deepEqual(fetched.raw, manifest);
+      assert.equal(verified, 1);
+      assert.deepEqual(await release.source.fetchAsset(manifest.assets[1]), bytes);
+      assert.deepEqual(await release.installer.install({ name: 'x.apk', bytes, sha256: sha(1) }), { started: true });
+
+      // The assembled runtime drives the whole install flow.
+      const assembled = await prepareEngineInstall({
+        source: release.source,
+        context,
+        engineInstalled: false,
+        sha256: () => sha(1),
+      });
+      assert.equal(assembled.ok, true, assembled.ok ? '' : assembled.error);
+
+      // A failed signature check fails closed.
+      const badSig = createReleaseRuntime(feedValid.value, { ...env, verifyManifest: async () => false });
+      assert.equal((await badSig.source.fetchManifest()).signatureValid, false);
+
+      // A malformed document never reaches the verifier.
+      let calls = 0;
+      const malformed = createReleaseRuntime(feedValid.value, {
+        ...env,
+        fetchJson: async () => ({ payload: manifest }),
+        verifyManifest: async () => {
+          calls += 1;
+          return true;
+        },
+      });
+      assert.equal((await malformed.source.fetchManifest()).signatureValid, false);
+      assert.equal(calls, 0);
+
+      // Boot configuration installs the runtime and the platform can add the
+      // release feed later without losing the client.
+      resetTerminalRuntime();
+      assert.equal(getTerminalRuntime().engine, 'missing');
+      const bootClient = new LoopbackTerminalClient(new LoopbackEngine());
+      const booted = configureTerminalRuntime({ engine: 'ready', client: bootClient });
+      assert.equal(booted.ok, true);
+      assert.equal(getTerminalRuntime().engine, 'ready');
+      assert.equal(getTerminalRuntime().client, bootClient);
+      assert.equal(getTerminalRuntime().release, undefined);
+
+      const added = configureTerminalRelease({ config: feed, environment: env });
+      assert.equal(added.ok, true, added.ok ? '' : added.error);
+      assert.equal(getTerminalRuntime().client, bootClient);
+      assert.deepEqual(getTerminalRuntime().release?.trustedKeyIds, ['key-1']);
+      assert.equal(getTerminalRuntime().release?.abi, 'arm64-v8a');
+      assert.equal(getTerminalRuntime().release?.installedManifestVersion, 4);
+
+      const rejectedRelease = configureTerminalRelease({ config: { ...feed, trustedKeyIds: [] }, environment: env });
+      assert.equal(rejectedRelease.ok, false);
+      assert.equal(getTerminalRuntime().release?.trustedKeyIds.length, 1);
+
+      // Booting with a release config (and no client) assembles it too.
+      const bootWithRelease = configureTerminalRuntime({
+        engine: 'provisioning',
+        release: { config: feed, environment: env },
+      });
+      assert.equal(bootWithRelease.ok, true, bootWithRelease.ok ? '' : bootWithRelease.error);
+      assert.equal(getTerminalRuntime().engine, 'provisioning');
+      assert.equal(getTerminalRuntime().release?.trustedKeyIds.length, 1);
+
+      // A bad release config fails closed: the installed runtime is untouched.
+      const beforeBoot = getTerminalRuntime();
+      const badBoot = configureTerminalRuntime({
+        engine: 'failed',
+        release: { config: { ...feed, manifestUrl: 'http://example.com/r.json' }, environment: env },
+      });
+      assert.equal(badBoot.ok, false);
+      assert.equal(getTerminalRuntime(), beforeBoot);
+      resetTerminalRuntime();
+    }
+    assert.equal(validateReleaseFeedConfig({ ...feed, manifestUrl: 'http://example.com/r.json' }).ok, false);
+    assert.equal(validateReleaseFeedConfig({ ...feed, manifestUrl: 'https://user:pass@example.com/r.json' }).ok, false);
+    assert.equal(validateReleaseFeedConfig({ ...feed, trustedKeyIds: [] }).ok, false);
+    assert.equal(validateReleaseFeedConfig({ ...feed, trustedKeyIds: ['key-1', 'key-1'] }).ok, false);
+    assert.equal(validateReleaseFeedConfig({ ...feed, trustedKeyIds: ['bad key'] }).ok, false);
+    assert.equal(validateReleaseFeedConfig({ ...feed, trustedKeyIds: Array.from({ length: 9 }, (_, i) => `k${i}`) }).ok, false);
+    assert.equal(validateReleaseFeedConfig({ ...feed, installedManifestVersion: -1 }).ok, false);
+    assert.equal(validateReleaseFeedConfig({ ...feed, abi: 'x86 64' }).ok, false);
+    console.log('RELEASE-MANIFEST CHECKS OK');
+  }
+
+  // Release status: what Settings reports about the feed and engine state.
+  {
+    const empty = describeReleaseFeed({ engine: 'missing' });
+    assert.equal(empty.configured, false);
+    assert.deepEqual(empty.keyIds, []);
+    assert.equal(empty.host, undefined);
+    assert.equal(empty.engineLabel, 'Not installed');
+    assert.equal(empty.engineTone, 'warning');
+    assert.match(empty.summary, /no release feed/);
+    assert.deepEqual(empty.rows.map((row) => row.label), ['Engine', 'Release feed']);
+
+    const release = {
+      manifestUrl: 'https://github.com/smar/releases/latest/download/release.json',
+      source: {
+        fetchManifest: async () => ({ raw: {}, signatureValid: false }),
+        fetchAsset: async () => new Uint8Array(),
+      },
+      installer: { install: async () => ({ started: true }) },
+      installedManifestVersion: 4,
+      trustedKeyIds: ['key-1', 'key-2'],
+      abi: 'arm64-v8a',
+    };
+    const ready = describeReleaseFeed({ engine: 'ready', release });
+    assert.equal(ready.configured, true);
+    assert.equal(ready.host, 'github.com');
+    assert.deepEqual(ready.keyIds, ['key-1', 'key-2']);
+    assert.equal(ready.engineLabel, 'Connected');
+    assert.equal(ready.tone, 'ok');
+    assert.equal(ready.rows.find((row) => row.label === 'Manifest')?.value, 'v4');
+    assert.equal(ready.rows.find((row) => row.label === 'ABI')?.value, 'arm64-v8a');
+    assert.match(ready.summary, /github\.com/);
+    assert.match(ready.summary, /2 trusted keys/);
+
+    // Every engine state has a label and a known tone.
+    for (const status of ['missing', 'installing', 'provisioning', 'ready', 'repairing', 'failed'] as const) {
+      const view = describeReleaseFeed({ engine: status });
+      assert.equal(typeof view.engineLabel, 'string');
+      assert.equal(['ok', 'info', 'warning', 'error'].includes(view.engineTone), true);
+    }
+    assert.equal(describeReleaseFeed({ engine: 'failed' }).engineTone, 'error');
+
+    // An unparsable manifest URL is reported, never echoed in full.
+    const broken = describeReleaseFeed({ engine: 'ready', release: { ...release, manifestUrl: 'not a url' } });
+    assert.equal(broken.host, undefined);
+    assert.equal(broken.rows.find((row) => row.label === 'Release feed')?.value, 'Invalid address');
+    assert.equal(broken.summary.includes('not a url'), false);
+
+    // A zero accepted manifest reads as none, not v0.
+    const zero = describeReleaseFeed({ engine: 'ready', release: { ...release, installedManifestVersion: 0 } });
+    assert.equal(zero.rows.find((row) => row.label === 'Manifest')?.value, 'none accepted');
+    console.log('RELEASE-STATUS CHECKS OK');
+  }
+
+  // Release environment: https-only, bounded bodies, injected crypto/install.
+  {
+    assert.equal(safeReleaseUrl('https://example.com/r.json'), 'https://example.com/r.json');
+    assert.equal(safeReleaseUrl('http://example.com/r.json'), null);
+    assert.equal(safeReleaseUrl('https://user:pass@example.com/r.json'), null);
+    assert.equal(safeReleaseUrl('javascript:alert(1)'), null);
+    assert.equal(safeReleaseUrl(''), null);
+
+    const response = (body: string | ArrayBuffer, options: { status?: number; headers?: Record<string, string> } = {}) => {
+      const status = options.status ?? 200;
+      return {
+        ok: status >= 200 && status < 300,
+        status,
+        headers: { get: (name: string) => options.headers?.[name.toLowerCase()] ?? null },
+        text: async () => (typeof body === 'string' ? body : ''),
+        arrayBuffer: async () => (typeof body === 'string' ? new TextEncoder().encode(body).buffer : body),
+      };
+    };
+    const calls: string[] = [];
+    let next = response('{}');
+    const env = createReleaseEnvironment({
+      fetch: async (url) => {
+        calls.push(url);
+        return next;
+      },
+      verifyManifest: async (_payload, signature) => signature === 'good',
+      install: async () => ({ started: true }),
+      maxJsonBytes: 100,
+      maxAssetBytes: 10,
+      timeoutMs: 50,
+    });
+
+    next = response('{"a":1}', { headers: { 'content-length': '7' } });
+    assert.deepEqual(await env.fetchJson('https://example.com/r.json'), { a: 1 });
+    assert.equal(calls[0], 'https://example.com/r.json');
+
+    // Non-https is refused before any request is made.
+    const before = calls.length;
+    await assert.rejects(() => env.fetchJson('http://example.com/r.json'), /https/);
+    assert.equal(calls.length, before);
+
+    next = response('nope', { status: 404 });
+    await assert.rejects(() => env.fetchJson('https://example.com/r.json'), /404/);
+
+    next = response('{}', { headers: { 'content-length': '101' } });
+    await assert.rejects(() => env.fetchJson('https://example.com/r.json'), /too large/);
+
+    next = response('x'.repeat(101));
+    await assert.rejects(() => env.fetchJson('https://example.com/r.json'), /too large/);
+
+    next = response('not json');
+    await assert.rejects(() => env.fetchJson('https://example.com/r.json'), /valid JSON/);
+
+    next = response(new Uint8Array([1, 2, 3]).buffer);
+    assert.deepEqual([...(await env.fetchBytes('https://example.com/engine.apk'))], [1, 2, 3]);
+    next = response(new Uint8Array(11).buffer);
+    await assert.rejects(() => env.fetchBytes('https://example.com/engine.apk'), /too large/);
+
+    assert.equal(await env.verifyManifest({}, 'good'), true);
+    assert.equal(await env.verifyManifest({}, 'bad'), false);
+    assert.deepEqual(await env.install({ name: 'x.apk', bytes: new Uint8Array(), sha256: 'a'.repeat(64) }), {
+      started: true,
+    });
+
+    // A request that never answers is aborted and reported as a timeout.
+    const slow = createReleaseEnvironment({
+      fetch: (_url, init) =>
+        new Promise((_resolve, reject) => {
+          init?.signal?.addEventListener('abort', () => reject(new Error('aborted')));
+        }),
+      verifyManifest: async () => true,
+      install: async () => ({ started: true }),
+      timeoutMs: 5,
+    });
+    await assert.rejects(() => slow.fetchJson('https://example.com/r.json'), /timed out/);
+    console.log('RELEASE-ENVIRONMENT CHECKS OK');
+  }
+
+  // Audit entries are durable, rotated, bounded, and redacted.
+  {
+    class SegmentStore {
+      segments = new Map<number, string>();
+      async read(segment: number): Promise<string | null> {
+        return this.segments.get(segment) ?? null;
+      }
+      async write(segment: number, text: string): Promise<void> {
+        this.segments.set(segment, text);
+      }
+      async remove(segment: number): Promise<void> {
+        this.segments.delete(segment);
+      }
+    }
+
+    const store = new SegmentStore();
+    let clock = 1_700_000_000_000;
+    const log = new AuditLog(store, { now: () => clock, maxBytes: 400, maxSegments: 3 });
+
+    assert.equal(
+      (
+        await log.append({
+          actor: 'You',
+          action: 'terminal.shell-access',
+          summary: 'Shell access enabled for Senku',
+          correlationId: 'turn-1',
+        })
+      ).ok,
+      true,
+    );
+    const read = await log.entries();
+    assert.equal(read.entries.length, 1);
+    assert.equal(read.entries[0].correlationId, 'turn-1');
+    assert.equal(read.entries[0].action, 'terminal.shell-access');
+
+    // Secrets never reach the log.
+    await log.append({
+      actor: 'Senku',
+      action: 'terminal.command',
+      summary: 'curl -H "Authorization: Bearer abc123" https://x?token=sekret sk-abcdefghijklmnop',
+    });
+    const redacted = (await log.entries()).entries[0].summary;
+    assert.ok(
+      !redacted.includes('abc123') && !redacted.includes('sekret') && !redacted.includes('sk-abcdefghijklmnop'),
+      redacted,
+    );
+    assert.equal(redactSecrets('password=hunter2').includes('hunter2'), false);
+
+    // A custom hook is applied instead of the default.
+    const custom = new AuditLog(new SegmentStore(), {
+      now: () => clock,
+      redact: (text) => text.replace(/email/g, '[e]'),
+    });
+    await custom.append({ actor: 'You', action: 'test.action', summary: 'email sent' });
+    assert.equal((await custom.entries()).entries[0].summary, '[e] sent');
+
+    // Invalid entries are refused.
+    assert.equal((await log.append({ actor: '', action: 'x.y', summary: 'no actor' })).ok, false);
+    assert.equal((await log.append({ actor: 'You', action: 'Bad Action', summary: 'x' })).ok, false);
+    assert.equal((await log.append({ actor: 'You', action: 'x.y', summary: 'x', correlationId: 'bad id!' })).ok, false);
+
+    // Rotation keeps at most maxSegments, newest first, and every segment within the cap.
+    for (let index = 0; index < 30; index += 1) {
+      clock += 1;
+      await log.append({ actor: 'You', action: 'terminal.command', summary: `command ${index} ${'x'.repeat(60)}` });
+    }
+    assert.equal(await log.segments(), 3);
+    for (const [segment, text] of store.segments) {
+      assert.ok(text.length <= 400, `segment ${segment} is ${text.length} bytes`);
+    }
+    const recent = await log.entries(5);
+    assert.equal(recent.entries.length, 5);
+    assert.ok(recent.entries[0].summary.includes('command 29'), 'newest first');
+    assert.ok(
+      !(await log.entries(100)).entries.some((entry) => entry.summary.includes('command 0 ')),
+      'oldest entries are dropped',
+    );
+
+    // Malformed lines are skipped and counted.
+    const damaged = new SegmentStore();
+    damaged.segments.set(
+      0,
+      `${JSON.stringify({ at: 1, actor: 'You', action: 'a.b', summary: 'good' })}\nnot json\n{"at":0}\n`,
+    );
+    const damagedRead = await new AuditLog(damaged, { now: () => clock }).entries();
+    assert.equal(damagedRead.entries.length, 1);
+    assert.equal(damagedRead.discarded, 2);
+
+    // The file adapter persists across instances (durable, outside the snapshot).
+    const first = new AuditLog(auditFileStore('file:///stub/audit'), { now: () => clock });
+    await first.append({ actor: 'You', action: 'engine.install', summary: 'Engine installed' });
+    const durable = await new AuditLog(auditFileStore('file:///stub/audit'), { now: () => clock }).entries();
+    assert.equal(durable.entries.length, 1);
+    assert.equal(durable.entries[0].summary, 'Engine installed');
+    console.log('AUDIT-LOG CHECKS OK');
+  }
+
+  // Typed audit helpers write one consistent entry per event.
+  {
+    const segments = new Map<number, string>();
+    const store = {
+      read: async (segment: number) => segments.get(segment) ?? null,
+      write: async (segment: number, text: string) => {
+        segments.set(segment, text);
+      },
+      remove: async (segment: number) => {
+        segments.delete(segment);
+      },
+    };
+    const log = new AuditLog(store, { now: () => 1_700_000_000_000 });
+    const fakeSha = (char: string) => char.repeat(64);
+    await recordShellAccess(log, { agentName: 'Senku', enabled: true, correlationId: 'ui-1' });
+    await recordInboxSend(log, { batchId: 'b1', files: 2, bytes: 120, correlationId: 'turn-1' });
+    await recordOutboxImport(log, { batchId: 'b2', imported: 1, skipped: 1, failed: 0, correlationId: 'turn-2' });
+    await recordOverwrite(log, {
+      path: 'general/imports/a.csv',
+      existingSha: fakeSha('a'),
+      newSha: fakeSha('b'),
+      correlationId: 'turn-3',
+    });
+    const read = await log.entries();
+    assert.equal(read.entries.length, 4);
+    assert.equal(read.entries[0].action, 'terminal.overwrite');
+    assert.equal(read.entries[0].correlationId, 'turn-3');
+    assert.ok(
+      read.entries[0].summary.includes('aaaaaaaaaaaa') && read.entries[0].summary.includes('bbbbbbbbbbbb'),
+      'hash prefixes identify the old and new content',
+    );
+    assert.ok(read.entries.some((entry) => entry.action === 'terminal.shell-access' && entry.summary.includes('enabled')));
+    assert.ok(read.entries.some((entry) => entry.action === 'terminal.inbox-send' && entry.summary.includes('b1')));
+    assert.ok(read.entries.some((entry) => entry.action === 'terminal.outbox-import' && entry.summary.includes('1 imported')));
+    assert.match(uiCorrelation(), /^ui-[a-z0-9]+$/);
+    console.log('AUDIT-SERVICE CHECKS OK');
+  }
+
+  // Engine setup states map to explicit actions, never dead buttons.
+  {
+    const base = { enabled: true, powerBuild: true, engine: 'missing' as const };
+    assert.equal(buildEngineSetup({ ...base, powerBuild: false }).visible, false);
+    assert.equal(buildEngineSetup({ ...base, enabled: false }).visible, false);
+
+    const missing = buildEngineSetup(base);
+    assert.equal(missing.status, 'not-installed');
+    assert.deepEqual(missing.card?.actions.map((action) => action.id), ['install']);
+
+    for (const engine of ['installing', 'provisioning'] as const) {
+      assert.equal(buildEngineSetup({ ...base, engine }).card?.actions.length, 0);
+    }
+    assert.equal(buildEngineSetup({ ...base, engine: 'repairing' }).card?.actions[0].id, 'retry');
+
+    const failed = buildEngineSetup({ ...base, engine: 'failed', detail: 'Disk full' });
+    assert.equal(failed.status, 'failed');
+    assert.match(failed.card?.body ?? '', /Disk full/);
+    assert.deepEqual(failed.card?.actions.map((action) => action.id), ['retry', 'repair', 'reset']);
+    const noDestructive = buildEngineSetup({ ...base, engine: 'failed', capabilities: { repair: false, reset: false } });
+    assert.deepEqual(noDestructive.card?.actions.map((action) => action.id), ['retry']);
+
+    // A blocked activation wins over everything else.
+    const blocked = buildEngineSetup({
+      ...base,
+      engine: 'ready',
+      runningSessions: 2,
+      recovery: { action: 'blocked-activation', state: 'activating', gcPaths: [], note: 'Stop sessions.' },
+    });
+    assert.equal(blocked.status, 'blocked');
+    assert.deepEqual(blocked.card?.actions.map((action) => action.id), ['stop-sessions']);
+
+    // Ready states: update available, clean, and a journal asking for a retry.
+    const update = buildEngineSetup({ ...base, engine: 'ready', release: { manifestVersion: 6, installedManifestVersion: 5 } });
+    assert.equal(update.status, 'updating');
+    assert.equal(update.card?.actions[0].id, 'update');
+    const clean = buildEngineSetup({ ...base, engine: 'ready' });
+    assert.equal(clean.status, 'ready');
+    assert.equal(clean.card, undefined);
+    const retry = buildEngineSetup({
+      ...base,
+      engine: 'ready',
+      recovery: { action: 'offer-retry', state: 'failed', gcPaths: [], note: 'Interrupted.' },
+    });
+    assert.equal(retry.status, 'failed');
+    assert.ok(retry.card?.actions.some((action) => action.id === 'retry'));
+
+    // Storage pressure is reported in every state.
+    assert.match(buildEngineSetup({ ...base, storage: { level: 'over' } }).warning ?? '', /over the terminal budget/);
+    assert.match(buildEngineSetup({ ...base, storage: { level: 'warning' } }).warning ?? '', /75%/);
+    assert.equal(buildEngineSetup({ ...base, storage: { level: 'ok' } }).warning, undefined);
+    console.log('ENGINE-SETUP CHECKS OK');
+  }
+
+  // Text stored on disk pages through a bounded window and stays out of the snapshot.
+  {
+    const diskState = createSeedState();
+    const senku = diskState.agents.find((item) => item.id === 'builder')!;
+    const body = `id,item,amount\n${Array.from({ length: 400 }, (_, i) => `tx-${String(i).padStart(3, '0')},coffee,${100 + i}\n`).join('')}`;
+    const bytes = new TextEncoder().encode(body);
+    const uri = 'file:///stub/workspace/statement.csv';
+    File.contents.set(uri, bytes);
+    diskState.files.push({
+      id: 'disk-statement',
+      name: 'statement.csv',
+      path: 'general/statement.csv',
+      owner: 'Senku',
+      agent: null,
+      cover: 'doc',
+      rows: [],
+      notes: '',
+      updatedAt: Date.now(),
+      binary: true,
+      textOnDisk: true,
+      uri,
+      mime: 'text/csv',
+      size: bytes.length,
+    });
+    const diskRunner = createToolRunner({
+      state: diskState,
+      agent: senku,
+      allowWrites: false,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+
+    const first = await diskRunner.run({
+      id: 'disk-1',
+      name: 'read_workspace_file',
+      arguments: JSON.stringify({ name: 'general/statement.csv', limit: 60 }),
+    });
+    assert.equal(first.step.ok, true, first.content);
+    assert.match(first.content, /bytes 0-60 of/);
+    assert.match(first.content, /id,item,amount/);
+    const next = Number(first.content.match(/offset=(\d+)/)?.[1]);
+    assert.ok(next > 0 && next < bytes.length, 'footer offers the next page');
+    const second = await diskRunner.run({
+      id: 'disk-2',
+      name: 'read_workspace_file',
+      arguments: JSON.stringify({ name: 'general/statement.csv', offset: next, limit: 60 }),
+    });
+    assert.equal(second.step.ok, true, second.content);
+    assert.match(second.content, new RegExp(`bytes ${next}-`));
+    assert.ok(!second.content.includes('id,item,amount'), 'second page does not repeat the first');
+
+    const found = await diskRunner.run({
+      id: 'disk-3',
+      name: 'search_workspace',
+      arguments: JSON.stringify({ query: 'tx-250' }),
+    });
+    assert.match(found.content, /statement\.csv: tx-250/);
+
+    const entry = fileAtPath(diskState, 'general/statement.csv')!;
+    assert.equal(entry.notes, '', 'text never enters the snapshot');
+    assert.ok((entry.size ?? 0) > 0);
+
+    // A restored entry whose file is missing fails honestly instead of guessing.
+    entry.uri = undefined;
+    const missing = await diskRunner.run({
+      id: 'disk-4',
+      name: 'read_workspace_file',
+      arguments: JSON.stringify({ name: 'general/statement.csv' }),
+    });
+    assert.equal(missing.step.ok, false);
+    assert.match(missing.content, /no text bytes on this device/);
+    console.log('TEXT-ON-DISK CHECKS OK');
+  }
+
+  // UTF-8 windows never split a character silently.
+  {
+    const bytes = new TextEncoder().encode('a😀bé');
+    const source = {
+      size: bytes.length,
+      read: async (offset: number, length: number) => bytes.slice(offset, offset + length),
+    };
+    const whole = await readTextWindow(source, 0, 64);
+    assert.equal(whole.text, 'a😀bé');
+    assert.equal(whole.next, null);
+    // Start inside the emoji: leading continuations are dropped, not decoded.
+    const mid = await readTextWindow(source, 3, 8);
+    assert.ok(!mid.text.startsWith('\uFFFD'), 'no replacement char at the start');
+    assert.ok(mid.text.startsWith('b'));
+    // End in the middle of é: the incomplete tail is withheld and offered next.
+    const cut = await readTextWindow(source, 4, 3);
+    assert.ok(!cut.text.includes('é'));
+    assert.ok(cut.next !== null && cut.next > 4, 'progress guaranteed');
+    const past = await readTextWindow(source, 999, 10);
+    assert.equal(past.text, '');
+    assert.equal(past.next, null);
+    console.log('UTF-8 WINDOW CHECKS OK');
   }
 
   // Clearing memory deletes only files owned by that agent.

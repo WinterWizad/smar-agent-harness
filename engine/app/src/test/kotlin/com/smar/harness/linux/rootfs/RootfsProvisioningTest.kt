@@ -1,0 +1,371 @@
+package com.smar.harness.linux.rootfs
+
+import com.smar.harness.linux.contract.FileLedgerStore
+import com.smar.harness.linux.contract.JournalStore
+import com.smar.harness.linux.contract.ProvisioningJournal
+import com.smar.harness.linux.contract.ReservationLedger
+import com.smar.harness.linux.contract.RootfsRef
+import java.io.ByteArrayOutputStream
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.zip.GZIPOutputStream
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Assume
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+
+/** Minimal ustar writer for test archives. */
+private class Tar {
+  private val out = ByteArrayOutputStream()
+
+  private fun header(name: String, size: Long, type: Char, link: String): ByteArray {
+    val block = ByteArray(512)
+    fun put(text: String, offset: Int, length: Int) {
+      val bytes = text.toByteArray(Charsets.UTF_8)
+      System.arraycopy(bytes, 0, block, offset, minOf(bytes.size, length))
+    }
+    put(name, 0, 100)
+    put("0000644", 100, 8)
+    put("0000000", 108, 8)
+    put("0000000", 116, 8)
+    put(size.toString(8).padStart(11, '0'), 124, 12)
+    put("00000000000", 136, 12)
+    block[156] = type.code.toByte()
+    put(link, 157, 100)
+    put("ustar", 257, 6)
+    put("00", 263, 2)
+    for (index in 148 until 156) block[index] = ' '.code.toByte()
+    var sum = 0
+    for (byte in block) sum += byte.toInt() and 0xff
+    put(sum.toString(8).padStart(6, '0'), 148, 6)
+    block[154] = 0
+    block[155] = ' '.code.toByte()
+    return block
+  }
+
+  private fun padding(size: Int): Int = if (size % 512 == 0) 0 else 512 - (size % 512)
+
+  fun file(name: String, data: ByteArray): Tar {
+    out.write(header(name, data.size.toLong(), '0', ""))
+    out.write(data)
+    out.write(ByteArray(padding(data.size)))
+    return this
+  }
+
+  fun dir(name: String): Tar {
+    out.write(header(name, 0, '5', ""))
+    return this
+  }
+
+  fun symlink(name: String, target: String): Tar {
+    out.write(header(name, 0, '2', target))
+    return this
+  }
+
+  fun raw(name: String, type: Char, data: ByteArray = ByteArray(0)): Tar {
+    out.write(header(name, data.size.toLong(), type, ""))
+    out.write(data)
+    out.write(ByteArray(padding(data.size)))
+    return this
+  }
+
+  fun bytes(): ByteArray = out.toByteArray()
+
+  fun writeGz(path: Path): Path {
+    GZIPOutputStream(Files.newOutputStream(path)).use {
+      it.write(out.toByteArray())
+      it.write(ByteArray(1024))
+    }
+    return path
+  }
+}
+
+class ArchiveExtractorTest {
+  @get:Rule
+  val folder = TemporaryFolder()
+
+  private fun archive(name: String = "rootfs.tar.gz"): Path = folder.newFile(name).toPath()
+
+  @Test
+  fun `extracts regular files and directories`() {
+    val root = folder.newFolder("root").toPath()
+    val source = archive()
+    Tar()
+      .dir("etc")
+      .file("etc/hostname", "smar\n".toByteArray())
+      .dir("usr")
+      .dir("usr/bin")
+      .file("usr/bin/tool", byteArrayOf(1, 2, 3))
+      .writeGz(source)
+
+    val result = ArchiveExtractor.extractGzipTar(source, root)
+    assertTrue(result is ExtractResult.Ok)
+    assertEquals("smar\n", String(Files.readAllBytes(root.resolve("etc/hostname"))))
+    assertArrayEquals(byteArrayOf(1, 2, 3), Files.readAllBytes(root.resolve("usr/bin/tool")))
+    assertTrue(Files.isDirectory(root.resolve("usr/bin")))
+  }
+
+  @Test
+  fun `entries cannot escape the root`() {
+    val parent = folder.newFolder("sandbox").toPath()
+    val root = Files.createDirectories(parent.resolve("root"))
+    val relative = archive("relative.tar.gz")
+    Tar().file("../evil.txt", "x".toByteArray()).writeGz(relative)
+    assertTrue(ArchiveExtractor.extractGzipTar(relative, root) is ExtractResult.Error)
+    assertFalse(Files.exists(parent.resolve("evil.txt")))
+
+    val absolute = archive("absolute.tar.gz")
+    Tar().file("/etc/passwd", "x".toByteArray()).writeGz(absolute)
+    assertTrue(ArchiveExtractor.extractGzipTar(absolute, root) is ExtractResult.Error)
+  }
+
+  @Test
+  fun `symlinks cannot escape`() {
+    val root = folder.newFolder("linkroot").toPath()
+    val source = archive("link.tar.gz")
+    Tar().symlink("escape", "../../etc").writeGz(source)
+    assertTrue(ArchiveExtractor.extractGzipTar(source, root) is ExtractResult.Error)
+  }
+
+  @Test
+  fun `entries cannot write through a symlink`() {
+    Assume.assumeFalse(System.getProperty("os.name").startsWith("Windows"))
+    val root = folder.newFolder("through").toPath()
+    val source = archive("through.tar.gz")
+    Tar().dir("real").symlink("link", "real").file("link/x.txt", "x".toByteArray()).writeGz(source)
+    assertTrue(ArchiveExtractor.extractGzipTar(source, root) is ExtractResult.Error)
+  }
+
+  @Test
+  fun `relative symlinks inside the root are kept`() {
+    Assume.assumeFalse(System.getProperty("os.name").startsWith("Windows"))
+    val root = folder.newFolder("inside").toPath()
+    val source = archive("inside.tar.gz")
+    Tar().dir("usr/bin").symlink("bin", "usr/bin").writeGz(source)
+    assertTrue(ArchiveExtractor.extractGzipTar(source, root) is ExtractResult.Ok)
+    assertTrue(Files.isSymbolicLink(root.resolve("bin")))
+  }
+
+  @Test
+  fun `device nodes are refused`() {
+    val root = folder.newFolder("dev").toPath()
+    val source = archive("dev.tar.gz")
+    Tar().raw("dev/null", '3').writeGz(source)
+    assertTrue(ArchiveExtractor.extractGzipTar(source, root) is ExtractResult.Error)
+  }
+
+  @Test
+  fun `entry, byte and file budgets are enforced`() {
+    val root = folder.newFolder("budget").toPath()
+    val many = archive("many.tar.gz")
+    Tar().file("a", ByteArray(1)).file("b", ByteArray(1)).writeGz(many)
+    assertTrue(ArchiveExtractor.extractGzipTar(many, root, ExtractLimits(maxEntries = 1)) is ExtractResult.Error)
+
+    val big = archive("big.tar.gz")
+    Tar().file("a", ByteArray(100)).writeGz(big)
+    assertTrue(ArchiveExtractor.extractGzipTar(big, root, ExtractLimits(maxFileBytes = 10)) is ExtractResult.Error)
+    assertTrue(ArchiveExtractor.extractGzipTar(big, root, ExtractLimits(maxBytes = 10)) is ExtractResult.Error)
+  }
+
+  @Test
+  fun `truncated archives fail`() {
+    val root = folder.newFolder("trunc").toPath()
+    val source = archive("trunc.tar.gz")
+    val full = Tar().file("a.txt", ByteArray(1000) { 1 }).bytes()
+    GZIPOutputStream(Files.newOutputStream(source)).use { it.write(full.copyOfRange(0, 512 + 100)) }
+    assertTrue(ArchiveExtractor.extractGzipTar(source, root) is ExtractResult.Error)
+  }
+}
+
+class RootfsProvisionerTest {
+  @get:Rule
+  val folder = TemporaryFolder()
+
+  private class MemoryStore : JournalStore {
+    var text: String? = null
+    override fun read(): String? = text
+    override fun write(text: String) {
+      this.text = text
+    }
+  }
+
+  private fun journal(): ProvisioningJournal = ProvisioningJournal.load(MemoryStore(), "e1")
+
+  private fun archive(base: Path, name: String = "rootfs.tar.gz"): Path =
+    Tar().dir("etc").file("etc/hostname", "smar\n".toByteArray()).writeGz(base.resolve(name))
+
+  @Test
+  fun `a verified archive is extracted and activated`() {
+    val journal = journal()
+    val provisioner = RootfsProvisioner(journal)
+    val base = folder.newFolder("prov").toPath()
+    val source = archive(base)
+    val target = RootfsRef("1.0", 1, base.resolve("rootfs/1.0").toString())
+
+    val result = provisioner.provision(
+      ProvisionInput("job-1", source, sha256OfFile(source), target, base.resolve("rootfs/1.0"), base.resolve("staging")),
+    )
+    assertTrue("$result", result is ProvisionResult.Ok)
+    assertEquals("ready", journal.stateName().name)
+    assertEquals("1.0", journal.activeRootfs()?.version)
+    assertEquals("smar\n", String(Files.readAllBytes(base.resolve("rootfs/1.0/etc/hostname"))))
+    assertFalse(Files.exists(base.resolve("staging")))
+  }
+
+  @Test
+  fun `a checksum mismatch provisions nothing`() {
+    val journal = journal()
+    val base = folder.newFolder("bad").toPath()
+    val source = archive(base)
+    val target = RootfsRef("1.0", 1, base.resolve("rootfs/1.0").toString())
+
+    val result = RootfsProvisioner(journal).provision(
+      ProvisionInput("job-1", source, "0".repeat(64), target, base.resolve("rootfs/1.0"), base.resolve("staging")),
+    )
+    assertTrue(result is ProvisionResult.Error && result.code == "CHECKSUM_MISMATCH")
+    assertEquals("idle", journal.stateName().name)
+    assertFalse(Files.exists(base.resolve("rootfs/1.0")))
+  }
+
+  @Test
+  fun `activation waits for running sessions and keeps the staging tree`() {
+    val journal = journal()
+    val base = folder.newFolder("busy").toPath()
+    val source = archive(base)
+    val target = RootfsRef("1.0", 1, base.resolve("rootfs/1.0").toString())
+
+    val result = RootfsProvisioner(journal).provision(
+      ProvisionInput("job-1", source, sha256OfFile(source), target, base.resolve("rootfs/1.0"), base.resolve("staging"), runningSessions = 2),
+    )
+    assertTrue("$result", result is ProvisionResult.Error && result.code == "SESSIONS_RUNNING")
+    assertEquals("extracting", journal.stateName().name)
+    assertTrue("staging kept", Files.exists(base.resolve("staging")))
+    assertFalse(Files.exists(base.resolve("rootfs/1.0")))
+  }
+
+  private fun ledger(base: Path, budget: Long = 4_096): Pair<ReservationLedger, Path> {
+    val file = base.resolve("state/storage-ledger.json")
+    return ReservationLedger.load(FileLedgerStore(file), "e1", softBudgetBytes = budget, now = { 1L }) to file
+  }
+
+  @Test
+  fun `a successful provision commits the extracted size`() {
+    val journal = journal()
+    val base = folder.newFolder("ledger-ok").toPath()
+    val source = archive(base)
+    val target = RootfsRef("1.0", 1, base.resolve("rootfs/1.0").toString())
+    val (ledger, ledgerFile) = ledger(base)
+
+    val result = RootfsProvisioner(journal, ledger).provision(
+      ProvisionInput(
+        "job-1", source, sha256OfFile(source), target, base.resolve("rootfs/1.0"), base.resolve("staging"),
+        limits = ExtractLimits(maxBytes = 1_024),
+      ),
+    )
+    assertTrue("$result", result is ProvisionResult.Ok)
+    assertEquals(0L, ledger.reservedBytes())
+    assertEquals(treeSize(base.resolve("rootfs/1.0")), ledger.usedBytes())
+
+    // The committed bytes survive a process restart (a new epoch).
+    val reopened = ReservationLedger.load(FileLedgerStore(ledgerFile), "e2", softBudgetBytes = 4_096, now = { 1L })
+    assertEquals(ledger.usedBytes(), reopened.usedBytes())
+  }
+
+  @Test
+  fun `a full storage budget refuses to start`() {
+    val journal = journal()
+    val base = folder.newFolder("ledger-budget").toPath()
+    val source = archive(base)
+    val target = RootfsRef("1.0", 1, base.resolve("rootfs/1.0").toString())
+    val (ledger, _) = ledger(base, budget = 100)
+
+    val result = RootfsProvisioner(journal, ledger).provision(
+      ProvisionInput(
+        "job-1", source, sha256OfFile(source), target, base.resolve("rootfs/1.0"), base.resolve("staging"),
+        limits = ExtractLimits(maxBytes = 1_024),
+      ),
+    )
+    assertTrue("$result", result is ProvisionResult.Error && result.code == "BUDGET")
+    assertEquals("idle", journal.stateName().name)
+    assertFalse(Files.exists(base.resolve("rootfs/1.0")))
+    assertEquals(0L, ledger.reservedBytes())
+  }
+
+  @Test
+  fun `a checksum mismatch reserves nothing`() {
+    val base = folder.newFolder("ledger-sum").toPath()
+    val source = archive(base)
+    val target = RootfsRef("1.0", 1, base.resolve("rootfs/1.0").toString())
+    val (ledger, ledgerFile) = ledger(base)
+
+    val result = RootfsProvisioner(journal(), ledger).provision(
+      ProvisionInput("job-1", source, "0".repeat(64), target, base.resolve("rootfs/1.0"), base.resolve("staging")),
+    )
+    assertTrue(result is ProvisionResult.Error && result.code == "CHECKSUM_MISMATCH")
+    assertEquals(0L, ledger.reservedBytes())
+    assertEquals(0L, ledger.usedBytes())
+    assertFalse(Files.exists(ledgerFile))
+  }
+
+  @Test
+  fun `a failed extraction releases the reservation`() {
+    val base = folder.newFolder("ledger-extract").toPath()
+    val source = base.resolve("garbage.tar.gz")
+    Files.write(source, byteArrayOf(1, 2, 3, 4))
+    val target = RootfsRef("1.0", 1, base.resolve("rootfs/1.0").toString())
+    val (ledger, _) = ledger(base)
+
+    val result = RootfsProvisioner(journal(), ledger).provision(
+      ProvisionInput(
+        "job-1", source, sha256OfFile(source), target, base.resolve("rootfs/1.0"), base.resolve("staging"),
+        limits = ExtractLimits(maxBytes = 1_024),
+      ),
+    )
+    assertTrue(result is ProvisionResult.Error && result.code == "EXTRACT_FAILED")
+    assertEquals(0L, ledger.reservedBytes())
+    assertEquals(0L, ledger.usedBytes())
+  }
+
+  @Test
+  fun `bytes kept for a later activation stay committed`() {
+    val base = folder.newFolder("ledger-busy").toPath()
+    val source = archive(base)
+    val target = RootfsRef("1.0", 1, base.resolve("rootfs/1.0").toString())
+    val (ledger, _) = ledger(base)
+
+    val result = RootfsProvisioner(journal(), ledger).provision(
+      ProvisionInput(
+        "job-1", source, sha256OfFile(source), target, base.resolve("rootfs/1.0"), base.resolve("staging"),
+        runningSessions = 2,
+        limits = ExtractLimits(maxBytes = 1_024),
+      ),
+    )
+    assertTrue("$result", result is ProvisionResult.Error && result.code == "SESSIONS_RUNNING")
+    assertTrue(Files.exists(base.resolve("staging")))
+    assertEquals(0L, ledger.reservedBytes())
+    assertEquals(treeSize(base.resolve("staging")), ledger.usedBytes())
+  }
+
+  @Test
+  fun `a corrupt archive fails cleanly`() {
+    val journal = journal()
+    val base = folder.newFolder("corrupt").toPath()
+    val source = base.resolve("garbage.tar.gz")
+    Files.write(source, byteArrayOf(1, 2, 3, 4))
+    val target = RootfsRef("1.0", 1, base.resolve("rootfs/1.0").toString())
+
+    val result = RootfsProvisioner(journal).provision(
+      ProvisionInput("job-1", source, sha256OfFile(source), target, base.resolve("rootfs/1.0"), base.resolve("staging")),
+    )
+    assertTrue(result is ProvisionResult.Error && result.code == "EXTRACT_FAILED")
+    assertEquals("failed", journal.stateName().name)
+    assertFalse(Files.exists(base.resolve("staging")))
+    assertFalse(Files.exists(base.resolve("rootfs/1.0")))
+  }
+}
+
+

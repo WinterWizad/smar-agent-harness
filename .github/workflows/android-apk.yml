@@ -7,8 +7,22 @@ name: android-apk
 
 on:
   workflow_dispatch:
+    inputs:
+      power:
+        description: 'Build the Power flavor (Linux terminal + engine)'
+        type: boolean
+        default: false
+      signing:
+        description: 'APK signing key (debug matches already-installed apps)'
+        type: choice
+        options: [release, debug]
+        default: release
   push:
     tags: ['v*']
+
+env:
+  # Normal builds are unchanged; the Power flavor is opt-in.
+  EXPO_PUBLIC_SMAR_POWER: ${{ inputs.power && '1' || '0' }}
 
 permissions:
   contents: read
@@ -55,7 +69,12 @@ jobs:
       - name: Generate native project
         run: npx expo prebuild --platform android --no-install
 
+      - name: Use the SMAR debug key (matches installed apps)
+        if: ${{ inputs.signing == 'debug' }}
+        run: cp signing/debug.keystore android/app/debug.keystore
+
       - name: Sign release with the SMAR keystore
+        if: ${{ inputs.signing != 'debug' }}
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -77,7 +96,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: smar-release-apk
+          name: smar-${{ inputs.power && 'power' || 'release' }}-apk
           path: mobile/android/app/build/outputs/apk/release/*.apk
           if-no-files-found: error
           retention-days: 30
@@ -86,3 +105,51 @@ jobs:
         run: |
           APK=$(ls android/app/build/outputs/apk/release/*.apk)
           echo "Built $APK ($(du -h "$APK" | cut -f1))" >> "$GITHUB_STEP_SUMMARY"
+          echo "Flavor: ${EXPO_PUBLIC_SMAR_POWER:-0} (1 = Power build)" >> "$GITHUB_STEP_SUMMARY"
+
+  # The engine is a separate Android package; it is built here too so one
+  # runner produces a matching Power + Engine pair.
+  engine:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        working-directory: engine
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Android SDK packages
+        run: |
+          SDKMANAGER="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" "platforms;android-36" "platforms;android-37.0" \
+            "build-tools;36.0.0" "build-tools;37.0.0" \
+            "ndk;27.1.12297006" "cmake;3.22.1" > /dev/null
+
+      # Same key as the installed Power/Engine apps, so updates keep working.
+      - name: Use the SMAR debug key (matches installed apps)
+        run: |
+          mkdir -p "$HOME/.android"
+          cp ../mobile/signing/debug.keystore "$HOME/.android/debug.keystore"
+
+      - name: Tune Gradle memory for the runner
+        run: sed -i 's/^org.gradle.jvmargs=.*/org.gradle.jvmargs=-Xmx6g -XX:MaxMetaspaceSize=1536m/' gradle.properties
+
+      - name: Build and test engine
+        run: |
+          chmod +x gradlew
+          ./gradlew :app:testDebugUnitTest :app:assembleDebug --no-daemon
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: smar-engine-apk
+          path: engine/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 30

@@ -528,6 +528,9 @@ export default function ChatScreen() {
               suggestSave: () => {},
             });
             let subText = '';
+            // A delegated run is bounded: one agent, one task, three minutes.
+            const subController = new AbortController();
+            const subTimer = setTimeout(() => subController.abort(), 180_000);
             try {
               subText = await streamReply({
                 state: working!,
@@ -537,14 +540,20 @@ export default function ChatScreen() {
                   { id: uid('msg'), from: 'me', kind: 'text', text: task, at: Date.now(), sessionId },
                 ],
                 tools: subRunner,
+                signal: subController.signal,
                 onDelta: () => {},
               });
             } catch (caught) {
-              const message = (caught as Error)?.message ?? 'Delegation failed.';
+              const message =
+                (caught as Error)?.name === 'AbortError'
+                  ? 'the delegated run took longer than 3 minutes and was stopped'
+                  : ((caught as Error)?.message ?? 'Delegation failed.');
               return {
                 content: `Delegation to ${target.name} failed: ${message}`,
                 step: { name: 'delegate_task', label: `${target.name} failed`, ok: false },
               };
+            } finally {
+              clearTimeout(subTimer);
             }
             const summary = (subText || '').trim().slice(0, 1200);
             update((draft) => {

@@ -40,6 +40,11 @@ export interface Agent {
   readFolders?: string[];
   /** False when the agent spec had no Photo input capability. Undefined = allowed (old snapshots). */
   photoInput?: boolean;
+  /**
+   * May use the Linux terminal tools (see lib/terminalState). Undefined on old
+   * snapshots; normalization defaults Senku to true and everyone else to false.
+   */
+  terminalAccess?: boolean;
   /** Seed/demo agent that can be removed with "Clear demo data". */
   demo?: boolean;
   createdAt: number;
@@ -56,6 +61,20 @@ export interface WorkspaceFile {
   uri?: string;
   size?: number;
   binary?: boolean;
+  /**
+   * Text stored on disk instead of in `notes`/`rows` (a binary entry with a
+   * textual MIME type). Read only through the bounded `read_workspace_file`
+   * path; never loaded wholesale into the snapshot. The bytes are device-local
+   * like any binary file (backups keep metadata only).
+   */
+  textOnDisk?: boolean;
+  /**
+   * Content hash of a disk-backed entry (binary or text-on-disk), used to
+   * reconcile a crashed import. Text entries do not store it: their hash is
+   * derived from the current content, so an edit can never look like the
+   * original import.
+   */
+  sha256?: string;
   owner: string;
   agent: string | null;
   cover: string;
@@ -228,6 +247,18 @@ export interface Settings {
   energy: EnergyHue;
   agentModels: Record<string, string>;
   customModels: string[];
+  /** Power-only Linux terminal feature. Off hides the Terminal/Browser UI. */
+  terminalEnabled: boolean;
+  /** Soft storage budget for the Linux environment, in MB. */
+  terminalStorageBudgetMB: number;
+  /** Concurrent shell sessions allowed (engine caps at LIMITS.maxSessions). */
+  terminalMaxSessions: number;
+  /** Agents may drive the in-app browser. */
+  terminalBrowserAutomation: boolean;
+  /** Keep browser cookies/profile between browser sessions. */
+  terminalBrowserProfile: boolean;
+  /** Prompt when a Linux engine update is available. */
+  terminalEngineAutoUpdatePrompt: boolean;
 }
 
 /** One cached tool advertised by an MCP server (tools/list). */

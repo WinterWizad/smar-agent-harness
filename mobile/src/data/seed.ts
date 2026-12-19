@@ -1,7 +1,7 @@
 import { DEFAULT_BASE_URL, DEFAULT_MODEL, DEFAULT_PROVIDER } from '../lib/providers';
 import type { Agent, AppState, Draft, Message, Session, WorkspaceFile } from '../types';
 
-export const SNAPSHOT_VERSION = 3;
+export const SNAPSHOT_VERSION = 4;
 
 /** One-time onboarding flag: user has seen that seed data is demo data. */
 export const DEMO_NOTICE_TEXT =
@@ -161,6 +161,7 @@ export function createSeedAgents(): Agent[] {
       type: 'system',
       memory: 0,
       memoryMode: 'workspace',
+      terminalAccess: true,
       createdAt: now - 30 * DAY,
     },
     {
@@ -175,6 +176,7 @@ export function createSeedAgents(): Agent[] {
       type: 'agent',
       memory: 3,
       memoryMode: 'workspace',
+      terminalAccess: false,
       demo: true,
       createdAt: now - 21 * DAY,
     },
@@ -190,6 +192,7 @@ export function createSeedAgents(): Agent[] {
       type: 'agent',
       memory: 1,
       memoryMode: 'workspace',
+      terminalAccess: false,
       demo: true,
       createdAt: now - 18 * DAY,
     },
@@ -205,6 +208,7 @@ export function createSeedAgents(): Agent[] {
       type: 'agent',
       memory: 2,
       memoryMode: 'ask',
+      terminalAccess: false,
       demo: true,
       createdAt: now - 12 * DAY,
     },
@@ -483,6 +487,12 @@ export function createSeedState(): AppState {
       energy: 'green',
       agentModels: {},
       customModels: [],
+      terminalEnabled: true,
+      terminalStorageBudgetMB: 2048,
+      terminalMaxSessions: 4,
+      terminalBrowserAutomation: true,
+      terminalBrowserProfile: true,
+      terminalEngineAutoUpdatePrompt: true,
     },
   };
 }

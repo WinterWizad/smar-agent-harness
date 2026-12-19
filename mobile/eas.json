@@ -18,6 +18,15 @@
     },
     "production": {
       "autoIncrement": true
+    },
+    "power": {
+      "distribution": "internal",
+      "env": {
+        "EXPO_PUBLIC_SMAR_POWER": "1"
+      },
+      "android": {
+        "buildType": "apk"
+      }
     }
   },
   "submit": {

@@ -36,13 +36,17 @@ immutably, a debounced effect writes it to AsyncStorage, and React re-renders.
 
 - `agents[]` — id, name, role, art, optional portrait, theme, unread, type
   (`system` = Builder, `agent`), `memory` count, `memoryMode`, optional `tone`, optional
-  per-agent `model`.
+  per-agent `model`, `terminalAccess` (shell access; Senku defaults on, others off).
 - `files[]` — workspace memory: id, name, owner, owning agent (or `null` = shared), cover,
-  `rows: [key, value][]`, notes, `updatedAt`.
+  `rows: [key, value][]`, notes, `updatedAt`. Binary entries add `mime`, `uri`, `size`
+  and `binary`; `textOnDisk` marks text kept in a file instead of the snapshot, read
+  only through bounded `read_workspace_file` pages (see `lib/textWindow.ts`).
 - `messages{agentId: Message[]}` — text or card messages, each tagged with `sessionId`.
 - `sessions{agentId: Session[]}`, `activeSessions{agentId: sessionId}`.
 - `settings` — theme, response length, default agent, provider, model, baseUrl, sampling
-  params, write/confirm switches, per-agent model overrides, custom model ids.
+  params, write/confirm switches, per-agent model overrides, custom model ids, and the
+  terminal switches (enabled, browser automation/profile, session cap, storage budget,
+  update prompts; normalised and clamped by `lib/terminalState.ts`).
 - `dismissedCards[]` — reserved for card dismissal.
 
 Cards are discriminated unions: `draft`, `memory`, `summary`, `info`, `file`, `delete`.

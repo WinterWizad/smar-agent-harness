@@ -1,0 +1,38 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+  <!--
+    Power binds with this signature-level permission; both APKs are signed
+    with the SMAR release key. The engine has no launcher and no UI.
+  -->
+  <permission
+    android:name="com.smar.harness.permission.BIND_ENGINE"
+    android:protectionLevel="signature" />
+
+  <!-- Deliberately minimal: no storage, camera, contacts, calendar or clipboard. -->
+  <uses-permission android:name="android.permission.INTERNET" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+  <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+  <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+  <uses-permission android:name="android.permission.WAKE_LOCK" />
+
+  <application
+    android:label="SMAR Linux Engine"
+    android:allowBackup="false"
+    android:supportsRtl="true">
+
+    <service
+      android:name=".EngineService"
+      android:exported="true"
+      android:permission="com.smar.harness.permission.BIND_ENGINE">
+      <intent-filter>
+        <action android:name="com.smar.harness.linux.ipc.ENGINE" />
+      </intent-filter>
+    </service>
+
+    <service
+      android:name=".lifecycle.EngineForegroundService"
+      android:exported="false"
+      android:foregroundServiceType="dataSync" />
+
+  </application>
+</manifest>

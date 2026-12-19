@@ -15,6 +15,7 @@ import { cancelAllReminders, rescheduleReminders } from '../services/notificatio
 import { clearWorkspaceFiles } from '../services/tools';
 import { registerScheduler } from '../services/scheduler';
 import { clearChatPhotos } from '../lib/photoStore';
+import { defaultTerminalAccess, normalizeTerminalSettings } from '../lib/terminalState';
 import {
   ApiKeyMap,
   McpSecretMap,
@@ -63,7 +64,7 @@ function normalize(state: AppState): AppState {
     // A migrated snapshot is rewritten at the current version, otherwise the
     // same migration would run on every boot.
     version: SNAPSHOT_VERSION,
-    settings: { ...seed.settings, ...state.settings },
+    settings: normalizeTerminalSettings({ ...seed.settings, ...state.settings }),
     dismissedCards: state.dismissedCards ?? [],
     mcpServers: state.mcpServers ?? [],
     scheduledJobs: state.scheduledJobs ?? [],
@@ -95,6 +96,7 @@ function normalize(state: AppState): AppState {
           }
         : {}),
       memoryMode: agent.id === 'builder' ? 'workspace' : agent.memoryMode ?? 'workspace',
+      terminalAccess: agent.terminalAccess ?? defaultTerminalAccess(agent.id),
       memory: agent.memory ?? 0,
       unread: agent.unread ?? 0,
     })),

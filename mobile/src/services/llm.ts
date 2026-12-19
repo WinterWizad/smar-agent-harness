@@ -207,7 +207,7 @@ function workspaceBlock(files: WorkspaceFile[], pinned: Set<string> = new Set())
       .filter(Boolean)
       .join('\n');
     const size = file.binary
-      ? `${file.mime ?? 'file'}, ${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB`
+      ? `${file.mime ?? 'file'}, ${Math.max(1, Math.round((file.size ?? 0) / 1024))} KB${file.textOnDisk ? ' text on disk' : ''}`
       : `${body.length} chars`;
     if (pinned.has(file.id) && !file.binary && body) {
       const clipped =
@@ -267,6 +267,10 @@ const READ_ONLY_TOOLS = new Set([
   'list_agents',
   'list_mcp_servers',
   'list_scheduled_jobs',
+  // terminal_list is quick and stateless. terminal_read/terminal_wait are
+  // read-only for mode gating but block up to the wait cap, so they stay in
+  // the sequential path (see canBatchInParallel in services/terminal/contract).
+  'terminal_list',
 ]);
 
 function builderPrompt(state: AppState, agent: Agent): string {
@@ -971,6 +975,9 @@ export async function streamReply(params: {
   // assistant tool-call messages, so a reasoning model keeps its own state.
   let reasoningState: ReasoningState | undefined;
   let continuations = 0;
+  // Consecutive calls the runner refused as identical repeats: the model is
+  // going in circles, so the turn ends instead of burning every round.
+  let repeatedSkips = 0;
   // Compact record of tool calls and results, persisted on the reply so later
   // turns can remember what this one did.
   const trace: string[] = [];
@@ -1108,6 +1115,8 @@ export async function streamReply(params: {
       const imageTurns: ApiMessage[] = [];
       const record = (call: ToolCall, outcome: Awaited<ReturnType<ToolRunner['run']>>) => {
         steps.push(outcome.step);
+        if (!outcome.step.ok && /repeat/i.test(outcome.step.label)) repeatedSkips += 1;
+        else repeatedSkips = 0;
         pushTrace(`${call.name}(${call.arguments.slice(0, 120)}) -> ${outcome.content}`);
         pushExchange(call, outcome.content);
         messages.push({
@@ -1161,8 +1170,14 @@ export async function streamReply(params: {
           await runCalls(fallback.calls, fallback.text, fallback.reasoning);
           continue;
         }
-        onDelta(fallback.text);
-        return finish(fallback.text);
+        const fallbackText = fallback.text.trim()
+          ? fallback.text
+          : steps.length
+            ? `I ran ${steps.length} tool step${steps.length === 1 ? '' : 's'} (${steps.map((step) => step.label).join('; ')}) but the model returned no final answer. Ask me to continue and I will summarize what I found.`
+            : '';
+        if (!fallbackText) throw new LlmError('The model returned an empty reply. Try again.');
+        if (fallbackText !== fallback.text) onDelta(fallbackText);
+        return finish(fallbackText);
       }
       return finish(text);
     }
@@ -1173,6 +1188,16 @@ export async function streamReply(params: {
     if (result.text.trim() && onReset) onReset();
 
     await runCalls(result.calls, result.text, roundReasoning);
+
+    // Three identical calls in a row means the model is stuck, not working.
+    if (repeatedSkips >= 3) {
+      return finish(
+        `I stopped because I kept repeating the same tool calls: ${steps
+          .slice(-6)
+          .map((step) => step.label)
+          .join('; ')}. Tell me to continue with a different approach if you want me to keep going.`,
+      );
+    }
   }
 
   return finish(
