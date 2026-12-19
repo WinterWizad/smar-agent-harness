@@ -128,8 +128,21 @@ function megabytes(bytes: number): string {
   return `${Math.round(value / (1024 * 1024))} MB`;
 }
 
+function oneLine(value: unknown, max = 200): string {
+  return String(value ?? '')
+    .replace(/[\u0000-\u001f\u007f]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, max);
+}
+
 function bannerFor(input: TerminalViewModelInput, active: SessionSummary | undefined): TerminalBanner | undefined {
-  if (input.error) return { tone: 'error', text: `${describeError(input.error.code)} (${input.error.code})` };
+  if (input.error) {
+    // The engine's message is the actionable part (e.g. provisioning); the
+    // code alone reads as "something went wrong".
+    const detail = oneLine(input.error.message) || describeError(input.error.code);
+    return { tone: 'error', text: `${detail} (${input.error.code})` };
+  }
   const level = input.storage?.level;
   if (level === 'over') return { tone: 'error', text: 'Storage is over the terminal budget. Remove files or raise the budget.' };
   if (level === 'critical') return { tone: 'warning', text: 'Storage is nearly full (90% or more of the terminal budget).' };

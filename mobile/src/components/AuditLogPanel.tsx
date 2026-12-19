@@ -27,7 +27,7 @@ export function AuditLogPanel({ entries, discarded = 0 }: { entries: AuditEntry[
   return (
     <View style={{ paddingVertical: space.sm }}>
       <View style={styles.header}>
-        <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text }}>Audit log</Text>
+        <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text }}>Audit log · UTC</Text>
         <Text style={{ fontSize: 11, color: colors.muted }}>
           {entries.length ? `${entries.length} entries` : 'none yet'}
         </Text>

@@ -577,6 +577,9 @@ export default function TerminalScreen() {
                 </Pressable>
               ))}
             </ScrollView>
+            {model.actions.newShell && sessions.length ? (
+              <Button label="New shell" variant="ghost" small onPress={startShell} style={{ marginTop: space.sm }} />
+            ) : null}
           </>
         ) : null}
 

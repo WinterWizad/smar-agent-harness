@@ -3692,6 +3692,18 @@ async function main() {
     });
     assert.equal(errored.banner?.tone, 'error');
     assert.match(errored.banner?.text ?? '', /QUOTA_EXCEEDED/);
+    // The engine's own message is shown, single-lined, with the code.
+    const detailed = buildTerminalViewModel({
+      enabled: true,
+      powerBuild: true,
+      engine: 'ready',
+      sessions: [],
+      browserEnabled: false,
+      error: { code: 'FAILED', message: 'No active rootfs.\nFinish provisioning first.' },
+    });
+    assert.match(detailed.banner?.text ?? '', /No active rootfs/);
+    assert.match(detailed.banner?.text ?? '', /FAILED/);
+    assert.equal((detailed.banner?.text ?? '').includes('\n'), false);
     assert.match(describeError('PROTOCOL_MISMATCH'), /versions do not match/);
 
     // Detached jobs are announced when nothing else outranks them.

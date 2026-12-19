@@ -112,7 +112,7 @@ export function DiagnosticsPanel({ client }: { client?: TerminalClient }) {
 
           {logView ? (
             <View style={{ marginTop: space.sm }}>
-              <Text style={{ fontSize: 11, fontWeight: '600', color: colors.text2 }}>Log tail</Text>
+              <Text style={{ fontSize: 11, fontWeight: '600', color: colors.text2 }}>Log tail · UTC</Text>
               <View style={styles.chips}>
                 {logView.levels.map((option) => (
                   <Pressable
