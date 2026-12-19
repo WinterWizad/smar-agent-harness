@@ -7,6 +7,8 @@ import { AppStoreProvider, useStore } from './src/store/AppStore';
 import { ThemeProvider, useTheme } from './src/theme';
 import { RootNavigator } from './src/navigation';
 import { SystemNavigationBar } from './src/services/systemChrome';
+import { POWER_BUILD } from './src/lib/buildFlavor';
+import { bootTerminal } from './src/services/terminal/terminalBoot';
 
 export default function App() {
   return (
@@ -44,6 +46,11 @@ function AppContent({
   deviceFace: boolean;
 }) {
   const { colors, dark } = useTheme();
+
+  useEffect(() => {
+    // Power only: bind the engine once and publish the runtime for the screens.
+    if (POWER_BUILD) void bootTerminal();
+  }, []);
 
   const navigationTheme = useMemo(() => {
     const base = dark ? DarkTheme : DefaultTheme;

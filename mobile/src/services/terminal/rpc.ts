@@ -74,6 +74,11 @@ const NO_PARAM_METHODS = new Set<RpcMethod>([
   'diagnostics.export',
 ]);
 
+/** True for methods whose AIDL call takes no request envelope. */
+export function isNoParamMethod(method: RpcMethod): boolean {
+  return NO_PARAM_METHODS.has(method);
+}
+
 export const RPC_EVENT_TYPES = ['session', 'output', 'outbox', 'approval', 'notice'] as const;
 export type RpcEventType = (typeof RPC_EVENT_TYPES)[number];
 

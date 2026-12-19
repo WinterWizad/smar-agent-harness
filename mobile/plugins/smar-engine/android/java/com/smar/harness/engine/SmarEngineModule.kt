@@ -67,10 +67,7 @@ class SmarEngineModule(private val reactContext: ReactApplicationContext) :
       "session.control" -> engine.setControl(envelope)
       "session.dismiss" -> engine.dismissSession(envelope)
       "bridge.listOutbox" -> engine.listOutbox()
-      "bridge.ackOutbox" -> {
-        engine.ackOutbox(envelope)
-        null
-      }
+      "bridge.ackOutbox" -> engine.ackOutbox(envelope)
       "pack.list" -> engine.listPacks()
       "pack.install" -> engine.installPack(envelope)
       "pack.remove" -> engine.removePack(envelope)

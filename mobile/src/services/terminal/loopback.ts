@@ -47,6 +47,7 @@ import type {
   WaitArgs,
   WaitResult,
 } from './contract';
+import { RpcCallError } from './rpcError';
 import type { DismissResult, InboxFile, OutboxBatch, StageInboxResult, TerminalClient } from './client';
 import type {
   PackActionArgs,
@@ -490,15 +491,7 @@ export class LoopbackEngine {
   }
 }
 
-export class RpcCallError extends Error {
-  constructor(
-    readonly code: ErrorCode,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'RpcCallError';
-  }
-}
+export { RpcCallError };
 
 /**
  * TerminalClient implemented over the RPC contract. Every call is validated

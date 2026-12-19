@@ -1,0 +1,192 @@
+/**
+ * TerminalClient over the Power native bridge.
+ *
+ * The `SmarEngine` native module (AIDL client in the Power build) takes one
+ * `call(method, envelope)` and returns the engine's JSON response envelope.
+ * This class builds the same bounded RPC requests as the loopback and runs the
+ * same contract validation on the way out and back, so a malformed or
+ * mismatched response is a typed failure rather than a bad value.
+ *
+ * No-argument AIDL calls (snapshot, list, ...) answer with operation id
+ * "local", so their operation id is not checked.
+ */
+import { NativeModules } from 'react-native';
+import type {
+  DismissResult,
+  InboxFile,
+  OutboxBatch,
+  StageInboxResult,
+  TerminalClient,
+} from './client';
+import type {
+  CloseResult,
+  InputArgs,
+  InputResult,
+  ListResult,
+  ReadArgs,
+  ReadResult,
+  SessionArgs,
+  SessionFacts,
+  SignalResult,
+  StartArgs,
+  StartResult,
+  WaitArgs,
+  WaitResult,
+} from './contract';
+import type { RpcMethod, RpcRequest } from './rpc';
+import { isNoParamMethod, validateRpcRequest, validateRpcResponse } from './rpc';
+import { RpcCallError } from './rpcError';
+import type { PackActionArgs, PackCancelArgs, PackCancelResult, PackJobResult, PackListResult } from './packManager';
+import type { ApprovalDecisionArgs, ApprovalListResult, ApprovalRequestArgs } from './approvalViewModel';
+import type { ApprovalRequest } from './approvals';
+import type { SettingsUpdateArgs } from './settingsSync';
+
+export interface SmarEngineBridge {
+  call(method: string, envelope: string | null): Promise<string | null>;
+}
+
+/** The native bridge, when this build provides it. */
+export function engineBridge(): SmarEngineBridge | undefined {
+  const modules = NativeModules as Record<string, SmarEngineBridge | undefined>;
+  const bridge = modules.SmarEngine;
+  return bridge && typeof bridge.call === 'function' ? bridge : undefined;
+}
+
+export class NativeTerminalClient implements TerminalClient {
+  private nextOperation = 1;
+
+  constructor(private readonly bridge: SmarEngineBridge) {}
+
+  private async call<T>(method: RpcMethod, params: unknown): Promise<T> {
+    const request: RpcRequest = {
+      operationId: `op-${this.nextOperation}`,
+      method,
+      params: (params ?? {}) as Record<string, unknown>,
+    };
+    this.nextOperation += 1;
+    const validated = validateRpcRequest(request);
+    if (!validated.ok) throw new RpcCallError('FAILED', validated.error);
+    const raw = await this.bridge.call(method, JSON.stringify(validated.value));
+    let parsed: unknown = null;
+    if (raw) {
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        throw new RpcCallError('FAILED', 'The engine sent invalid JSON.');
+      }
+    }
+    const response = validateRpcResponse(parsed, isNoParamMethod(method) ? undefined : request.operationId);
+    if (!response.ok) throw new RpcCallError('FAILED', response.error);
+    if (!response.value.ok) throw new RpcCallError(response.value.error.code, response.value.error.message);
+    return response.value.result as T;
+  }
+
+  start(args: StartArgs): Promise<StartResult> {
+    return this.call<StartResult>('session.start', args);
+  }
+
+  read(args: ReadArgs): Promise<ReadResult> {
+    return this.call<ReadResult>('session.read', args);
+  }
+
+  wait(args: WaitArgs): Promise<WaitResult> {
+    return this.call<WaitResult>('session.wait', args);
+  }
+
+  input(args: InputArgs): Promise<InputResult> {
+    return this.call<InputResult>('session.input', args);
+  }
+
+  interrupt(args: SessionArgs): Promise<SignalResult> {
+    return this.call<SignalResult>('session.interrupt', args);
+  }
+
+  kill(args: SessionArgs): Promise<SignalResult> {
+    return this.call<SignalResult>('session.kill', args);
+  }
+
+  list(): Promise<ListResult> {
+    return this.call<ListResult>('session.list', {});
+  }
+
+  close(args: SessionArgs): Promise<CloseResult> {
+    return this.call<CloseResult>('session.close', args);
+  }
+
+  async session(sessionId: string): Promise<SessionFacts | undefined> {
+    try {
+      return await this.call<SessionFacts>('session.facts', { session_id: sessionId });
+    } catch (error) {
+      if (error instanceof RpcCallError && error.code === 'NOT_FOUND') return undefined;
+      throw error;
+    }
+  }
+
+  setControl(args: { session_id: string; control: 'user' | 'agent' }): Promise<SessionFacts> {
+    return this.call<SessionFacts>('session.control', args);
+  }
+
+  dismissSession(args: SessionArgs): Promise<DismissResult> {
+    return this.call<DismissResult>('session.dismiss', args);
+  }
+
+  stageInbox(input: { files: InboxFile[] }): Promise<StageInboxResult> {
+    return this.call<StageInboxResult>('bridge.stageInbox', input);
+  }
+
+  listOutbox(): Promise<OutboxBatch[]> {
+    return this.call<OutboxBatch[]>('bridge.listOutbox', {});
+  }
+
+  fetchOutboxFile(input: { batchId: string; name: string }): Promise<Uint8Array | null> {
+    return this.call<Uint8Array | null>('bridge.fetchOutboxFile', input);
+  }
+
+  async ackOutbox(input: { batchId: string; importIds: string[] }): Promise<void> {
+    await this.call<{ acked: number }>('bridge.ackOutbox', input);
+  }
+
+  listPacks(): Promise<PackListResult> {
+    return this.call<PackListResult>('pack.list', {});
+  }
+
+  installPack(args: PackActionArgs): Promise<PackJobResult> {
+    return this.call<PackJobResult>('pack.install', args);
+  }
+
+  removePack(args: PackActionArgs): Promise<PackJobResult> {
+    return this.call<PackJobResult>('pack.remove', args);
+  }
+
+  cancelPack(args: PackCancelArgs): Promise<PackCancelResult> {
+    return this.call<PackCancelResult>('pack.cancel', args);
+  }
+
+  listApprovals(): Promise<ApprovalListResult> {
+    return this.call<ApprovalListResult>('approval.list', {});
+  }
+
+  requestApproval(args: ApprovalRequestArgs): Promise<ApprovalRequest> {
+    return this.call<ApprovalRequest>('approval.request', args);
+  }
+
+  decideApproval(args: ApprovalDecisionArgs): Promise<ApprovalRequest> {
+    return this.call<ApprovalRequest>('approval.decide', args);
+  }
+
+  storageBreakdown(): Promise<unknown> {
+    return this.call<unknown>('storage.breakdown', {});
+  }
+
+  getSettings(): Promise<unknown> {
+    return this.call<unknown>('settings.get', {});
+  }
+
+  updateSettings(args: SettingsUpdateArgs): Promise<unknown> {
+    return this.call<unknown>('settings.update', args);
+  }
+
+  exportDiagnostics(): Promise<unknown> {
+    return this.call<unknown>('diagnostics.export', {});
+  }
+}

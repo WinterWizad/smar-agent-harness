@@ -1,0 +1,28 @@
+/**
+ * Boot hook for the Linux terminal.
+ *
+ * Installs the native engine client when the Power build provides the
+ * `SmarEngine` bridge. A missing bridge or an unreachable engine leaves the
+ * Terminal tab in its setup state with an explanation instead of a dead UI.
+ */
+import { configureTerminalRuntime } from './boot';
+import { NativeTerminalClient, engineBridge } from './nativeClient';
+
+export async function bootTerminal(): Promise<void> {
+  const bridge = engineBridge();
+  if (!bridge) {
+    configureTerminalRuntime({ engine: 'missing', detail: 'The engine bridge is not in this build.' });
+    return;
+  }
+  const client = new NativeTerminalClient(bridge);
+  try {
+    // A cheap round-trip proves the service is bound and answering.
+    await client.list();
+    configureTerminalRuntime({ engine: 'ready', client });
+  } catch (error) {
+    configureTerminalRuntime({
+      engine: 'missing',
+      detail: (error as Error)?.message ?? 'The Linux engine is not reachable.',
+    });
+  }
+}
