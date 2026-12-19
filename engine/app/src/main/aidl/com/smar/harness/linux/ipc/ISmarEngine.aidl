@@ -31,7 +31,7 @@ interface ISmarEngine {
   String stageInbox(String argsJson, in ParcelFileDescriptor[] files);
   String listOutbox();
   ParcelFileDescriptor fetchOutboxFile(String batchId, String name);
-  void ackOutbox(String argsJson);
+  String ackOutbox(String argsJson);
 
   // Packs
   String listPacks();
