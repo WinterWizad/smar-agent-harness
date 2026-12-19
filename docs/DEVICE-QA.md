@@ -87,11 +87,11 @@ build alone.
 - **Open**: control left in takeover after clear (30), mirror version fields (31).
 - **Blocked by deployment material**: shell/PTY/lifecycle-B, pack installs, browser automation, and other approval kinds need a provisioned rootfs, the PRoot binary, the signed pack catalog and the WebView runtime. No rootfs is provisioned, so `Start a shell` correctly fails closed.
 
-| 32 | A chat turn to Scout stayed on "Thinking" for more than two minutes with no reply; it was stopped manually. | Unknown: could be provider latency, a stalled stream, or a stuck tool loop. No JS exception was logged. | Open. Needs the request/stream logs for that turn to say whether it hung or was just slow. |
+| 32 | A chat turn to Scout stayed on "Thinking" for more than two minutes with no reply; it was stopped manually. | Unknown: could be provider latency, a stalled stream, or a stuck tool loop. No JS exception was logged. | Open. Reproduced with Bookkeeper (still Thinking after 90 s). No error or timeout is shown; the turn must be stopped by hand. Likely network/provider trouble or a missing turn timeout. |
 
 ## App-wide QA summary (2026-12-20, second pass)
 
 - **Chat send**: verified. A message typed into Scout's composer appears in the thread, the header switches to "Replying…", and a Stop control is offered. **Reply**: not verified (row 32).
-- **Workspace**: verified rendering (81 files, 8506.8 KB, 6 folders grouped by agent), file creation (the count went 81 -> 82 for `general/qa-check.md`), and file read (a file opened to its detail screen). Editing an existing file was not exercised.
+- **Workspace**: verified rendering (81 files, 8506.8 KB, 6 folders grouped by agent), file creation (the count went 81 -> 82 for `general/qa-check.md`), and file read (a file opened to its detail screen). Editing: the Edit file sheet opens for a text file (facts + notes, Cancel/Save); an actual save was not performed on user data.
 - **Attachment**: verified. The attach sheet offers photo/camera/document; a PDF picked with the document picker attaches as a chip. The sheet states documents go by name only - the agent cannot read their contents.
 - **No crashes or JS exceptions** were logged during this pass.
