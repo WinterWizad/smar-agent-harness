@@ -7,7 +7,7 @@
  * user-in-control) and which actions are available. Pure, so the screen stays
  * thin and the rules are covered by smoke checks.
  */
-import type { ErrorCode } from './protocol';
+import type { ErrorCode, SessionState } from './protocol';
 import type { SessionSummary } from './contract';
 import type { EngineStatus } from './runtime';
 import type { StorageLevel } from './storageLedger';
@@ -148,6 +148,10 @@ export function buildTerminalViewModel(input: TerminalViewModelInput): TerminalV
   const ready = input.engine === 'ready';
   const sessions = input.sessions;
   const active = sessions.find((session) => session.sessionId === input.activeSessionId) ?? sessions[0];
+  // A finished session can still be read, but there is nothing to control or
+  // interrupt in it.
+  const liveStates = new Set<SessionState>(['starting', 'running', 'detached']);
+  const canControl = active !== undefined && liveStates.has(active.status);
 
   const tabs: TerminalTab[] = sessions.map((session) => ({
     id: session.sessionId,
@@ -203,13 +207,13 @@ export function buildTerminalViewModel(input: TerminalViewModelInput): TerminalV
     actions: {
       newShell: visible && ready,
       stopAll: visible && ready && sessions.length > 0,
-      interrupt: visible && ready && Boolean(active),
+      interrupt: visible && ready && canControl,
       kill: visible && ready && Boolean(active),
       sendInput: visible && ready && Boolean(active),
       importFiles: visible && ready,
       openBrowser: visible && input.browserEnabled,
-      takeControl: visible && ready && Boolean(active) && active?.control === 'agent',
-      resumeAgent: visible && ready && Boolean(active) && active?.control === 'user',
+      takeControl: visible && ready && canControl && active?.control === 'agent',
+      resumeAgent: visible && ready && canControl && active?.control === 'user',
     },
   };
 }

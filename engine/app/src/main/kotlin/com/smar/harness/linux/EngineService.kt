@@ -38,6 +38,11 @@ import com.smar.harness.linux.packs.PackManager
 import com.smar.harness.linux.packs.PackOutcome
 import com.smar.harness.linux.packs.PackPaths
 import com.smar.harness.linux.packs.PackStartupRecovery
+import com.smar.harness.linux.rootfs.ProotConfig
+import com.smar.harness.linux.rootfs.ProotMount
+import com.smar.harness.linux.rootfs.ProotPtySpawner
+import com.smar.harness.linux.rootfs.resolveActiveRootfs
+import com.smar.harness.linux.session.NativePtySpawner
 import com.smar.harness.linux.packs.PackWorker
 import com.smar.harness.linux.packs.Sha256PackVerifier
 import com.smar.harness.linux.packs.deleteTreeSafely
@@ -199,11 +204,12 @@ class EngineService : Service() {
       "state",
       "mirror: repaired=${mirrorLoad.repaired.size} discarded=${mirrorLoad.discarded}",
     )
+    val provisioningJournal = ProvisioningJournal.load(
+      FileJournalStore(dataRoot.resolve("state").resolve("journal.json")),
+      epoch = java.util.UUID.randomUUID().toString(),
+    )
     val startup = StartupRecovery(
-      journal = ProvisioningJournal.load(
-        FileJournalStore(dataRoot.resolve("state").resolve("journal.json")),
-        epoch = java.util.UUID.randomUUID().toString(),
-      ),
+      journal = provisioningJournal,
       ledger = ledger,
       allowedRoots = listOf(dataRoot),
       allocationGone = { id ->
@@ -361,7 +367,31 @@ class EngineService : Service() {
       ledger = ledger,
     )
     val auditLog = AuditLog(FileAuditStore(java.io.File(filesDir, "audit")))
+    // Guest sessions always run inside the active rootfs through PRoot. With no
+    // provisioned rootfs the start fails with a clear error instead of running
+    // a shell as the Android app user.
+    val homeRoot = dataRoot.resolve("home")
+    val toolsRoot = dataRoot.resolve("tools")
+    val tmpRoot = dataRoot.resolve("tmp")
+    for (directory in listOf(homeRoot, toolsRoot, tmpRoot)) {
+      java.nio.file.Files.createDirectories(directory)
+    }
+    val ptySpawner = ProotPtySpawner(
+      delegate = NativePtySpawner,
+      config = ProotConfig(
+        prootBinary = java.nio.file.Paths.get(filesDir.absolutePath, "proot").toString(),
+        homePath = homeRoot.toString(),
+        toolsPath = toolsRoot.toString(),
+        tmpPath = tmpRoot.toString(),
+        extraMounts = listOf(
+          ProotMount(inboxRoot.toString(), "/home/smar/inbox"),
+          ProotMount(outboxRoot.toString(), "/home/smar/outbox"),
+        ),
+      ),
+      activeRootfs = { resolveActiveRootfs(provisioningJournal) },
+    )
     supervisor = EngineSupervisor(
+      spawner = ptySpawner,
       auditLog = auditLog,
       engineLog = engineLog,
       approvalBook = approvalBook,

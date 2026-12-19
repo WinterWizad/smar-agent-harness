@@ -10,6 +10,8 @@ import com.smar.harness.linux.session.SessionRecordState
 import com.smar.harness.linux.session.SessionRecordStore
 import com.smar.harness.linux.session.SessionRecords
 import com.smar.harness.linux.session.SessionLogStore
+import com.smar.harness.linux.rootfs.ProotConfig
+import com.smar.harness.linux.rootfs.ProotPtySpawner
 import com.smar.harness.linux.contract.LogChunk
 import com.smar.harness.linux.contract.StreamKind
 import com.smar.harness.linux.audit.AuditLog
@@ -486,6 +488,25 @@ class EngineSupervisorTest {
     } finally {
       logRoot.toFile().deleteRecursively()
     }
+  }
+
+  @Test
+  fun `sessions fail closed without a provisioned rootfs`() {
+    val spawner = ProotPtySpawner(
+      delegate = { throw AssertionError("the host PTY must not be used") },
+      config = ProotConfig(
+        prootBinary = "/data/proot",
+        homePath = "/home",
+        toolsPath = "/tools",
+        tmpPath = "/tmp",
+      ),
+      activeRootfs = { null },
+    )
+    val supervisor = EngineSupervisor({ spawner.spawn(it) })
+    val started = json(supervisor.dispatch("session.start", request("op-1", """{"mode":"interactive"}""")))
+    assertEquals(false, started.get("ok").asBoolean)
+    assertEquals("FAILED", code(started))
+    assertTrue(started.getAsJsonObject("error").get("message").asString.contains("rootfs"))
   }
 
   @Test

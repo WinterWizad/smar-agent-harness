@@ -3646,6 +3646,11 @@ async function main() {
     });
     assert.equal(withExit.tabs[0].exitCode, 9);
     assert.equal(withExit.tabs[0].busy, false);
+    // A finished session cannot be interrupted or controlled, only cleaned up.
+    assert.equal(withExit.actions.interrupt, false);
+    assert.equal(withExit.actions.takeControl, false);
+    assert.equal(withExit.actions.resumeAgent, false);
+    assert.equal(withExit.actions.kill, true);
 
     // A session recovered after an engine restart explains itself.
     const recoveredSession = {
