@@ -23,8 +23,12 @@
 14. EAS project link (`eas login`, `eas init`) - optional now that runner builds are the path.
 
 ## Next iteration - planned feature (do not drop)
-15. **Agent-generated visuals in chat** (charts, silhouettes, any HTML/SVG). Full
-    agreed design, format contract, sandbox/security rules, interaction API and
-    test matrix: `docs/CHAT-VISUALS-PLAN.md`. Needs `react-native-webview` and an
-    APK rebuild; touches `ChatScreen.tsx`, `llm.ts`, `sessions.ts` - rebase
-    against concurrent work first.
+15. **Agent-generated visuals in chat** (charts, silhouettes, any HTML/SVG with
+    optional controls). Full agreed design, format contract, sandbox/security
+    rules, interaction API, storage model and test matrix:
+    `docs/CHAT-VISUALS-PLAN.md` (Rev 2, corrected after engineering review).
+    Key prerequisites: visuals are blob-stored (not in the snapshot), delivered
+    in three gated slices (static -> controls -> agent JS), needs
+    `react-native-webview` and an APK rebuild; touches `ChatScreen.tsx`,
+    `llm.ts`, `sessions.ts`, `AppStore.tsx`, `types.ts` - rebase against
+    concurrent work first.
