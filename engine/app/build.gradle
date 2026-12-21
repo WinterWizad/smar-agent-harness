@@ -31,6 +31,14 @@ android {
     aidl true
   }
 
+  // Extract native libraries to the filesystem so libproot.so can be executed
+  // from the APK native library directory (app data files are not executable).
+  packagingOptions {
+    jniLibs {
+      useLegacyPackaging = true
+    }
+  }
+
   compileOptions {
     sourceCompatibility JavaVersion.VERSION_17
     targetCompatibility JavaVersion.VERSION_17
