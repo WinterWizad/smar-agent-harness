@@ -41,6 +41,7 @@ export function sanitizeMessageCards(messages: Record<string, Message[]>): void 
       } else if (card.type === 'info') {
         card.label = card.label ?? 'Info';
         card.text = card.text ?? '';
+        if (card.details !== undefined && !Array.isArray(card.details)) card.details = undefined;
       } else if (card.type === 'open') {
         card.url = card.url ?? '';
         card.status =

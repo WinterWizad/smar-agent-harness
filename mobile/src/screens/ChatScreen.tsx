@@ -78,6 +78,7 @@ import { filePhotoIntoWorkspace } from '../lib/photoWorkspace';
 import { startWalk, stopWalk, walkStatus } from '../services/walkTracker';
 import { haptic, playSound } from '../services/sound';
 import { uid } from '../lib/id';
+import { groupToolSteps, toolGroupLines } from '../lib/toolLog';
 import type { Attachment, Draft, Message, WorkspaceFile } from '../types';
 import type { RootStackParamList } from '../navigation';
 import {
@@ -126,6 +127,8 @@ export default function ChatScreen() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toolSteps, setToolSteps] = useState<ToolStep[]>([]);
+  // Which grouped tool entries are expanded in the live "Working" card.
+  const [openToolGroups, setOpenToolGroups] = useState<Record<string, boolean>>({});
   const [sheet, setSheet] = useState<'agent' | 'sessions' | 'edit' | 'attach' | null>(null);
   const [editingDraft, setEditingDraft] = useState<Draft | null>(null);
   const [compactBusy, setCompactBusy] = useState(false);
@@ -976,6 +979,9 @@ export default function ChatScreen() {
       }
       if (toolStepsRef.current.length) {
         const steps = toolStepsRef.current;
+        // The card shows one line per tool with a count; the full log stays
+        // behind a tap instead of flooding the chat.
+        const groups = groupToolSteps(steps);
         update((draft) => {
           const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
           list.push({
@@ -987,7 +993,8 @@ export default function ChatScreen() {
             card: {
               type: 'info',
               label: 'Tool activity',
-              text: steps.map((item) => `${item.ok ? '·' : '×'} ${item.label}`).join('\n'),
+              text: toolGroupLines(groups).join('\n'),
+              details: steps.map((item) => `${item.ok ? '·' : '×'} ${item.label}`),
             },
           });
         });
@@ -1568,26 +1575,7 @@ export default function ChatScreen() {
                 </Pressable>
               );
             }
-            return (
-              <View
-                key={message.id}
-                style={[styles.infoCard, { backgroundColor: colors.soft }]}
-              >
-                <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
-                  {card.label.toUpperCase()}
-                </Text>
-                <Text style={{ fontSize: 14, color: colors.text, lineHeight: 21, marginTop: 4 }}>
-                  {card.text}
-                </Text>
-                {card.chips?.length ? (
-                  <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
-                    {card.chips.map((chip) => (
-                      <Chip key={chip} label={chip} />
-                    ))}
-                  </View>
-                ) : null}
-              </View>
-            );
+            return <InfoCardView key={message.id} card={card} colors={colors} />;
           }
 
           const mine = message.from === 'me';
@@ -1734,30 +1722,53 @@ export default function ChatScreen() {
                   }}
                 />
               ) : null}
-              {toolSteps.map((step, index) => {
-                const running = index === toolSteps.length - 1;
-                const tone = step.ok ? (omni ? energy : colors.success) : colors.accent;
+              {groupToolSteps(toolSteps).map((group, index, groups) => {
+                const running = index === groups.length - 1;
+                const tone = group.ok ? (omni ? energy : colors.success) : colors.accent;
+                const expanded = !!openToolGroups[group.name];
                 return (
-                  <View
-                    key={`${step.name}-${index}`}
-                    style={{
-                      flexDirection: 'row',
-                      alignItems: 'center',
-                      marginTop: index === 0 ? 6 : 8,
-                    }}
-                  >
-                    <View
+                  <View key={group.name}>
+                    <Pressable
+                      accessibilityRole={group.count > 1 ? 'button' : undefined}
+                      onPress={() =>
+                        group.count > 1 &&
+                        setOpenToolGroups((current) => ({ ...current, [group.name]: !current[group.name] }))
+                      }
                       style={{
-                        width: 11,
-                        height: 11,
-                        borderRadius: 6,
-                        marginRight: 9,
-                        borderWidth: 1,
-                        borderColor: tone,
-                        backgroundColor: running ? 'transparent' : tone,
+                        flexDirection: 'row',
+                        alignItems: 'center',
+                        marginTop: index === 0 ? 6 : 8,
                       }}
-                    />
-                    <Text style={{ flex: 1, fontSize: 13, color: colors.text2 }}>{step.label}</Text>
+                    >
+                      <View
+                        style={{
+                          width: 11,
+                          height: 11,
+                          borderRadius: 6,
+                          marginRight: 9,
+                          borderWidth: 1,
+                          borderColor: tone,
+                          backgroundColor: running ? 'transparent' : tone,
+                        }}
+                      />
+                      <Text style={{ flex: 1, fontSize: 13, color: colors.text2 }}>{group.label}</Text>
+                      {group.count > 1 ? (
+                        <Text style={{ fontSize: 12, color: colors.muted, marginLeft: 8 }}>
+                          ×{group.count} {expanded ? '▾' : '▸'}
+                        </Text>
+                      ) : null}
+                    </Pressable>
+                    {expanded
+                      ? group.labels.slice(0, -1).map((label, labelIndex) => (
+                          <Text
+                            key={`${group.name}-${labelIndex}`}
+                            style={{ fontSize: 11, color: colors.muted, marginLeft: 20, marginTop: 3 }}
+                            numberOfLines={2}
+                          >
+                            {label}
+                          </Text>
+                        ))
+                      : null}
                   </View>
                 );
               })}
@@ -2551,6 +2562,54 @@ function OpenCardView({
           <Button label="Dismiss" small onPress={onDismiss} style={{ flex: 1 }} />
           <Button label="Open" small variant="primary" onPress={onOpen} style={{ flex: 1.4 }} />
         </View>
+      ) : null}
+    </View>
+  );
+}
+
+function InfoCardView({
+  card,
+  colors,
+}: {
+  card: Extract<NonNullable<Message['card']>, { type: 'info' }>;
+  colors: ReturnType<typeof useTheme>['colors'];
+}) {
+  const [open, setOpen] = useState(false);
+  const details = card.details ?? [];
+  return (
+    <View style={[styles.infoCard, { backgroundColor: colors.soft }]}>
+      <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
+        {(card.label ?? 'Info').toUpperCase()}
+      </Text>
+      <Text style={{ fontSize: 14, color: colors.text, lineHeight: 21, marginTop: 4 }}>
+        {card.text}
+      </Text>
+      {card.chips?.length ? (
+        <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
+          {card.chips.map((chip) => (
+            <Chip key={chip} label={chip} />
+          ))}
+        </View>
+      ) : null}
+      {details.length ? (
+        <>
+          <Text
+            onPress={() => setOpen((current) => !current)}
+            style={{ fontSize: 12, fontWeight: '600', color: colors.accent, marginTop: 8 }}
+          >
+            {open ? 'Hide full log' : `Show all ${details.length} steps`}
+          </Text>
+          {open
+            ? details.map((line, index) => (
+                <Text
+                  key={`detail-${index}`}
+                  style={{ fontSize: 12, color: colors.muted, lineHeight: 17, marginTop: 3 }}
+                >
+                  {line}
+                </Text>
+              ))
+            : null}
+        </>
       ) : null}
     </View>
   );

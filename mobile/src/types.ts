@@ -154,6 +154,8 @@ export type Card =
       title?: string;
       text: string;
       chips?: string[];
+      /** Full log behind a tap when `text` is only the grouped summary. */
+      details?: string[];
     }
   | {
       /** A downloaded image or file an agent saved into the workspace. */

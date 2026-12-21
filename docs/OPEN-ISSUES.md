@@ -2,7 +2,7 @@
 
 ## Output format / UX (user request)
 1. **Live intermediate output.** SMAR shows the final paragraph and a tool list below it. OpenCode shows what the agent is doing while it works ("this didn't work, trying that..."), which lets the user guide it mid-task. Fix: stream short progress lines (one per tool round, from the step labels) into the bubble while the turn runs, keep the final answer separate.
-2. **Tool-call log noise.** The TOOL ACTIVITY card repeats every call and can be very long. Fix: collapse repeated calls, group by tool, show a count, and keep the full list behind a tap.
+2. **Tool-call log noise.** The TOOL ACTIVITY card repeats every call and can be very long. Fix: collapse repeated calls, group by tool, show a count, and keep the full list behind a tap. **Fixed 2026-12-21**: the live card and the persisted Tool activity card group by tool with `×N`; repeated groups expand on tap, and the saved card keeps the full log behind "Show all N steps". Smoke: TOOL-LOG; `ui:test` 16 shots, errors none. Pending device check.
 
 ## Harness bugs (from on-device runs, 2026-12-17/18)
 3. **Stop button does not respond** to taps while a turn is running (hit twice; the turn had to be force-stopped). **Fixed 2026-12-21**: Stop is now a fixed 44 dp button above the composer (outside the auto-scrolling list), growth scrolls without animation, and Stop aborts a delegated sub-run too. Pending device check.

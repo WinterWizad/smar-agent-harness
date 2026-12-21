@@ -37,6 +37,7 @@ import { modelProfileFor, requestProfileLine } from '../src/lib/modelProfile';
 import { filePhotoIntoWorkspace } from '../src/lib/photoWorkspace';
 import { createWalkAccumulator } from '../src/lib/walk';
 import { sanitizeMessageCards } from '../src/lib/cards';
+import { groupToolSteps, toolGroupLines } from '../src/lib/toolLog';
 import { createToolRunner } from '../src/services/tools';
 import { readTextWindow } from '../src/lib/textWindow';
 import {
@@ -6908,6 +6909,26 @@ async function main() {
     assert.equal(past.text, '');
     assert.equal(past.next, null);
     console.log('UTF-8 WINDOW CHECKS OK');
+  }
+
+  // Repeated tool calls collapse into one line per tool with a count.
+  {
+    const steps = [
+      { name: 'read_workspace_file', label: 'Read a.md', ok: true },
+      { name: 'read_workspace_file', label: 'Read b.md', ok: true },
+      { name: 'read_workspace_file', label: 'Read c.md', ok: false },
+      { name: 'search_workspace', label: 'Searched "x"', ok: true },
+    ];
+    const groups = groupToolSteps(steps);
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0].name, 'read_workspace_file');
+    assert.equal(groups[0].count, 3);
+    assert.equal(groups[0].label, 'Read c.md', 'headline is the latest label');
+    assert.deepEqual(groups[0].labels, ['Read a.md', 'Read b.md', 'Read c.md']);
+    assert.equal(groups[0].ok, false, 'one failure marks the group');
+    assert.deepEqual(toolGroupLines(groups), ['× Read c.md ×3', '· Searched "x"']);
+    assert.deepEqual(groupToolSteps([]), []);
+    console.log('TOOL-LOG CHECKS OK');
   }
 
   // Double-approve guard: a second tap reuses the agent the first created.
