@@ -254,6 +254,10 @@ export default function ChatScreen() {
   const scrollToEnd = () => {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
   };
+  // While tokens stream in, content grows every ~40ms: an animated scroll is
+  // then always running, and Android cancels taps on children during a scroll
+  // - which is why Stop used to miss. Growth scrolls without animation.
+  const scrollToEndQuiet = () => scrollRef.current?.scrollToEnd({ animated: false });
 
   const compactSession = useCallback(
     async (list: Message[]): Promise<Message[]> => {
@@ -556,6 +560,9 @@ export default function ChatScreen() {
             // A delegated run is bounded: one agent, one task, three minutes.
             const subController = new AbortController();
             const subTimer = setTimeout(() => subController.abort(), 180_000);
+            // Stop must reach the sub-run too, not only the outer request.
+            const onOuterAbort = () => subController.abort();
+            controller.signal.addEventListener('abort', onOuterAbort);
             try {
               subText = await streamReply({
                 state: working!,
@@ -569,16 +576,19 @@ export default function ChatScreen() {
                 onDelta: () => {},
               });
             } catch (caught) {
-              const message =
-                (caught as Error)?.name === 'AbortError'
-                  ? 'the delegated run took longer than 3 minutes and was stopped'
-                  : ((caught as Error)?.message ?? 'Delegation failed.');
+              const aborted = (caught as Error)?.name === 'AbortError';
+              const message = aborted
+                ? controller.signal.aborted
+                  ? 'stopped by the user'
+                  : 'the delegated run took longer than 3 minutes and was stopped'
+                : ((caught as Error)?.message ?? 'Delegation failed.');
               return {
                 content: `Delegation to ${target.name} failed: ${message}`,
                 step: { name: 'delegate_task', label: `${target.name} failed`, ok: false },
               };
             } finally {
               clearTimeout(subTimer);
+              controller.signal.removeEventListener('abort', onOuterAbort);
             }
             const summary = (subText || '').trim().slice(0, 1200);
             update((draft) => {
@@ -1209,6 +1219,13 @@ export default function ChatScreen() {
     });
   };
 
+  // A tap on Stop must end the turn even mid-retry or mid-delegation.
+  const stopTurn = () => {
+    autoRetryRef.current = 0;
+    retryRef.current = null;
+    abortRef.current?.abort();
+  };
+
   const confirmClipboardCard = async (message: Message) => {
     if (message.card?.type !== 'clipboard') return;
     const text = message.card.text;
@@ -1421,7 +1438,7 @@ export default function ChatScreen() {
         style={{ flex: 1 }}
         contentContainerStyle={{ padding: space.md, paddingBottom: space.lg }}
         keyboardShouldPersistTaps="handled"
-        onContentSizeChange={scrollToEnd}
+        onContentSizeChange={scrollToEndQuiet}
       >
         <Text style={[styles.daySep, { color: colors.muted }]}>{activeSession?.title ?? 'Today'}</Text>
 
@@ -1769,15 +1786,6 @@ export default function ChatScreen() {
           </View>
         ) : null}
 
-        {sending ? (
-          <Pressable
-            onPress={() => abortRef.current?.abort()}
-            style={{ alignSelf: 'center', marginTop: space.md }}
-          >
-            <Text style={{ fontSize: 13, color: colors.muted }}>Stop</Text>
-          </Pressable>
-        ) : null}
-
         {compactBusy ? (
           <View style={{ marginTop: space.md }}>
             <Spinner label="Compacting earlier turns" />
@@ -1830,6 +1838,41 @@ export default function ChatScreen() {
             </View>
           ))}
         </ScrollView>
+      ) : null}
+
+      {sending ? (
+        <View
+          style={{
+            flexDirection: 'row',
+            justifyContent: 'center',
+            paddingHorizontal: space.md,
+            paddingTop: 6,
+          }}
+        >
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel="Stop the turn"
+            onPress={stopTurn}
+            hitSlop={8}
+            style={({ pressed }) => ({
+              flexDirection: 'row',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 6,
+              height: 44,
+              minWidth: 160,
+              paddingHorizontal: 18,
+              borderRadius: 22,
+              borderWidth: 1,
+              borderColor: colors.lineStrong,
+              backgroundColor: colors.soft,
+              opacity: pressed ? 0.7 : 1,
+            })}
+          >
+            <Ionicons name="stop-circle-outline" size={18} color={colors.text} />
+            <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text }}>Stop</Text>
+          </Pressable>
+        </View>
       ) : null}
 
       <View

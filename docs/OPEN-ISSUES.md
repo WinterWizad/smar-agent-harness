@@ -5,7 +5,7 @@
 2. **Tool-call log noise.** The TOOL ACTIVITY card repeats every call and can be very long. Fix: collapse repeated calls, group by tool, show a count, and keep the full list behind a tap.
 
 ## Harness bugs (from on-device runs, 2026-12-17/18)
-3. **Stop button does not respond** to taps while a turn is running (hit twice; the turn had to be force-stopped).
+3. **Stop button does not respond** to taps while a turn is running (hit twice; the turn had to be force-stopped). **Fixed 2026-12-21**: Stop is now a fixed 44 dp button above the composer (outside the auto-scrolling list), growth scrolls without animation, and Stop aborts a delegated sub-run too. Pending device check.
 4. **Empty reply after a tool round** (5 occurrences: fitness 1 & 5, fashion 1 & 6, Senku 4). Fixed on 2026-12-18 by synthesizing a visible answer from the steps when the model returns nothing, and a delegation timeout; verify on the next build.
 5. **Long turns.** Causes found: repeating identical tool calls (now broken after 3 repeats), delegated sub-runs with no timeout (now 3 min), plus the model's slow first token (MiniMax ~15-120 s per call). Verify the first two on the next build.
 
