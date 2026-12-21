@@ -59,7 +59,7 @@ tasks.register('fetchRuntime', Exec) {
   commandLine 'node', 'scripts/fetch-runtime.mjs'
 }
 tasks.configureEach {
-  val stagesRuntime =
+  def stagesRuntime =
     name == 'preBuild' ||
       (name.startsWith('merge') && (name.endsWith('Assets') || name.endsWith('JniLibFolders') || name.endsWith('NativeLibs')))
   if (stagesRuntime) dependsOn 'fetchRuntime'
