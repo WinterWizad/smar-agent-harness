@@ -453,7 +453,7 @@ const BASE_TOOL_DEFINITIONS: ToolDef[] = [
     function: {
       name: 'copy_to_clipboard',
       description:
-        'Copy plain text to the device clipboard. Gated like other external writes (writes enabled); the user sees no card, so only copy what they asked for.',
+        'Copy plain text to the device clipboard. Gated like other external writes (writes enabled); the user approves the copy on a card first.',
       parameters: {
         type: 'object',
         properties: { text: { type: 'string', description: 'Text to copy (plain text, capped at 20000 chars)' } },
@@ -1322,6 +1322,10 @@ export function createToolRunner(params: {
   openMode?: 'card' | 'immediate';
   /** Actually opens a link: the card's button or immediate mode calls this. */
   openExternal?: (url: string) => Promise<void> | void;
+  /** Clipboard-write approval card (mirrors suggestDelete). */
+  suggestClipboard?: (input: { text: string }) => void;
+  /** Override the clipboard card (tests/headless). Defaults to card. */
+  clipboardMode?: 'card' | 'immediate';
   /** Builder only: expose the agent-management tools. */
   manageAgents?: boolean;
   proposeAgent?: (draft: AgentDraftInput) => void;
@@ -1365,6 +1369,8 @@ export function createToolRunner(params: {
     suggestOpen,
     openMode,
     openExternal,
+    suggestClipboard,
+    clipboardMode,
     walk,
     terminal,
     browser,
@@ -3172,6 +3178,25 @@ export function createToolRunner(params: {
           };
         }
         const capped = text.slice(0, 20000);
+        // A clipboard write is an external side effect: the user approves it on
+        // a card (immediate mode is only for tests/headless callers).
+        if (clipboardMode !== 'immediate') {
+          if (suggestClipboard) {
+            suggestClipboard({ text: capped });
+            return {
+              content: `A copy card for ${capped.length} characters was shown to the user for approval. Do not claim it is copied yet.`,
+              step: { name: call.name, label: 'Asked to copy', ok: true, pending: true },
+            };
+          }
+          return {
+            content: toolError(
+              'blocked',
+              'Clipboard writes need the user\'s approval, and no approval card is available here.',
+              'Paste the text in chat instead.',
+            ),
+            step: { name: call.name, label: 'Clipboard blocked', ok: false },
+          };
+        }
         try {
           await Clipboard.setStringAsync(capped);
         } catch (error) {

@@ -21,6 +21,7 @@ import { useNavigation, useRoute } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import * as Clipboard from 'expo-clipboard';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { useStore } from '../store/AppStore';
 import { useTheme, radius, space } from '../theme';
@@ -507,6 +508,22 @@ export default function ChatScreen() {
                 at: Date.now() + 2,
                 sessionId,
                 card: { type: 'draft', draft },
+              });
+            });
+            scrollToEnd();
+          },
+          // Clipboard writes are external side effects: show a card instead of
+          // copying silently (the card's button performs the copy).
+          suggestClipboard: ({ text: clipText }) => {
+            update((store) => {
+              const list = store.messages[agentId] ?? (store.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now() + 2,
+                sessionId,
+                card: { type: 'clipboard', text: clipText, status: 'suggested' },
               });
             });
             scrollToEnd();
@@ -1192,6 +1209,28 @@ export default function ChatScreen() {
     });
   };
 
+  const confirmClipboardCard = async (message: Message) => {
+    if (message.card?.type !== 'clipboard') return;
+    const text = message.card.text;
+    try {
+      await Clipboard.setStringAsync(text);
+    } catch {
+      showToast('Could not copy to the clipboard');
+      return;
+    }
+    update((draft) => {
+      const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
+      if (live?.card?.type === 'clipboard') live.card.status = 'copied';
+    });
+  };
+
+  const dismissClipboardCard = (message: Message) => {
+    update((draft) => {
+      const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
+      if (live?.card?.type === 'clipboard') live.card.status = 'dismissed';
+    });
+  };
+
   const dismissMemoryCard = (message: Message) => {
     update((draft) => {
       const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
@@ -1469,6 +1508,17 @@ export default function ChatScreen() {
                   colors={colors}
                   onOpen={() => confirmOpenCard(message)}
                   onDismiss={() => dismissOpenCard(message)}
+                />
+              );
+            }
+            if (card.type === 'clipboard') {
+              return (
+                <ClipboardCardView
+                  key={message.id}
+                  card={card}
+                  colors={colors}
+                  onCopy={() => void confirmClipboardCard(message)}
+                  onDismiss={() => dismissClipboardCard(message)}
                 />
               );
             }
@@ -2457,6 +2507,48 @@ function OpenCardView({
         <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
           <Button label="Dismiss" small onPress={onDismiss} style={{ flex: 1 }} />
           <Button label="Open" small variant="primary" onPress={onOpen} style={{ flex: 1.4 }} />
+        </View>
+      ) : null}
+    </View>
+  );
+}
+
+function ClipboardCardView({
+  card,
+  colors,
+  onCopy,
+  onDismiss,
+}: {
+  card: Extract<NonNullable<Message['card']>, { type: 'clipboard' }>;
+  colors: ReturnType<typeof useTheme>['colors'];
+  onCopy: () => void;
+  onDismiss: () => void;
+}) {
+  const preview = card.text.length > 280 ? `${card.text.slice(0, 280)}…` : card.text;
+  return (
+    <View style={[styles.card, { backgroundColor: colors.soft }]}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+        <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.accent }}>
+          COPY TO CLIPBOARD?
+        </Text>
+        <Text style={{ fontSize: 12, color: colors.muted }}>
+          {card.text.length} chars
+        </Text>
+      </View>
+      <Text style={{ fontSize: 13, color: colors.text2, marginTop: 6, fontFamily: 'monospace' }} numberOfLines={6}>
+        {preview}
+      </Text>
+      <Text style={{ fontSize: 14, color: colors.text2, lineHeight: 20, marginTop: 6 }}>
+        {card.status === 'copied'
+          ? 'Copied to the clipboard.'
+          : card.status === 'dismissed'
+            ? 'Dismissed — nothing was copied.'
+            : 'The agent wants to copy this text to your clipboard.'}
+      </Text>
+      {card.status === 'suggested' ? (
+        <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
+          <Button label="Dismiss" small onPress={onDismiss} style={{ flex: 1 }} />
+          <Button label="Copy" small variant="primary" onPress={onCopy} style={{ flex: 1.4 }} />
         </View>
       ) : null}
     </View>

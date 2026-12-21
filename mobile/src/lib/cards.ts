@@ -45,6 +45,10 @@ export function sanitizeMessageCards(messages: Record<string, Message[]>): void 
         card.url = card.url ?? '';
         card.status =
           card.status === 'opened' || card.status === 'dismissed' ? card.status : 'suggested';
+      } else if (card.type === 'clipboard') {
+        card.text = card.text ?? '';
+        card.status =
+          card.status === 'copied' || card.status === 'dismissed' ? card.status : 'suggested';
       } else if (card.type === 'delete') {
         card.fileId = card.fileId ?? '';
         card.path = card.path ?? '';

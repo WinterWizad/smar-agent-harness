@@ -1869,13 +1869,52 @@ async function main() {
     });
     assert.equal(bad.step.ok, false, 'unsafe schemes refused');
 
-    const copied = await opsRunner.run({
+    // Clipboard writes are external side effects: a card first, unless the
+    // caller explicitly asked for immediate mode (tests/headless).
+    const clipboardCards: string[] = [];
+    const clipboardRunner = createToolRunner({
+      state: opsState,
+      agent: opsAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      allowExternalWrites: true,
+      suggestSave: () => {},
+      suggestClipboard: (input) => clipboardCards.push(input.text),
+    });
+    const askedCopy = await clipboardRunner.run({
       id: 'o4',
       name: 'copy_to_clipboard',
       arguments: JSON.stringify({ text: 'hello clipboard' }),
     });
+    assert.equal(askedCopy.step.ok, true, askedCopy.content);
+    assert.match(askedCopy.content, /Do not claim it is copied yet/);
+    assert.deepEqual(clipboardCards, ['hello clipboard'], 'the card carries the text');
+    const beforeCopy = await opsRunner.run({ id: 'o5', name: 'read_clipboard', arguments: '{}' });
+    assert.match(beforeCopy.content, /empty or holds no text/, 'card mode does not copy by itself');
+
+    const noSink = await opsRunner.run({
+      id: 'o6',
+      name: 'copy_to_clipboard',
+      arguments: JSON.stringify({ text: 'nowhere to approve' }),
+    });
+    assert.equal(noSink.step.ok, false, 'no card sink and no immediate mode refuses');
+
+    const immediateClip = createToolRunner({
+      state: opsState,
+      agent: opsAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      allowExternalWrites: true,
+      suggestSave: () => {},
+      clipboardMode: 'immediate',
+    });
+    const copied = await immediateClip.run({
+      id: 'o7',
+      name: 'copy_to_clipboard',
+      arguments: JSON.stringify({ text: 'hello clipboard' }),
+    });
     assert.equal(copied.step.ok, true, copied.content);
-    const read = await opsRunner.run({ id: 'o5', name: 'read_clipboard', arguments: '{}' });
+    const read = await immediateClip.run({ id: 'o8', name: 'read_clipboard', arguments: '{}' });
     assert.match(read.content, /hello clipboard/);
 
     const planRunner = createToolRunner({
@@ -6903,11 +6942,12 @@ async function main() {
         { id: 'm2', from: 'agent', kind: 'card', at: 6, card: { type: 'draft', draft: { id: 'd1' } } as Message['card'] },
         { id: 'm3', from: 'agent', kind: 'card', at: 7, card: { type: 'file' } as Message['card'] },
         { id: 'm4', from: 'agent', kind: 'card', at: 8, card: { type: 'open', url: 'https://x' } as Message['card'] },
+        { id: 'm6', from: 'agent', kind: 'card', at: 10, card: { type: 'clipboard' } as Message['card'] },
         { id: 'm5', from: 'me', kind: 'text', text: 'hi', at: 9 },
       ],
     };
     sanitizeMessageCards(legacy);
-    const [memory, draftCard, fileCard, openCard, textMsg] = legacy.a;
+    const [memory, draftCard, fileCard, openCard, clipboardCard, textMsg] = legacy.a;
     assert.ok(memory.card?.type === 'memory');
     assert.equal(memory.card.title, 'Memory');
     assert.deepEqual(memory.card.rows, []);
@@ -6922,8 +6962,69 @@ async function main() {
     assert.equal(fileCard.card.mime, 'application/octet-stream');
     assert.ok(openCard.card?.type === 'open');
     assert.equal(openCard.card.status, 'suggested');
+    assert.ok(clipboardCard.card?.type === 'clipboard');
+    assert.equal(clipboardCard.card.text, '');
+    assert.equal(clipboardCard.card.status, 'suggested');
     assert.equal(textMsg.card, undefined, 'plain text messages are untouched');
     console.log('CARD-SANITIZE CHECKS OK');
+  }
+
+  // A retried photo turn still carries its image: explicit vision images are
+  // attached to the last user message even when later bubbles follow it.
+  {
+    const requests: any[] = [];
+    const fake = createServer((req, res) => {
+      let raw = '';
+      req.on('data', (chunk) => (raw += chunk));
+      req.on('end', () => {
+        requests.push(JSON.parse(raw));
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: 'Seen.' }, finish_reason: 'stop' }] })}\n\n`);
+        res.write('data: [DONE]\n\n');
+        res.end();
+      });
+    });
+    await new Promise<void>((resolve) => fake.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const address = fake.address();
+      const port = typeof address === 'object' && address ? address.port : 0;
+      const liveState = createSeedState();
+      liveState.settings.provider = 'custom';
+      liveState.settings.baseUrl = `http://127.0.0.1:${port}`;
+      liveState.settings.model = 'test-model';
+      const chatAgent = liveState.agents.find((item) => item.id === 'fashion')!;
+      // A failed photo turn with bubbles after it (the retry shape).
+      const photoTurn: Message[] = [
+        {
+          id: 'u-photo', from: 'me', kind: 'text', text: 'What is this?', at: Date.now(), sessionId: 's1',
+          attachments: [{ id: 'att-1', kind: 'image', name: 'fit.jpg', type: 'image/jpeg', uri: 'file:///stub/fit.jpg' }],
+        },
+        { id: 'a-failed', from: 'agent', kind: 'text', text: '', at: Date.now(), sessionId: 's1', error: 'timeout' },
+        { id: 'card-1', from: 'agent', kind: 'card', at: Date.now(), sessionId: 's1', card: { type: 'info', label: 'Tool activity', text: 'x' } },
+        { id: 'card-2', from: 'agent', kind: 'card', at: Date.now(), sessionId: 's1', card: { type: 'info', label: 'Retry', text: 'y' } },
+      ];
+      await streamReply({
+        state: liveState,
+        keys: {},
+        agent: chatAgent,
+        history: photoTurn,
+        onDelta: () => {},
+        visionImages: ['data:image/jpeg;base64,QUJD'],
+      });
+      const sent = requests.at(-1).messages;
+      const lastUser = [...sent].reverse().find((message: any) => message.role === 'user');
+      assert.ok(Array.isArray(lastUser.content), 'retried photo turn sends content parts');
+      const imagePart = lastUser.content.find((part: any) => part.type === 'image_url');
+      assert.ok(imagePart, 'retried photo is attached despite trailing bubbles');
+      assert.equal(imagePart.image_url.url, 'data:image/jpeg;base64,QUJD');
+      // The legacy inline fallback still refuses to hoist an old message's photo.
+      await streamReply({ state: liveState, keys: {}, agent: chatAgent, history: photoTurn, onDelta: () => {} });
+      const legacyUser = [...requests.at(-1).messages].reverse().find((message: any) => message.role === 'user');
+      assert.ok(!Array.isArray(legacyUser.content), 'old inline photo is not hoisted onto a distant turn');
+      console.log('VISION-ATTACH CHECKS OK');
+    } finally {
+      fake.close();
+    }
   }
 
   // Clearing memory deletes only files owned by that agent.

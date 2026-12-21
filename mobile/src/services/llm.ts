@@ -563,15 +563,19 @@ function historyToApi(history: Message[], target?: { provider: string; model: st
  *  disk; old snapshots still carry dataUri on the attachment itself. */
 function withImages(history: Message[], apiMessages: ApiMessage[], visionImages?: string[]): ApiMessage[] {
   const lastMeIndex = history.map((message) => message.from).lastIndexOf('me');
-  // Photos belong to the turn that sent them: never hoist an older message's
-  // photos onto a newer user turn.
-  if (lastMeIndex < 0 || lastMeIndex < history.length - 3) return apiMessages;
-  const recent = visionImages?.length
-    ? visionImages.slice(-2)
-    : (history[lastMeIndex].attachments ?? [])
-        .filter((attachment) => attachment.kind === 'image' && attachment.dataUri)
-        .map((attachment) => attachment.dataUri as string)
-        .slice(-2);
+  if (lastMeIndex < 0) return apiMessages;
+  // Explicit images come from the turn being sent right now (including a
+  // retry of a failed photo turn), so they are never too old to attach.
+  const explicit = visionImages?.length ? visionImages.slice(-2) : undefined;
+  // Inline dataUri photos are a legacy snapshot field: they belong to the turn
+  // that sent them, so never hoist an older message's photos onto a newer one.
+  if (!explicit && lastMeIndex < history.length - 3) return apiMessages;
+  const recent =
+    explicit ??
+    (history[lastMeIndex].attachments ?? [])
+      .filter((attachment) => attachment.kind === 'image' && attachment.dataUri)
+      .map((attachment) => attachment.dataUri as string)
+      .slice(-2);
 
   if (!recent.length) return apiMessages;
 

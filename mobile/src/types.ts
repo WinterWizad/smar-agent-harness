@@ -177,6 +177,12 @@ export type Card =
       url: string;
       title?: string;
       status: 'suggested' | 'opened' | 'dismissed';
+    }
+  | {
+      /** Copying text to the device clipboard, waiting for the user's tap. */
+      type: 'clipboard';
+      text: string;
+      status: 'suggested' | 'copied' | 'dismissed';
     };
 
 export interface Message {

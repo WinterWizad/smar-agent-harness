@@ -15,8 +15,8 @@
 8. `retryRef` survives a session switch, so Retry can target the previous session. **Fixed 2026-12-21**: cleared when the failed placeholder is not in the current messages. Pending device check.
 9. Jobs screen clock does not tick while open. **Fixed 2026-12-21**: `now` ticks every 15 s. Pending device check.
 10. Old persisted cards can miss fields (`memoryFiles`, `mime`) and crash the sheet. **Fixed 2026-12-21**: `sanitizeMessageCards` on load + render guards; smoke: CARD-SANITIZE. Pending device check.
-11. Clipboard writes have no approval card (documented, but worth routing through one).
-12. A retried photo attachment can be silently dropped by the vision distance check.
+11. Clipboard writes have no approval card (documented, but worth routing through one). **Fixed 2026-12-21**: `copy_to_clipboard` now shows a Copy/Dismiss card (immediate mode only for tests/headless; refused with no card sink); smoke: EXTERNAL CHECKS. Pending device check.
+12. A retried photo attachment can be silently dropped by the vision distance check. **Fixed 2026-12-21**: explicit turn images attach even when bubbles follow the user message; the distance guard only applies to legacy inline photos; smoke: VISION-ATTACH. Pending device check.
 
 ## Blocked on the user
 13. G0 same-endpoint comparison with OpenCode (needs their OpenCode setup/key).
