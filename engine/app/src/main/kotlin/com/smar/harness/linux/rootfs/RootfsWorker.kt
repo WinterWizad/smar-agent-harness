@@ -15,7 +15,7 @@ data class BundledRootfs(
   val version: String,
   val schema: Int,
   val sha256: String,
-  /** Asset path inside the APK, for example rootfs/rootfs-1.0.tar.gz. */
+  /** Asset path inside the APK, for example rootfs/rootfs-1.0.bin. */
   val asset: String,
 )
 

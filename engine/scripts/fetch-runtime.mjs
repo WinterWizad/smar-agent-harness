@@ -43,7 +43,9 @@ const ROOTFS = {
   schema: 1,
   digest: 'sha256:e8aec582d9747d2837a39db4c7b4a443b1e28562159b1ad600f6237f25b83900',
   size: 28154115,
-  asset: join(ASSET_DIR, 'rootfs-1.0.tar.gz'),
+  // Not `.gz`: aapt2 strips that extension and re-packs the tar, which would
+  // change both the asset name and the bytes the engine expects.
+  asset: join(ASSET_DIR, 'rootfs-1.0.bin'),
 };
 
 const sha256 = (path) => createHash('sha256').update(readFileSync(path)).digest('hex');

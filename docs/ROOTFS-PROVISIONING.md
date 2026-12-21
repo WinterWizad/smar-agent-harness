@@ -61,10 +61,12 @@ the previous rootfs (if any) stays intact on failure.
   - `app/src/main/jniLibs/arm64-v8a/libproot-loader.so`
   - `app/src/main/jniLibs/arm64-v8a/libtalloc.so`
   - `app/src/main/jniLibs/arm64-v8a/libandroid-shmem.so`
-  - `app/src/main/assets/rootfs/rootfs-1.0.tar.gz`
+  - `app/src/main/assets/rootfs/rootfs-1.0.bin`
 
   Staged files are gitignored (`engine/build/runtime-fetch/` holds only the
-  cache used while staging).
+  cache used while staging). The rootfs asset keeps a `.bin` suffix on purpose:
+  aapt2 strips a `.gz` suffix and re-packs the tar, which changes both the
+  asset name and the bytes the engine expects.
 - PRoot patch: the upstream Termux binary is linked with `RUNPATH`
   `/data/data/com.termux/files/usr/lib` and `NEEDED libtalloc.so.2`. The script
   patches the two strings in place to `$ORIGIN` and `libtalloc.so`, so the

@@ -217,7 +217,7 @@ allocations whose backing directory is gone and dropping stale reservations.
 ### Bundled setup (v1)
 
 v1 has no release feed for the rootfs yet. Instead the engine APK bundles a
-pinned Debian bookworm-slim arm64 gzip tar (`assets/rootfs/rootfs-1.0.tar.gz`)
+pinned Debian bookworm-slim arm64 gzip tar (`assets/rootfs/rootfs-1.0.bin`)
 and PRoot as native libraries (`jniLibs/arm64-v8a/libproot.so`, its loader,
 `libtalloc.so`, `libandroid-shmem.so`). `engine/scripts/fetch-runtime.mjs`
 fetches and verifies these inputs at build time; they are gitignored.

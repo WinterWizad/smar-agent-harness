@@ -529,7 +529,7 @@ class EngineService : Service() {
     private const val ROOTFS_VERSION = "1.0"
     private const val ROOTFS_SCHEMA = 1
     private const val ROOTFS_SHA256 = "e8aec582d9747d2837a39db4c7b4a443b1e28562159b1ad600f6237f25b83900"
-    private const val ROOTFS_ASSET = "rootfs/rootfs-1.0.tar.gz"
+    private const val ROOTFS_ASSET = "rootfs/rootfs-1.0.bin"
   }
 
   private fun readBounded(input: InputStream, limit: Long): ByteArray {
