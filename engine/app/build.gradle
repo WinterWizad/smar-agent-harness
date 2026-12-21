@@ -27,6 +27,18 @@ android {
     }
   }
 
+  signingConfigs {
+    // Reuse the SMAR debug key so CI-built engine APKs install over the
+    // already-installed debug builds instead of being rejected for a
+    // signature mismatch. The path is relative to this module.
+    debug {
+      storeFile file('../mobile/signing/debug.keystore')
+      storePassword 'android'
+      keyAlias 'androiddebugkey'
+      keyPassword 'android'
+    }
+  }
+
   buildFeatures {
     aidl true
   }
