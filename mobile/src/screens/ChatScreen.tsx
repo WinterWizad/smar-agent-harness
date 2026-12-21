@@ -45,6 +45,7 @@ import { likelyVisionModel } from '../lib/providers';
 import {
   agentById,
   agentFolder,
+  approveDraftOnce,
   fileAtPath,
   filePath,
   formatRelative,
@@ -216,6 +217,13 @@ export default function ChatScreen() {
   // Reopening a chat or the app must not lose the Retry action: rebuild the
   // pending turn from its failed bubble and the user message just before it.
   useEffect(() => {
+    // A pending retry belongs to the session it failed in. After switching
+    // chats, drop it so Retry (or the auto-retry timer) can never target the
+    // previous session's failed turn.
+    if (retryRef.current && !messages.some((item) => item.id === retryRef.current?.placeholderId)) {
+      retryRef.current = null;
+      autoRetryRef.current = 0;
+    }
     if (retryRef.current || sendingRef.current) return;
     let failedIndex = -1;
     for (let index = messages.length - 1; index >= 0; index--) {
@@ -1069,18 +1077,23 @@ export default function ChatScreen() {
       navigation.navigate('Chat', { agentId: draft.agentId });
       return;
     }
-    let created = '';
+    let created: { agentId: string; created: boolean } | null = null;
     update((store) => {
-      const liveDraft: Draft = { ...draft };
-      const agentCopy = createAgentFromDraft(store, liveDraft);
-      created = agentCopy.id;
-      markDraftCardApproved(store, draft.id, agentCopy.id);
+      created = approveDraftOnce(store, draft);
     });
     setSheet(null);
+    // The assignment happens inside the update recipe, which TS cannot see.
+    const result = created as { agentId: string; created: boolean } | null;
+    // A double tap on the same card: the first tap already created the agent.
+    if (!result || !result.created) {
+      const existing = result?.agentId ?? draft.agentId;
+      if (existing) navigation.navigate('Chat', { agentId: existing });
+      return;
+    }
     showToast(`${draft.name} created`);
     playSound('created');
     haptic('light');
-    if (created) navigation.navigate('Chat', { agentId: created });
+    navigation.navigate('Chat', { agentId: result.agentId });
   };
 
   const saveMemoryCard = (message: Message) => {
@@ -1160,11 +1173,16 @@ export default function ChatScreen() {
   const confirmOpenCard = (message: Message) => {
     if (message.card?.type !== 'open') return;
     const url = message.card.url;
-    update((draft) => {
-      const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
-      if (live?.card?.type === 'open') live.card.status = 'opened';
-    });
-    Linking.openURL(url).catch(() => showToast('Could not open that link'));
+    const markOpened = () =>
+      update((draft) => {
+        const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
+        if (live?.card?.type === 'open') live.card.status = 'opened';
+      });
+    // Only mark the card opened once the URL actually opened; a failed open
+    // keeps the button available for another try.
+    Linking.openURL(url)
+      .then(markOpened)
+      .catch(() => showToast('Could not open that link'));
   };
 
   const dismissOpenCard = (message: Message) => {
@@ -1455,7 +1473,7 @@ export default function ChatScreen() {
               );
             }
             if (card.type === 'file') {
-              const isImage = card.mime.startsWith('image/');
+              const isImage = (card.mime ?? '').startsWith('image/');
               return (
                 <Pressable
                   key={message.id}
@@ -1478,7 +1496,7 @@ export default function ChatScreen() {
                     {card.path}
                   </Text>
                   <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }}>
-                    {card.mime} · tap to open
+                    {card.mime ?? 'application/octet-stream'} · tap to open
                   </Text>
                 </Pressable>
               );
@@ -2343,8 +2361,8 @@ function DraftCardView({
                   ],
                 ] as [string, string][])
               : []),
-            ['Memory', draft.memoryFiles.join(', ') || 'None'],
-            ['Tools', draft.tools.join(', ') || 'Chat only'],
+            ['Memory', (draft.memoryFiles ?? []).join(', ') || 'None'],
+            ['Tools', (draft.tools ?? []).join(', ') || 'Chat only'],
             ['Access', draft.access],
           ]}
         />
@@ -2462,12 +2480,12 @@ function MemoryCardView({
     <View style={[styles.card, { backgroundColor: colors.soft }]}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
         <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
-          {card.title.toUpperCase()}
+          {(card.title ?? 'Memory').toUpperCase()}
         </Text>
         <Text style={{ fontSize: 11, color: colors.muted }}>{card.fileName}</Text>
       </View>
       <View style={{ marginTop: 6 }}>
-        <KeyValue colors={colors} rows={card.rows} />
+        <KeyValue colors={colors} rows={card.rows ?? []} />
       </View>
       {card.chips?.length ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>

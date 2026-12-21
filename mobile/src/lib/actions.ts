@@ -645,3 +645,33 @@ export function markDraftCardApproved(state: AppState, draftId: string, agentId:
     });
   });
 }
+
+/**
+ * Approve a draft exactly once. A double tap on "Approve & create" runs this
+ * twice; the second call sees the stored card already approved and returns
+ * the existing agent instead of creating a duplicate. Pure so smoke can test it.
+ */
+export function approveDraftOnce(
+  state: AppState,
+  draft: Draft,
+): { agentId: string; created: boolean } | null {
+  let live: Draft | undefined;
+  Object.values(state.messages).forEach((messages) => {
+    messages.forEach((message) => {
+      if (message.card?.type === 'draft' && message.card.draft.id === draft.id) {
+        live = message.card.draft;
+      }
+    });
+  });
+  const source = live ?? draft;
+  if (source.status === 'approved' && source.agentId) {
+    const exists = state.agents.some((agent) => agent.id === source.agentId);
+    if (exists) return { agentId: source.agentId, created: false };
+  }
+  if (draft.status === 'approved' && draft.agentId && state.agents.some((agent) => agent.id === draft.agentId)) {
+    return { agentId: draft.agentId, created: false };
+  }
+  const agent = createAgentFromDraft(state, { ...source, status: 'draft' });
+  markDraftCardApproved(state, draft.id, agent.id);
+  return { agentId: agent.id, created: true };
+}

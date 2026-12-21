@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, TextInput, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -43,7 +43,13 @@ export default function JobsScreen() {
   const [promptDraft, setPromptDraft] = useState('');
   const [timeDraft, setTimeDraft] = useState('');
   const styles = makeStyles(colors);
-  const now = Date.now();
+  // Status ("Done today", "Pending", "Retrying") depends on the wall clock;
+  // tick while the screen is open so it changes without leaving the screen.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 15000);
+    return () => clearInterval(timer);
+  }, []);
 
   const openEdit = (job: ScheduledJob) => {
     setEditingId(job.id);

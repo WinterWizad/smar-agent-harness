@@ -107,3 +107,17 @@ build alone.
 - **Chat retry UX**: the provider error and the retry attempt are now shown under the spinner instead of a bare "Thinking" (code fix, device re-check pending the next build).
 
 | 35 | Uploads can be approved but not sent: Send upload fails because the native bridge does not implement `bridge.stageInbox` (nor `bridge.fetchOutboxFile`). | The file-transfer half of the AIDL bridge (ParcelFileDescriptor) is not connected yet. | Open (known limitation). Outbox imports on the phone cannot fetch their files either until it is. |
+## Audit-fix batch (2026-12-21, OPEN-ISSUES 6-10)
+
+- Off-device gates: `npm run typecheck` clean; `npm run smoke` SMOKE OK (new DOUBLE-APPROVE and CARD-SANITIZE checks); `npm run terminal:check` 33 checks passed; `npm run compaction:test` COMPACTION OK.
+- Device check pending: no adb device attached at fix time; re-verify on the next installed build.
+
+| 36 | Double-tapping "Approve & create" on a draft card created two agents. | `approveDraft` called `createAgentFromDraft` on every tap with no once-guard. | `approveDraftOnce` re-checks the stored card's status and returns the existing agent on the second tap; the screen navigates to it instead of toasting "created". Smoke: DOUBLE-APPROVE CHECKS OK. Device check pending. |
+
+| 37 | An open-link card was marked opened even when `Linking.openURL` failed, so the button disappeared though nothing opened. | The status was written before the open resolved (fire-and-forget). | The card is marked opened only in the promise's success path; a failure shows "Could not open that link" and keeps the button. Device check pending. |
+
+| 38 | Retry (and the auto-retry timer) could target the previous chat's failed turn after switching sessions. | `retryRef` survived the session switch. | On a session switch, a pending retry whose failed placeholder is not in the current messages is dropped (and the auto-retry counter reset). Device check pending. |
+
+| 39 | The Jobs screen kept showing stale "next run" times while open. | `now` was read once per render and never updated. | `now` ticks every 15 s while the screen is mounted. Device check pending. |
+
+| 40 | A card persisted by an older app version (or restored from a backup) could miss `memoryFiles` / `mime` / `rows` and crash the chat sheet. | Card views read those fields directly. | `sanitizeMessageCards` fills safe defaults on load (`normalize` in the store) and the render paths guard `card.mime`, `card.rows`, `card.title`, `draft.memoryFiles` and `draft.tools`. Smoke: CARD-SANITIZE CHECKS OK. Device check pending. |

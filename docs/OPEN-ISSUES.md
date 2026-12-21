@@ -10,11 +10,11 @@
 5. **Long turns.** Causes found: repeating identical tool calls (now broken after 3 repeats), delegated sub-runs with no timeout (now 3 min), plus the model's slow first token (MiniMax ~15-120 s per call). Verify the first two on the next build.
 
 ## Accepted audit findings (from the 2026-12-17 quality audit, not yet fixed)
-6. Approve-draft can run twice on a double tap (no once-guard).
-7. Open-link card is marked opened before `Linking.openURL` resolves.
-8. `retryRef` survives a session switch, so Retry can target the previous session.
-9. Jobs screen clock does not tick while open.
-10. Old persisted cards can miss fields (`memoryFiles`, `mime`) and crash the sheet.
+6. Approve-draft can run twice on a double tap (no once-guard). **Fixed 2026-12-21**: `approveDraftOnce` reuses the existing agent on the second tap; smoke: DOUBLE-APPROVE. Pending device check.
+7. Open-link card is marked opened before `Linking.openURL` resolves. **Fixed 2026-12-21**: marked only after the open resolves. Pending device check.
+8. `retryRef` survives a session switch, so Retry can target the previous session. **Fixed 2026-12-21**: cleared when the failed placeholder is not in the current messages. Pending device check.
+9. Jobs screen clock does not tick while open. **Fixed 2026-12-21**: `now` ticks every 15 s. Pending device check.
+10. Old persisted cards can miss fields (`memoryFiles`, `mime`) and crash the sheet. **Fixed 2026-12-21**: `sanitizeMessageCards` on load + render guards; smoke: CARD-SANITIZE. Pending device check.
 11. Clipboard writes have no approval card (documented, but worth routing through one).
 12. A retried photo attachment can be silently dropped by the vision distance check.
 

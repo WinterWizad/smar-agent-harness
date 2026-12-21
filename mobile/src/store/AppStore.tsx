@@ -15,6 +15,7 @@ import { cancelAllReminders, rescheduleReminders } from '../services/notificatio
 import { clearWorkspaceFiles } from '../services/tools';
 import { registerScheduler } from '../services/scheduler';
 import { clearChatPhotos } from '../lib/photoStore';
+import { sanitizeMessageCards } from '../lib/cards';
 import { defaultTerminalAccess, normalizeTerminalSettings } from '../lib/terminalState';
 import {
   ApiKeyMap,
@@ -165,6 +166,10 @@ function normalize(state: AppState): AppState {
       if (!message.sessionId) message.sessionId = active;
     });
   });
+
+  // Cards written by older versions (or restored from an old backup) may miss
+  // fields the card views read; fill them before the chat ever renders.
+  sanitizeMessageCards(normalized.messages);
 
   // A crash mid-stream can persist an empty agent bubble; after reload it
   // would render as an endless "Thinking" spinner.

@@ -7,6 +7,7 @@ import { createHash } from 'node:crypto';
 import { createSeedState, SNAPSHOT_VERSION } from '../src/data/seed';
 import {
   agentFolder,
+  approveDraftOnce,
   canAgentReadFile,
   clearAgentMemory,
   cloneFileForCopy,
@@ -35,6 +36,7 @@ import { mergeReasoning, parseChunk, reasoningReplayFields, streamReply } from '
 import { modelProfileFor, requestProfileLine } from '../src/lib/modelProfile';
 import { filePhotoIntoWorkspace } from '../src/lib/photoWorkspace';
 import { createWalkAccumulator } from '../src/lib/walk';
+import { sanitizeMessageCards } from '../src/lib/cards';
 import { createToolRunner } from '../src/services/tools';
 import { readTextWindow } from '../src/lib/textWindow';
 import {
@@ -6867,6 +6869,61 @@ async function main() {
     assert.equal(past.text, '');
     assert.equal(past.next, null);
     console.log('UTF-8 WINDOW CHECKS OK');
+  }
+
+  // Double-approve guard: a second tap reuses the agent the first created.
+  {
+    const fresh = createSeedState();
+    const doubleSpec = heuristicSpec('one that tracks my workouts');
+    const doubleDraft = draftFromSpec('one that tracks my workouts', doubleSpec);
+    const cardMessage: Message = {
+      id: 'draft-card-1',
+      from: 'agent',
+      kind: 'card',
+      at: Date.now(),
+      sessionId: 's1',
+      card: { type: 'draft', draft: doubleDraft },
+    };
+    fresh.messages.builder = [...(fresh.messages.builder ?? []), cardMessage];
+    const agentsBefore = fresh.agents.length;
+    const first = approveDraftOnce(fresh, doubleDraft);
+    assert.ok(first?.created, 'first approve creates the agent');
+    const second = approveDraftOnce(fresh, doubleDraft);
+    assert.equal(second?.created, false, 'second approve creates nothing');
+    assert.equal(second?.agentId, first?.agentId, 'second approve returns the same agent');
+    assert.equal(fresh.agents.length, agentsBefore + 1, 'exactly one agent was created');
+    console.log('DOUBLE-APPROVE CHECKS OK');
+  }
+
+  // Legacy cards (old app version / restored backup) get safe fields.
+  {
+    const legacy: Record<string, Message[]> = {
+      a: [
+        { id: 'm1', from: 'agent', kind: 'card', at: 5, card: { type: 'memory' } as Message['card'] },
+        { id: 'm2', from: 'agent', kind: 'card', at: 6, card: { type: 'draft', draft: { id: 'd1' } } as Message['card'] },
+        { id: 'm3', from: 'agent', kind: 'card', at: 7, card: { type: 'file' } as Message['card'] },
+        { id: 'm4', from: 'agent', kind: 'card', at: 8, card: { type: 'open', url: 'https://x' } as Message['card'] },
+        { id: 'm5', from: 'me', kind: 'text', text: 'hi', at: 9 },
+      ],
+    };
+    sanitizeMessageCards(legacy);
+    const [memory, draftCard, fileCard, openCard, textMsg] = legacy.a;
+    assert.ok(memory.card?.type === 'memory');
+    assert.equal(memory.card.title, 'Memory');
+    assert.deepEqual(memory.card.rows, []);
+    assert.equal(memory.card.status, 'suggested');
+    assert.ok(draftCard.card?.type === 'draft');
+    assert.equal(draftCard.card.draft.name, 'New agent');
+    assert.deepEqual(draftCard.card.draft.tools, []);
+    assert.deepEqual(draftCard.card.draft.memoryFiles, []);
+    assert.equal(draftCard.card.draft.status, 'draft');
+    assert.equal(draftCard.card.draft.id, 'd1', 'a known id is kept');
+    assert.ok(fileCard.card?.type === 'file');
+    assert.equal(fileCard.card.mime, 'application/octet-stream');
+    assert.ok(openCard.card?.type === 'open');
+    assert.equal(openCard.card.status, 'suggested');
+    assert.equal(textMsg.card, undefined, 'plain text messages are untouched');
+    console.log('CARD-SANITIZE CHECKS OK');
   }
 
   // Clearing memory deletes only files owned by that agent.
