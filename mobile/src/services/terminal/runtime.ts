@@ -9,7 +9,14 @@ import type { TerminalClient } from './client';
 import type { TerminalSurface } from './surface';
 import type { EngineInstaller, ReleaseSource } from './releaseInstall';
 
-export type EngineStatus = 'missing' | 'installing' | 'provisioning' | 'ready' | 'repairing' | 'failed';
+export type EngineStatus =
+  | 'missing'
+  | 'installing'
+  | 'not-provisioned'
+  | 'provisioning'
+  | 'ready'
+  | 'repairing'
+  | 'failed';
 
 export interface EngineReleaseRuntime {
   /** https URL of the signed manifest document this feed came from. */

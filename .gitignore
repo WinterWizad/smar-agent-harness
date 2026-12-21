@@ -11,3 +11,8 @@ mobile/.expo/
 mobile/node_modules/
 mobile/dist/
 *.stackdump
+
+# Staged Linux runtime (fetched by engine/scripts/fetch-runtime.mjs)
+engine/app/src/main/jniLibs/
+engine/app/src/main/assets/rootfs/
+engine/build/runtime-fetch/

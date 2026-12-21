@@ -51,3 +51,13 @@ dependencies {
   implementation 'com.google.code.gson:gson:2.11.0'
   testImplementation 'junit:junit:4.13.2'
 }
+
+// Stage the bundled PRoot runtime and Debian rootfs asset before every build.
+// The script is pinned by SHA-256 and skips files that are already staged.
+tasks.register('fetchRuntime', Exec) {
+  workingDir rootProject.projectDir
+  commandLine 'node', 'scripts/fetch-runtime.mjs'
+}
+tasks.named('preBuild').configure {
+  dependsOn 'fetchRuntime'
+}

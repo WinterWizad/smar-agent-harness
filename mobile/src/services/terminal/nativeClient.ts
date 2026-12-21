@@ -40,6 +40,7 @@ import type { PackActionArgs, PackCancelArgs, PackCancelResult, PackJobResult, P
 import type { ApprovalDecisionArgs, ApprovalListResult, ApprovalRequestArgs } from './approvalViewModel';
 import type { ApprovalRequest } from './approvals';
 import type { SettingsUpdateArgs } from './settingsSync';
+import { validateRootfsStatus, type RootfsStatus } from './rootfs';
 
 export interface SmarEngineBridge {
   call(method: string, envelope: string | null): Promise<string | null>;
@@ -175,6 +176,16 @@ export class NativeTerminalClient implements TerminalClient {
 
   decideApproval(args: ApprovalDecisionArgs): Promise<ApprovalRequest> {
     return this.call<ApprovalRequest>('approval.decide', args);
+  }
+
+  async rootfsStatus(): Promise<RootfsStatus> {
+    const status = validateRootfsStatus(await this.call<unknown>('rootfs.status', {}));
+    return status ?? { state: 'unavailable', busy: false };
+  }
+
+  async provisionRootfs(): Promise<RootfsStatus> {
+    const status = validateRootfsStatus(await this.call<unknown>('rootfs.provision', {}));
+    return status ?? { state: 'unavailable', busy: false };
   }
 
   storageBreakdown(): Promise<unknown> {

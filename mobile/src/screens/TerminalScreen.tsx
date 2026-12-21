@@ -29,7 +29,8 @@ import {
 } from '../services/terminal/releaseInstall';
 import { TerminalRendererModel } from '../services/terminal/renderer';
 import { DEFAULT_ANSI_STYLE, prepareAnsi, type AnsiStyle } from '../services/terminal/ansi';
-import { getTerminalRuntime, type TerminalRuntime } from '../services/terminal/runtime';
+import { getTerminalRuntime, setTerminalRuntime, type TerminalRuntime } from '../services/terminal/runtime';
+import { hasActiveRootfs } from '../services/terminal/rootfs';
 import { buildTerminalViewModel } from '../services/terminal/viewModel';
 import { clampWaitTimeout, describeWait, nextWaitDelay, type WaitView } from '../services/terminal/sessionWait';
 import { gapSummary, viewerStatus } from '../services/terminal/scrollback';
@@ -468,12 +469,65 @@ export default function TerminalScreen() {
     }
   };
 
+  /** Reflect a new engine state in both the process runtime and this screen. */
+  const applyEngine = (engine: TerminalRuntime['engine'], detail?: string) => {
+    const current = getTerminalRuntime();
+    const next: TerminalRuntime = { ...current, engine };
+    if (detail) next.detail = detail;
+    else delete next.detail;
+    setTerminalRuntime(next);
+    setRuntime(next);
+  };
+
+  /** Poll the engine until the rootfs setup finishes or fails. */
+  const waitForRootfs = async () => {
+    const engine = getTerminalRuntime().client;
+    if (!engine) return;
+    let status = await engine.rootfsStatus();
+    for (let attempt = 0; attempt < 240; attempt += 1) {
+      if (hasActiveRootfs(status)) {
+        applyEngine('ready');
+        showToast('Linux environment ready');
+        return;
+      }
+      if (status.state === 'failed' || (!status.busy && status.state === 'idle')) break;
+      applyEngine('provisioning');
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      status = await engine.rootfsStatus();
+    }
+    if (hasActiveRootfs(status)) {
+      applyEngine('ready');
+      showToast('Linux environment ready');
+      return;
+    }
+    applyEngine('failed', status.error ?? 'The Linux environment setup did not finish. Retry to continue.');
+  };
+
+  /** One-time setup of the bundled Debian root filesystem. */
+  const provision = () => {
+    if (!client) return;
+    applyEngine('provisioning');
+    void run(async () => {
+      await client.provisionRootfs();
+      await waitForRootfs();
+    });
+  };
+
   const handleSetupAction = (id: SetupActionId) => {
     if (id === 'install' || id === 'update') {
       void installEngine(id);
       return;
     }
+    if (id === 'provision') {
+      provision();
+      return;
+    }
     if (id === 'retry') {
+      // A failed rootfs setup is retried by starting the setup again.
+      if (runtime.engine === 'failed' && client) {
+        provision();
+        return;
+      }
       void refresh();
       showToast('Retrying');
       return;

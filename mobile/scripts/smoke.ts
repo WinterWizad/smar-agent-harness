@@ -4437,6 +4437,9 @@ async function main() {
   {
     assert.equal(new Set(RPC_METHODS).size, RPC_METHODS.length);
     assert.ok(RPC_METHODS.includes('session.start') && RPC_METHODS.includes('bridge.stageInbox'));
+    assert.ok(RPC_METHODS.includes('rootfs.status') && RPC_METHODS.includes('rootfs.provision'));
+    assert.equal(validateRpcRequest({ operationId: 'op-1', method: 'rootfs.status', params: { x: 1 } }).ok, false);
+    assert.equal(validateRpcRequest({ operationId: 'op-1', method: 'rootfs.status' }).ok, true);
 
     assert.equal(validateRpcRequest({ operationId: 'op-1', method: 'session.start', params: { command: 'ls' } }).ok, true);
     assert.equal(validateRpcRequest({ operationId: 'bad id!', method: 'session.start' }).ok, false);
@@ -6527,7 +6530,7 @@ async function main() {
     assert.match(ready.summary, /2 trusted keys/);
 
     // Every engine state has a label and a known tone.
-    for (const status of ['missing', 'installing', 'provisioning', 'ready', 'repairing', 'failed'] as const) {
+    for (const status of ['missing', 'installing', 'not-provisioned', 'provisioning', 'ready', 'repairing', 'failed'] as const) {
       const view = describeReleaseFeed({ engine: status });
       assert.equal(typeof view.engineLabel, 'string');
       assert.equal(['ok', 'info', 'warning', 'error'].includes(view.engineTone), true);
@@ -6773,6 +6776,10 @@ async function main() {
       assert.equal(buildEngineSetup({ ...base, engine }).card?.actions.length, 0);
     }
     assert.equal(buildEngineSetup({ ...base, engine: 'repairing' }).card?.actions[0].id, 'retry');
+
+    const notProvisioned = buildEngineSetup({ ...base, engine: 'not-provisioned' });
+    assert.equal(notProvisioned.status, 'not-provisioned');
+    assert.deepEqual(notProvisioned.card?.actions.map((action) => action.id), ['provision']);
 
     const failed = buildEngineSetup({ ...base, engine: 'failed', detail: 'Disk full' });
     assert.equal(failed.status, 'failed');

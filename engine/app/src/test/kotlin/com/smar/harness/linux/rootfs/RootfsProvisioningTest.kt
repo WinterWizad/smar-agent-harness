@@ -151,6 +151,17 @@ class ArchiveExtractorTest {
   }
 
   @Test
+  fun `absolute symlinks inside the root are kept`() {
+    Assume.assumeFalse(System.getProperty("os.name").startsWith("Windows"))
+    val root = folder.newFolder("absolute-link").toPath()
+    val source = archive("absolute-link.tar.gz")
+    Tar().dir("usr/bin").dir("etc/alternatives").symlink("etc/alternatives/awk", "/usr/bin/mawk").writeGz(source)
+    assertTrue(ArchiveExtractor.extractGzipTar(source, root) is ExtractResult.Ok)
+    assertTrue(Files.isSymbolicLink(root.resolve("etc/alternatives/awk")))
+    assertEquals("/usr/bin/mawk", Files.readSymbolicLink(root.resolve("etc/alternatives/awk")).toString())
+  }
+
+  @Test
   fun `device nodes are refused`() {
     val root = folder.newFolder("dev").toPath()
     val source = archive("dev.tar.gz")
@@ -365,6 +376,49 @@ class RootfsProvisionerTest {
     assertEquals("failed", journal.stateName().name)
     assertFalse(Files.exists(base.resolve("staging")))
     assertFalse(Files.exists(base.resolve("rootfs/1.0")))
+  }
+}
+
+class RootfsWorkerTest {
+  @get:Rule
+  val folder = TemporaryFolder()
+
+  @Test
+  fun `bundled rootfs is staged activated and reported`() {
+    val data = folder.newFolder("worker-data").toPath()
+    var stored: String? = null
+    val journal = ProvisioningJournal.load(object : JournalStore {
+      override fun read(): String? = stored
+      override fun write(text: String) {
+        stored = text
+      }
+    }, epoch = "e1")
+    val archive = folder.newFile("worker-source.tar.gz").toPath()
+    Tar().dir("etc").file("etc/os-release", "Debian\n".toByteArray()).writeGz(archive)
+    val worker = RootfsWorker(
+      journal = journal,
+      provisioner = RootfsProvisioner(journal),
+      bundled = BundledRootfs("1.0", 1, sha256OfFile(archive), "rootfs/rootfs-1.0.tar.gz"),
+      downloadsDir = data.resolve("downloads"),
+      rootfsDir = data.resolve("rootfs"),
+      stagingDir = data.resolve("tmp/staging"),
+      copyAsset = { destination ->
+        Files.copy(archive, destination, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
+      },
+      runningSessions = { 0 },
+    )
+    assertFalse(worker.hasActiveRootfs())
+    assertTrue(worker.start())
+    val deadline = System.currentTimeMillis() + 10_000
+    while (worker.status().busy && System.currentTimeMillis() < deadline) Thread.sleep(20)
+    val status = worker.status()
+    assertEquals("ready", status.state)
+    assertEquals("1.0", status.activeVersion)
+    assertTrue(worker.hasActiveRootfs())
+    assertEquals("Debian\n", String(Files.readAllBytes(data.resolve("rootfs/1.0/etc/os-release"))))
+    // A second start is refused once a rootfs is active.
+    assertFalse(worker.start())
+    worker.shutdown()
   }
 }
 

@@ -47,6 +47,10 @@ interface ISmarEngine {
   String requestApproval(String argsJson);
   String decideApproval(String argsJson);
 
+  // Rootfs setup
+  String rootfsStatus();
+  String provisionRootfs(String argsJson);
+
   // Storage and settings
   String storageBreakdown();
   String getSettings();

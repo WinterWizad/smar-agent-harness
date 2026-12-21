@@ -109,7 +109,14 @@ object ArchiveExtractor {
             '2' -> {
               val linkPath = validateLink(link, limits.maxPathChars)
                 ?: return ExtractResult.Error("unsafe symlink target: $name -> $link")
-              val resolved = target.parent.resolve(linkPath).normalize()
+              // Absolute targets are guest-root paths (e.g. /usr/bin/mawk); the
+              // chroot resolves them inside the rootfs. Relative targets are
+              // relative to the link's directory.
+              val resolved = if (linkPath.startsWith("/")) {
+                root.resolve(linkPath.trimStart('/')).normalize()
+              } else {
+                target.parent.resolve(linkPath).normalize()
+              }
               if (!resolved.startsWith(root)) return ExtractResult.Error("symlink escapes the root: $name -> $link")
               Files.createDirectories(target.parent)
               Files.createSymbolicLink(target, Path.of(linkPath))
@@ -231,10 +238,10 @@ object ArchiveExtractor {
     return parts.joinToString("/")
   }
 
-  /** Link targets may be relative with "..", but must resolve inside the root (checked by the caller). */
+  /** Link targets may be relative with ".." or absolute (guest root), but must resolve inside the root (checked by the caller). */
   internal fun validateLink(raw: String, maxChars: Int): String? {
     if (raw.isEmpty() || raw.length > maxChars) return null
-    if (raw.startsWith("/") || raw.contains('\u0000')) return null
+    if (raw.contains('\u0000')) return null
     return raw
   }
 }

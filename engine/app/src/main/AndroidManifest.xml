@@ -18,7 +18,8 @@
   <application
     android:label="SMAR Linux Engine"
     android:allowBackup="false"
-    android:supportsRtl="true">
+    android:supportsRtl="true"
+    android:extractNativeLibs="true">
 
     <service
       android:name=".EngineService"

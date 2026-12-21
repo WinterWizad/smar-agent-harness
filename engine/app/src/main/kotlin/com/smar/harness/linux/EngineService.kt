@@ -38,9 +38,12 @@ import com.smar.harness.linux.packs.PackManager
 import com.smar.harness.linux.packs.PackOutcome
 import com.smar.harness.linux.packs.PackPaths
 import com.smar.harness.linux.packs.PackStartupRecovery
+import com.smar.harness.linux.rootfs.BundledRootfs
 import com.smar.harness.linux.rootfs.ProotConfig
 import com.smar.harness.linux.rootfs.ProotMount
 import com.smar.harness.linux.rootfs.ProotPtySpawner
+import com.smar.harness.linux.rootfs.RootfsProvisioner
+import com.smar.harness.linux.rootfs.RootfsWorker
 import com.smar.harness.linux.rootfs.resolveActiveRootfs
 import com.smar.harness.linux.session.NativePtySpawner
 import com.smar.harness.linux.packs.PackWorker
@@ -75,6 +78,7 @@ import java.io.InputStream
  */
 class EngineService : Service() {
   private lateinit var supervisor: EngineSupervisor
+  private lateinit var rootfsWorker: RootfsWorker
   private lateinit var outbox: OutboxStore
   private lateinit var retention: BridgeRetention
   private lateinit var journal: BridgeJournal
@@ -160,6 +164,8 @@ class EngineService : Service() {
     override fun decideApproval(argsJson: String?): String = supervisor.dispatch("approval.decide", argsJson)
 
     override fun storageBreakdown(): String = supervisor.dispatch("storage.breakdown", null)
+    override fun rootfsStatus(): String = supervisor.dispatch("rootfs.status", null)
+    override fun provisionRootfs(argsJson: String?): String = supervisor.dispatch("rootfs.provision", argsJson)
 
     override fun getSettings(): String = supervisor.dispatch("settings.get", null)
 
@@ -378,16 +384,39 @@ class EngineService : Service() {
     for (directory in listOf(homeRoot, toolsRoot, tmpRoot)) {
       java.nio.file.Files.createDirectories(directory)
     }
+    // PRoot and its loader ship as APK native libraries: app-private data files
+    // cannot be executed with targetSdk >= 29, only lib/<abi>/ files can.
+    val nativeLibraryDir = applicationInfo.nativeLibraryDir
+    rootfsWorker = RootfsWorker(
+      journal = provisioningJournal,
+      provisioner = RootfsProvisioner(journal = provisioningJournal, ledger = ledger),
+      bundled = BundledRootfs(ROOTFS_VERSION, ROOTFS_SCHEMA, ROOTFS_SHA256, ROOTFS_ASSET),
+      downloadsDir = dataRoot.resolve("downloads"),
+      rootfsDir = dataRoot.resolve("rootfs"),
+      stagingDir = dataRoot.resolve("tmp").resolve("rootfs-staging"),
+      copyAsset = { destination ->
+        java.nio.file.Files.createDirectories(destination.parent)
+        assets.open(ROOTFS_ASSET).use { input ->
+          java.nio.file.Files.newOutputStream(destination).use { output -> input.copyTo(output) }
+        }
+      },
+      runningSessions = { if (::supervisor.isInitialized) supervisor.counts().sessions else 0 },
+    )
     val ptySpawner = ProotPtySpawner(
       delegate = NativePtySpawner,
       config = ProotConfig(
-        prootBinary = java.nio.file.Paths.get(filesDir.absolutePath, "proot").toString(),
+        prootBinary = java.io.File(nativeLibraryDir, "libproot.so").absolutePath,
         homePath = homeRoot.toString(),
         toolsPath = toolsRoot.toString(),
         tmpPath = tmpRoot.toString(),
         extraMounts = listOf(
           ProotMount(inboxRoot.toString(), "/home/smar/inbox"),
           ProotMount(outboxRoot.toString(), "/home/smar/outbox"),
+        ),
+        extraEnv = mapOf(
+          "PROOT_LOADER" to java.io.File(nativeLibraryDir, "libproot-loader.so").absolutePath,
+          "PROOT_TMP_DIR" to tmpRoot.toString(),
+          "PROOT_L2S_DIR" to tmpRoot.resolve("l2s").toString(),
         ),
       ),
       activeRootfs = { resolveActiveRootfs(provisioningJournal) },
@@ -410,6 +439,7 @@ class EngineService : Service() {
       sessionLogs = sessionLogs,
       packManager = packManager,
       packWorker = packWorker,
+      rootfsWorker = rootfsWorker,
     )
     // Warn-then-expire: a first sweep only records warnings, so nothing is
     // deleted before its 24 h warning has existed.
@@ -439,6 +469,7 @@ class EngineService : Service() {
     EngineForegroundService.onStopAll = null
     EngineForegroundService.onPump = null
     packWorker.shutdown()
+    rootfsWorker.shutdown()
     supervisor.unsubscribe(eventListener)
     super.onDestroy()
   }
@@ -492,6 +523,14 @@ class EngineService : Service() {
 
   private fun JsonObject.string(name: String): String? =
     get(name)?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isString }?.asString
+
+  companion object {
+    /** Matches engine/scripts/fetch-runtime.mjs and the staged APK asset. */
+    private const val ROOTFS_VERSION = "1.0"
+    private const val ROOTFS_SCHEMA = 1
+    private const val ROOTFS_SHA256 = "e8aec582d9747d2837a39db4c7b4a443b1e28562159b1ad600f6237f25b83900"
+    private const val ROOTFS_ASSET = "rootfs/rootfs-1.0.tar.gz"
+  }
 
   private fun readBounded(input: InputStream, limit: Long): ByteArray {
     val out = ByteArrayOutputStream()

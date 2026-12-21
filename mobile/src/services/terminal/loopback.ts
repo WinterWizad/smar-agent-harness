@@ -63,6 +63,7 @@ import type { ApprovalDecisionArgs, ApprovalListResult, ApprovalRequestArgs } fr
 import type { ApprovalRequest } from './approvals';
 import type { StorageSnapshot } from '../storage/storageBreakdown';
 import type { SettingsSnapshot, SettingsUpdateArgs } from './settingsSync';
+import type { RootfsStatus } from './rootfs';
 
 function ok<T>(operationId: string, result: T): RpcResponse<T> {
   return { operationId, ok: true, result };
@@ -114,6 +115,7 @@ export class LoopbackEngine {
   private approvals = new Map<string, ApprovalRequest>();
   private approvalClock = 1_000_000;
   private storage: StorageSnapshot = { areas: [], reservedBytes: 0, budgetBytes: 2 * 1024 * 1024 * 1024 };
+  private rootfs: RootfsStatus = { state: 'idle', busy: false };
   private diagnostics: Record<string, unknown> = {
     kind: 'smar-engine-diagnostics',
     version: 1,
@@ -418,6 +420,15 @@ export class LoopbackEngine {
             note: args.action === 'snapshot' ? 'Snapshot' : args.action,
           });
         }
+        case 'rootfs.status':
+          return ok(op, this.rootfs);
+        case 'rootfs.provision': {
+          if (this.rootfs.state === 'ready' || this.rootfs.busy) {
+            return fail(op, 'BUSY', 'The Linux environment setup is already running or complete.');
+          }
+          this.rootfs = { state: 'ready', busy: false, activeVersion: '1.0', activeSchema: 1, jobId: 'rootfs-1' };
+          return ok(op, this.rootfs);
+        }
         case 'storage.breakdown':
           return ok(op, {
             areas: this.storage.areas.map((area) => ({ ...area })),
@@ -609,6 +620,14 @@ export class LoopbackTerminalClient implements TerminalClient {
 
   decideApproval(args: ApprovalDecisionArgs): Promise<ApprovalRequest> {
     return this.call<ApprovalRequest>('approval.decide', args);
+  }
+
+  rootfsStatus(): Promise<RootfsStatus> {
+    return this.call<RootfsStatus>('rootfs.status', {});
+  }
+
+  provisionRootfs(): Promise<RootfsStatus> {
+    return this.call<RootfsStatus>('rootfs.provision', {});
   }
 
   storageBreakdown(): Promise<unknown> {

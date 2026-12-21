@@ -100,6 +100,10 @@ interface ISmarEngine {
   ParcelFileDescriptor fetchOutboxFile(in OutboxRef request);
   void ackOutbox(in AckRequest request);
 
+  // Rootfs setup (JSON envelopes, same RPC contract as the other calls)
+  String rootfsStatus();
+  String provisionRootfs(in String argsJson);
+
   void subscribe(in IEngineEvents events);
   void unsubscribe(in IEngineEvents events);
 }
@@ -209,6 +213,28 @@ reference.
 engine's `data/` root (never the Workspace, the active/previous rootfs or a kept
 download), then reconciles the storage ledger by releasing committed
 allocations whose backing directory is gone and dropping stale reservations.
+
+### Bundled setup (v1)
+
+v1 has no release feed for the rootfs yet. Instead the engine APK bundles a
+pinned Debian bookworm-slim arm64 gzip tar (`assets/rootfs/rootfs-1.0.tar.gz`)
+and PRoot as native libraries (`jniLibs/arm64-v8a/libproot.so`, its loader,
+`libtalloc.so`, `libandroid-shmem.so`). `engine/scripts/fetch-runtime.mjs`
+fetches and verifies these inputs at build time; they are gitignored.
+
+`RootfsWorker` runs the setup on a worker thread (never on the Binder thread):
+copy the asset to `data/downloads/`, then `RootfsProvisioner.provision()` with
+the pinned SHA-256. The journal records every step; `rootfs.status` reports
+`{state, busy, activeVersion?, activeSchema?, error?, jobId?}` and
+`rootfs.provision` starts the worker (`BUSY` when one is running or a rootfs is
+already active). Power maps "no active rootfs" to the `not-provisioned` setup
+card and polls until `ready` or `failed`.
+
+PRoot executes from the APK native library directory, not `filesDir`: Android
+blocks exec of app-private data files for `targetSdk >= 29`. The manifest sets
+`extractNativeLibs="true"`, and `ProotConfig.extraEnv` passes `PROOT_LOADER`,
+`PROOT_TMP_DIR` and `PROOT_L2S_DIR`. The Termux PRoot binary is patched so its
+`RUNPATH` is `$ORIGIN` and its `NEEDED` entry is `libtalloc.so`.
 
 ## 7. Sessions
 

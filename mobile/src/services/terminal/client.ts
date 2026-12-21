@@ -27,6 +27,7 @@ import type { PackActionArgs, PackCancelArgs, PackCancelResult, PackJobResult, P
 import type { ApprovalDecisionArgs, ApprovalListResult, ApprovalRequestArgs } from './approvalViewModel';
 import type { ApprovalRequest } from './approvals';
 import type { SettingsUpdateArgs } from './settingsSync';
+import type { RootfsStatus } from './rootfs';
 
 /** One file Power stages into the engine inbox. Exactly one of text/bytes. */
 export interface InboxFile {
@@ -98,6 +99,10 @@ export interface TerminalClient {
   requestApproval(args: ApprovalRequestArgs): Promise<ApprovalRequest>;
   /** Approve or deny after the user's choice; the hash must still match. */
   decideApproval(args: ApprovalDecisionArgs): Promise<ApprovalRequest>;
+  /** Rootfs (Linux base) setup state: ready means sessions can start. */
+  rootfsStatus(): Promise<RootfsStatus>;
+  /** Start the one-time rootfs setup from the bundled environment. */
+  provisionRootfs(): Promise<RootfsStatus>;
   /** Engine storage areas and reservations; validate before displaying. */
   storageBreakdown(): Promise<unknown>;
   /** The engine's mirrored settings; validate before displaying. */

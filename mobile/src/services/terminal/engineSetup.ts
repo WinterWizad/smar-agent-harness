@@ -21,6 +21,7 @@ import type { StorageLevel } from './storageLedger';
 export type SetupStatus =
   | 'hidden'
   | 'not-installed'
+  | 'not-provisioned'
   | 'installing'
   | 'provisioning'
   | 'updating'
@@ -29,7 +30,7 @@ export type SetupStatus =
   | 'failed'
   | 'ready';
 
-export type SetupActionId = 'install' | 'update' | 'repair' | 'reset' | 'retry' | 'stop-sessions';
+export type SetupActionId = 'install' | 'update' | 'repair' | 'reset' | 'retry' | 'stop-sessions' | 'provision';
 
 export interface SetupAction {
   id: SetupActionId;
@@ -77,6 +78,7 @@ const RETRY_ACTION: SetupAction = { id: 'retry', label: 'Retry', variant: 'prima
 const REPAIR_ACTION: SetupAction = { id: 'repair', label: 'Repair environment', variant: 'secondary' };
 const RESET_ACTION: SetupAction = { id: 'reset', label: 'Reset environment', variant: 'danger' };
 const STOP_ACTION: SetupAction = { id: 'stop-sessions', label: 'Stop sessions', variant: 'danger' };
+const PROVISION_ACTION: SetupAction = { id: 'provision', label: 'Set up Linux environment', variant: 'primary' };
 
 function storageWarning(level: StorageLevel | undefined): string | undefined {
   if (level === 'over') return 'Storage is over the terminal budget; installs are blocked until space is freed.';
@@ -144,6 +146,18 @@ export function buildEngineSetup(input: EngineSetupInput): EngineSetupModel {
           actions: [],
         }),
       };
+    case 'not-provisioned':
+      return {
+        visible: true,
+        status: 'not-provisioned',
+        warning,
+        card: card({
+          title: 'Linux environment not set up',
+          body: 'The engine is installed, but the Debian base (the Linux root filesystem) is not ready yet. Install it once; it stays on this phone.',
+          steps: ['Keep about 200 MB of free storage.', 'Tap Set up Linux environment and wait for the one-time setup.'],
+          actions: [PROVISION_ACTION],
+        }),
+      };
     case 'provisioning':
       return {
         visible: true,
@@ -151,7 +165,7 @@ export function buildEngineSetup(input: EngineSetupInput): EngineSetupModel {
         warning,
         card: card({
           title: 'Preparing the Linux environment',
-          body: 'Downloading and verifying the Debian base. This happens once and can be resumed.',
+          body: 'Unpacking and checking the Debian base. This happens once and can be resumed.',
           steps: ['Stay connected; a large download can resume later.', 'Only files you send to the terminal enter the environment.'],
           actions: [],
         }),

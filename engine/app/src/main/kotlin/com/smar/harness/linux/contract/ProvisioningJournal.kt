@@ -180,15 +180,20 @@ class ProvisioningJournal private constructor(
     }
   }
 
+  @Synchronized
   fun snapshot(): JournalState = state.copy()
 
+  @Synchronized
   fun stateName(): ProvisioningState = state.state
 
+  @Synchronized
   fun activeRootfs(): RootfsRef? = state.active
 
+  @Synchronized
   fun previousRootfs(): RootfsRef? = state.previous
 
   /** Every rootfs/archive/extraction path the journal still references. */
+  @Synchronized
   fun garbagePaths(): List<String> = listOfNotNull(
     state.active?.path,
     state.previous?.path,
@@ -196,6 +201,7 @@ class ProvisioningJournal private constructor(
     state.job?.extractPath,
   ).distinct()
 
+  @Synchronized
   fun start(id: String, target: RootfsRef, downloadPath: String? = null): JournalResult {
     val cleanId = cleanString(id, 128)
     val cleanDownload = downloadPath?.let { cleanPath(it) }
@@ -208,6 +214,7 @@ class ProvisioningJournal private constructor(
     return apply(state.copy(state = ProvisioningState.downloading, job = job))
   }
 
+  @Synchronized
   fun markVerifying(): JournalResult {
     val job = state.job ?: return JournalResult.Error("NO_JOB", "No provisioning job.")
     val blocked = check(ProvisioningState.verifying)
@@ -215,6 +222,7 @@ class ProvisioningJournal private constructor(
     return apply(state.copy(state = ProvisioningState.verifying, job = job.copy(updatedAt = now())))
   }
 
+  @Synchronized
   fun markExtracting(extractPath: String): JournalResult {
     val path = cleanPath(extractPath)
       ?: return JournalResult.Error("INVALID", "extractPath must be an absolute environment path.")
@@ -225,6 +233,7 @@ class ProvisioningJournal private constructor(
   }
 
   /** Activation is refused while any terminal session runs. */
+  @Synchronized
   fun markActivating(runningSessions: Int): JournalResult {
     if (runningSessions > 0) {
       return JournalResult.Error("SESSIONS_RUNNING", "Stop running sessions before activating a new rootfs.")
@@ -236,6 +245,7 @@ class ProvisioningJournal private constructor(
   }
 
   /** The swap: one atomic write with the new active rootfs and a rollback pointer. */
+  @Synchronized
   fun finalize(): JournalResult {
     val job = state.job ?: return JournalResult.Error("NO_JOB", "No provisioning job.")
     val blocked = check(ProvisioningState.ready)
@@ -243,6 +253,7 @@ class ProvisioningJournal private constructor(
     return apply(state.copy(state = ProvisioningState.ready, active = job.target, previous = state.active, job = null))
   }
 
+  @Synchronized
   fun fail(reason: String): JournalResult {
     val blocked = check(ProvisioningState.failed)
     if (blocked != null) return blocked
@@ -250,6 +261,7 @@ class ProvisioningJournal private constructor(
     return apply(state.copy(state = ProvisioningState.failed, job = job))
   }
 
+  @Synchronized
   fun beginRepair(): JournalResult {
     val blocked = check(ProvisioningState.repairing)
     if (blocked != null) return blocked
@@ -257,12 +269,14 @@ class ProvisioningJournal private constructor(
   }
 
   /** Begin a factory reset (never touches the SMAR Workspace). */
+  @Synchronized
   fun reset(): JournalResult {
     val blocked = check(ProvisioningState.resetting)
     if (blocked != null) return blocked
     return apply(state.copy(state = ProvisioningState.resetting))
   }
 
+  @Synchronized
   fun finishReset(): ResetResult {
     if (state.state != ProvisioningState.resetting) {
       return ResetResult.Error("${state.state} -> idle is not allowed.")
@@ -273,6 +287,7 @@ class ProvisioningJournal private constructor(
   }
 
   /** Resolve whatever a crash left behind; persists what it can decide safely. */
+  @Synchronized
   fun recover(runningSessions: Int = 0): RecoveryPlan {
     val at = now()
     when (state.state) {

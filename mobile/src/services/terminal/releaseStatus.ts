@@ -29,6 +29,7 @@ export interface ReleaseStatusView {
 const ENGINE_META: Record<EngineStatus, { label: string; tone: ReleaseTone }> = {
   missing: { label: 'Not installed', tone: 'warning' },
   installing: { label: 'Installing', tone: 'info' },
+  'not-provisioned': { label: 'Setup needed', tone: 'warning' },
   provisioning: { label: 'Setting up', tone: 'info' },
   ready: { label: 'Connected', tone: 'ok' },
   repairing: { label: 'Repairing', tone: 'info' },

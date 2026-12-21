@@ -76,6 +76,8 @@ class SmarEngineModule(private val reactContext: ReactApplicationContext) :
       "approval.list" -> engine.listApprovals()
       "approval.request" -> engine.requestApproval(envelope)
       "approval.decide" -> engine.decideApproval(envelope)
+      "rootfs.status" -> engine.rootfsStatus()
+      "rootfs.provision" -> engine.provisionRootfs(envelope)
       "storage.breakdown" -> engine.storageBreakdown()
       "settings.get" -> engine.getSettings()
       "settings.update" -> engine.updateSettings(envelope)

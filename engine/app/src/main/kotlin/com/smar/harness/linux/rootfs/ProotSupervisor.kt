@@ -26,6 +26,8 @@ data class ProotConfig(
   val cwd: String = "/home/smar",
   val initCommand: List<String> = listOf("/usr/lib/smar/smar-init"),
   val extraMounts: List<ProotMount> = emptyList(),
+  /** Extra environment entries (for example PROOT_LOADER and PROOT_TMP_DIR). */
+  val extraEnv: Map<String, String> = emptyMap(),
 )
 
 data class ProotLaunch(
@@ -83,7 +85,7 @@ fun buildProotLaunch(config: ProotConfig, rootfs: RootfsRef): ProotLaunch {
       "PATH" to "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/opt/smar/node/bin",
       "LANG" to "C.UTF-8",
       "PROOT_TMP_DIR" to tmp,
-    ),
+    ) + config.extraEnv,
     rootfs = rootfs,
   )
 }

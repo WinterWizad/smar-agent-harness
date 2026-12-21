@@ -8,6 +8,8 @@
 import { configureTerminalRuntime } from './boot';
 import { NativeTerminalClient, engineBridge } from './nativeClient';
 import { PROTOCOL_VERSION } from './protocol';
+import type { EngineStatus } from './runtime';
+import { hasActiveRootfs } from './rootfs';
 
 export async function bootTerminal(): Promise<void> {
   const bridge = engineBridge();
@@ -27,7 +29,31 @@ export async function bootTerminal(): Promise<void> {
     );
     // A cheap round-trip proves the service is bound and answering.
     await client.list();
-    configureTerminalRuntime({ engine: 'ready', client });
+    // A running engine is not usable until its Linux base (rootfs) is active.
+    let engine: EngineStatus = 'ready';
+    let detail: string | undefined;
+    try {
+      const rootfs = await client.rootfsStatus();
+      if (rootfs.state !== 'unavailable' && !hasActiveRootfs(rootfs)) {
+        if (rootfs.state === 'failed') {
+          engine = 'failed';
+          detail = rootfs.error ?? 'The Linux environment setup failed.';
+        } else if (
+          rootfs.busy ||
+          rootfs.state === 'downloading' ||
+          rootfs.state === 'verifying' ||
+          rootfs.state === 'extracting' ||
+          rootfs.state === 'activating'
+        ) {
+          engine = 'provisioning';
+        } else {
+          engine = 'not-provisioned';
+        }
+      }
+    } catch {
+      // An engine without rootfs status keeps the previous ready behaviour.
+    }
+    configureTerminalRuntime({ engine, client, ...(detail ? { detail } : {}) });
   } catch (error) {
     configureTerminalRuntime({
       engine: 'missing',

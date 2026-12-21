@@ -32,3 +32,17 @@
     `react-native-webview` and an APK rebuild; touches `ChatScreen.tsx`,
     `llm.ts`, `sessions.ts`, `AppStore.tsx`, `types.ts` - rebase against
     concurrent work first.
+
+## Linux terminal / browser (recorded 2026-12-21)
+
+16. **Terminal shell and in-app browser could not run on the phone** (DEVICE-QA
+    row 53). **Shell fixed off-device 2026-12-21**: the engine APK now bundles
+    PRoot (as native libraries) and a pinned Debian bookworm-slim arm64 rootfs;
+    a rootfs worker, `rootfs.status`/`rootfs.provision` RPC, and a Power
+    "Set up Linux environment" card implement the one-time setup
+    (`docs/ROOTFS-PROVISIONING.md`). Device check pending: install the new
+    Power + Engine APKs, set up, run `cat /etc/os-release` and `id` (M0 PRoot
+    stop gate). **Browser still open**: the in-app WebView automation runtime
+    (`BrowserRuntime` in Power) is not implemented; the browser tab reports
+    "Browser runtime not connected". Packs still need the signed catalog pushed
+    to the engine state directory.

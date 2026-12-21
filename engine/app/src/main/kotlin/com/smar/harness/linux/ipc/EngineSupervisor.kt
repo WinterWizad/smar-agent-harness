@@ -31,6 +31,7 @@ import com.smar.harness.linux.contract.SessionState
 import com.smar.harness.linux.diagnostics.DiagnosticsExport
 import com.smar.harness.linux.logging.EngineLog
 import com.smar.harness.linux.logging.LogRead
+import com.smar.harness.linux.rootfs.RootfsWorker
 import com.smar.harness.linux.storage.StorageSnapshot
 import com.smar.harness.linux.session.AccessCode
 import com.smar.harness.linux.session.ActionOutcome
@@ -83,6 +84,7 @@ class EngineSupervisor(
   private val storage: StorageBreakdown? = null,
   private val settingsMirror: EngineStateMirror? = null,
   private val engineLog: EngineLog? = null,
+  private val rootfsWorker: RootfsWorker? = null,
 ) {
   val epoch: String = UUID.randomUUID().toString()
   private val sessions = SessionSupervisor(spawner, now, records = sessionRecords, logs = sessionLogs)
@@ -255,6 +257,8 @@ class EngineSupervisor(
         "approval.request" -> requestApproval(call.params)
         "approval.decide" -> decideApproval(call.params)
         "storage.breakdown" -> storageBreakdown()
+        "rootfs.status" -> rootfsStatus()
+        "rootfs.provision" -> provisionRootfs()
         "settings.get" -> settingsJson()
         "settings.update" -> updateSettings(call.params)
         "diagnostics.export" -> exportDiagnostics()
@@ -731,6 +735,33 @@ class EngineSupervisor(
     val acked = if (store != null && batchId != null) store.ack(batchId, requested) else requested.size
     audit("bridge.import", "Imported $acked file(s)${batchId?.let { " from $it" } ?: ""}", batchId)
     return JsonObject().apply { addProperty("acked", acked) }
+  }
+
+  private fun rootfsStatus(): JsonElement {
+    val worker = rootfsWorker ?: return JsonObject().apply {
+      addProperty("state", "unavailable")
+      addProperty("busy", false)
+    }
+    val status = worker.status()
+    return JsonObject().apply {
+      addProperty("state", status.state)
+      addProperty("busy", status.busy)
+      status.activeVersion?.let { addProperty("activeVersion", it) }
+      status.activeSchema?.let { addProperty("activeSchema", it) }
+      status.error?.let { addProperty("error", it) }
+      status.jobId?.let { addProperty("jobId", it) }
+    }
+  }
+
+  /** Starts the bundled rootfs setup and answers with the current status. */
+  private fun provisionRootfs(): JsonElement {
+    val worker = rootfsWorker
+      ?: throw CallException(ErrorCode.FAILED, "The Linux environment setup is not available in this engine.")
+    if (!worker.start()) {
+      throw CallException(ErrorCode.BUSY, "The Linux environment setup is already running or complete.")
+    }
+    audit("rootfs.provision", "Started the Linux environment setup", null)
+    return rootfsStatus()
   }
 
   private fun listPacks(): JsonElement {
