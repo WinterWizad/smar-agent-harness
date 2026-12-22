@@ -386,6 +386,7 @@ export default function TerminalScreen() {
   };
 
   const startShell = () => {
+    console.log('DEBUG: startShell called, client=', !!client);
     if (!client) return;
     void run(async () => {
       // If there's no active rootfs, provision it first.
