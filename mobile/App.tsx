@@ -9,6 +9,7 @@ import { RootNavigator } from './src/navigation';
 import { SystemNavigationBar } from './src/services/systemChrome';
 import { POWER_BUILD } from './src/lib/buildFlavor';
 import { bootTerminal } from './src/services/terminal/terminalBoot';
+import { bootBrowser } from './src/services/browser/browserBoot';
 
 export default function App() {
   return (
@@ -49,7 +50,10 @@ function AppContent({
 
   useEffect(() => {
     // Power only: bind the engine once and publish the runtime for the screens.
-    if (POWER_BUILD) void bootTerminal();
+    if (POWER_BUILD) {
+      void bootTerminal();
+      bootBrowser();
+    }
   }, []);
 
   const navigationTheme = useMemo(() => {
