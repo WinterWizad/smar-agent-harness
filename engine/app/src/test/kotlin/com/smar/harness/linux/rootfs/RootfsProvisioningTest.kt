@@ -110,6 +110,32 @@ class ArchiveExtractorTest {
   }
 
   @Test
+  fun `a leading archive-root marker is skipped`() {
+    // Tars made with "tar -czf ... ." lead with a "./" directory entry; the
+    // bundled Debian rootfs does too. It must be skipped, not refused.
+    val root = folder.newFolder("rootdot").toPath()
+    val source = archive("rootdot.tar.gz")
+    Tar()
+      .dir("./")
+      .dir("./etc")
+      .file("./etc/hostname", "smar\n".toByteArray())
+      .writeGz(source)
+
+    val result = ArchiveExtractor.extractGzipTar(source, root)
+    assertTrue("$result", result is ExtractResult.Ok)
+    assertEquals("smar\n", String(Files.readAllBytes(root.resolve("etc/hostname"))))
+    assertTrue(Files.isDirectory(root.resolve("etc")))
+  }
+
+  @Test
+  fun `a non-directory archive-root marker is refused`() {
+    val root = folder.newFolder("rootfile").toPath()
+    val source = archive("rootfile.tar.gz")
+    Tar().raw("./", '0', "x".toByteArray()).writeGz(source)
+    assertTrue(ArchiveExtractor.extractGzipTar(source, root) is ExtractResult.Error)
+  }
+
+  @Test
   fun `entries cannot escape the root`() {
     val parent = folder.newFolder("sandbox").toPath()
     val root = Files.createDirectories(parent.resolve("root"))

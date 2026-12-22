@@ -93,6 +93,14 @@ object ArchiveExtractor {
           if (entries > limits.maxEntries) return ExtractResult.Error("too many entries")
           val relative = validateRelative(name, limits.maxPathChars)
             ?: return ExtractResult.Error("unsafe entry path: $name")
+          if (relative.isEmpty()) {
+            // The archive-root marker ("./"): tars made with "tar -czf ... ."
+            // lead with it. Only a directory entry may carry it and there is
+            // nothing to write, so it is skipped, never extracted.
+            if (type != '5') return ExtractResult.Error("archive-root entry is not a directory: $name")
+            if (!skip(input, size + padding(size))) return ExtractResult.Error("truncated archive")
+            continue
+          }
           val target = root.resolve(relative).normalize()
           if (!target.startsWith(root)) return ExtractResult.Error("entry escapes the root: $name")
           var ancestor: Path? = target.parent
@@ -229,12 +237,17 @@ object ArchiveExtractor {
     return records
   }
 
-  /** Relative, no "..", bounded. Leading "./" is normal tar noise and is dropped. */
+  /**
+   * Relative, no "..", bounded. Leading "./" is normal tar noise and is
+   * dropped; a name of only "." segments (".", "./") is the archive-root
+   * marker and returns "" (the caller skips it).
+   */
   internal fun validateRelative(raw: String, maxChars: Int): String? {
     if (raw.isEmpty() || raw.length > maxChars) return null
     if (raw.startsWith("/") || raw.contains('\u0000')) return null
     val parts = raw.split('/').filter { it.isNotEmpty() && it != "." }
-    if (parts.isEmpty() || parts.any { it == ".." }) return null
+    if (parts.any { it == ".." }) return null
+    if (parts.isEmpty()) return if (raw.all { it == '.' || it == '/' }) "" else null
     return parts.joinToString("/")
   }
 
