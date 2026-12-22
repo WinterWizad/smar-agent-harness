@@ -388,6 +388,28 @@ export default function TerminalScreen() {
   const startShell = () => {
     if (!client) return;
     void run(async () => {
+      // If there's no active rootfs, provision it first.
+      const rootfs = await client.rootfsStatus();
+      if (!hasActiveRootfs(rootfs)) {
+        applyEngine('provisioning');
+        await client.provisionRootfs();
+        // Poll until ready or failed.
+        for (let attempt = 0; attempt < 240; attempt += 1) {
+          const status = await client.rootfsStatus();
+          if (hasActiveRootfs(status)) {
+            applyEngine('ready');
+            showToast('Linux environment ready');
+            break;
+          }
+          if (status.state === 'failed' || (!status.busy && status.state === 'idle')) {
+            applyEngine('failed', status.error ?? 'The Linux environment setup did not finish. Retry to continue.');
+            break;
+          }
+          applyEngine('provisioning');
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+      }
+      // Now start the shell (will succeed if provisioning finished).
       const started = await client.start({ mode: 'interactive' });
       setActiveSessionId(started.sessionId);
     });
@@ -647,15 +669,17 @@ export default function TerminalScreen() {
         ) : null}
 
         {model.empty ? (
-          <View style={[styles.panel, { backgroundColor: colors.soft, marginTop: space.md }]}>
-            <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>{model.empty.title}</Text>
-            <Text style={{ fontSize: 13, color: colors.muted, marginTop: 6, lineHeight: 19 }}>
-              {model.empty.body}
-            </Text>
+          <>
+            <View style={[styles.panel, { backgroundColor: colors.soft, marginTop: space.md }]}>
+              <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>{model.empty.title}</Text>
+              <Text style={{ fontSize: 13, color: colors.muted, marginTop: 6, lineHeight: 19 }}>
+                {model.empty.body}
+              </Text>
+            </View>
             {client && model.actions.newShell ? (
               <Button label="Start a shell" onPress={startShell} style={{ marginTop: space.md }} />
             ) : null}
-          </View>
+          </>
         ) : null}
 
         {activeSession && client ? (
