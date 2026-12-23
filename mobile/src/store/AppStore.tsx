@@ -15,7 +15,7 @@ import { cancelAllReminders, rescheduleReminders } from '../services/notificatio
 import { clearWorkspaceFiles } from '../services/tools';
 import { registerScheduler } from '../services/scheduler';
 import { clearChatPhotos } from '../lib/photoStore';
-import { collectReferencedVisualIds } from '../visual/parts';
+import { collectReferencedVisualIds, normalizeVisualSettings } from '../visual/parts';
 
 function runVisualGc(messages: AppState['messages']): void {
   const ids = collectReferencedVisualIds(messages);
@@ -77,7 +77,7 @@ export function normalize(state: AppState): AppState {
     version: SNAPSHOT_VERSION,
     settings: {
       ...normalizeTerminalSettings({ ...seed.settings, ...state.settings }),
-      visualReplies: state.settings?.visualReplies !== false,
+      visualReplies: normalizeVisualSettings(state.settings),
     },
     dismissedCards: state.dismissedCards ?? [],
     mcpServers: state.mcpServers ?? [],

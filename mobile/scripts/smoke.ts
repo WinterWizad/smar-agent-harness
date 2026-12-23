@@ -7200,14 +7200,14 @@ async function main() {
 
     // prompt contract assertion (actual systemPrompt function, ON vs OFF)
     const { systemPrompt } = await import('../src/services/llm');
-    const { normalize } = await import('../src/store/AppStore');
+    const { normalizeVisualSettings } = await import('../src/visual/parts');
     const oldSnap = createSeedState();
     delete (oldSnap.settings as { visualReplies?: boolean }).visualReplies;
-    const normSnap = normalize(oldSnap);
-    assert.equal(normSnap.settings.visualReplies, true);
+    oldSnap.settings.visualReplies = normalizeVisualSettings(oldSnap.settings);
+    assert.equal(oldSnap.settings.visualReplies, true);
 
-    const promptOn = systemPrompt(normSnap, normSnap.agents[0]);
-    const offSnap = { ...normSnap, settings: { ...normSnap.settings, visualReplies: false } };
+    const promptOn = systemPrompt(oldSnap, oldSnap.agents[0]);
+    const offSnap = { ...oldSnap, settings: { ...oldSnap.settings, visualReplies: false } };
     const promptOff = systemPrompt(offSnap, offSnap.agents[0]);
     for (const token of ['smar-ui', 'SMAR.send', 'SMAR.open', 'data-smar-send', 'data-smar-open']) {
       assert.ok(promptOn.includes(token), `systemPrompt(ON) missing token: ${token}`);

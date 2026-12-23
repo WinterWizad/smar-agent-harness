@@ -75,4 +75,8 @@ export function visualTitles(message: Message): string[] {
     .map((p) => p.title);
 }
 
+export function normalizeVisualSettings(settings?: { visualReplies?: boolean }): boolean {
+  return settings?.visualReplies !== false;
+}
+
 export { MAX_VISUAL_BYTES };
