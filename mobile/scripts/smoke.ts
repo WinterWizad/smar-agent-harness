@@ -7139,6 +7139,10 @@ async function main() {
     assert.equal(messageHasContent(msg), true);
     assert.equal(messagePreview(msg), 'Visual: Chart');
     assert.ok(projectForModel(msg).includes('[Visual shown: Chart]'));
+    const { collectReferencedVisualIds } = await import('../src/visual/parts');
+    const refs = collectReferencedVisualIds({ a1: [msg] });
+    assert.equal(refs.has('v'), true);
+    assert.equal(refs.size, 1);
 
     // 3rd visual -> 'limit'
     const three = [

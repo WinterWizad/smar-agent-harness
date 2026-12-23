@@ -10,7 +10,13 @@
  * No-argument AIDL calls (snapshot, list, ...) answer with operation id
  * "local", so their operation id is not checked.
  */
-import { NativeModules } from 'react-native';
+function getNativeModules(): Record<string, SmarEngineBridge | undefined> {
+  try {
+    return (require('react-native').NativeModules ?? {}) as Record<string, SmarEngineBridge | undefined>;
+  } catch {
+    return {};
+  }
+}
 import type {
   DismissResult,
   InboxFile,
@@ -48,7 +54,7 @@ export interface SmarEngineBridge {
 
 /** The native bridge, when this build provides it. */
 export function engineBridge(): SmarEngineBridge | undefined {
-  const modules = NativeModules as Record<string, SmarEngineBridge | undefined>;
+  const modules = getNativeModules();
   const bridge = modules.SmarEngine;
   return bridge && typeof bridge.call === 'function' ? bridge : undefined;
 }

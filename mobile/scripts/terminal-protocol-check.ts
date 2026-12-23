@@ -217,8 +217,10 @@ check('protocol doc machine blocks match protocol.ts', () => {
 check('nativeClient.read: adapts raw engine chunks/next to output/cursor', async () => {
   const { NativeTerminalClient } = await import('../src/services/terminal/nativeClient');
   const client = new NativeTerminalClient({
-    call: async () =>
-      JSON.stringify({
+    call: async (_method: string, paramsJson: string) => {
+      const req = JSON.parse(paramsJson);
+      return JSON.stringify({
+        operationId: req.operationId,
         ok: true,
         result: {
           sessionId: 's1',
@@ -230,7 +232,8 @@ check('nativeClient.read: adapts raw engine chunks/next to output/cursor', async
           status: 'running',
           control: 'agent',
         },
-      }),
+      });
+    },
   } as any);
   const res = await client.read({ session_id: 's1', cursor: 1 });
   assert.equal(res.output, 'uid=0(root)\nroot@localhost:~# ');

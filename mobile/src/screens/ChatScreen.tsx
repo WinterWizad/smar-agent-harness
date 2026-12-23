@@ -828,8 +828,7 @@ export default function ChatScreen() {
             });
           }
         }
-        const visualParts = orderedParts;
-        const hasVisual = visualParts.length > 0;
+        const hasVisual = orderedParts.some((p) => p.type === 'visual');
         if (!finalText && !hasVisual) {
           throw new Error('The model returned an empty reply.');
         }
@@ -838,7 +837,7 @@ export default function ChatScreen() {
 
         setPlaceholder((message) => {
           message.text = cleanedText;
-          if (visualParts.length) message.parts = visualParts as any;
+          if (hasVisual) message.parts = orderedParts as any;
           message.status = undefined;
           message.error = undefined;
           // Replayed on later turns so the model remembers what actually ran.

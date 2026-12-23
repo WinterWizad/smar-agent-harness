@@ -18,6 +18,20 @@ export function messageHasContent(message: Message): boolean {
   return hasVisualParts(message);
 }
 
+export function collectReferencedVisualIds(messages: Record<string, Message[]>): Set<string> {
+  const ids = new Set<string>();
+  for (const list of Object.values(messages)) {
+    for (const msg of list) {
+      for (const part of msg.parts ?? []) {
+        if (part.type === 'visual' && part.visualId) {
+          ids.add(part.visualId);
+        }
+      }
+    }
+  }
+  return ids;
+}
+
 export function messagePreview(message: Message): string {
   if (message.kind === 'card') return message.card?.type ?? 'card';
   const visuals = messageParts(message).filter((p) => p.type === 'visual') as Extract<MessagePart, { type: 'visual' }>[];
