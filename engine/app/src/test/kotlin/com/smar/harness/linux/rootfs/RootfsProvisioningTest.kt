@@ -8,6 +8,7 @@ import com.smar.harness.linux.contract.RootfsRef
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermissions
 import java.util.zip.GZIPOutputStream
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
@@ -22,14 +23,14 @@ import org.junit.rules.TemporaryFolder
 private class Tar {
   private val out = ByteArrayOutputStream()
 
-  private fun header(name: String, size: Long, type: Char, link: String): ByteArray {
+  private fun header(name: String, size: Long, type: Char, link: String, mode: String = "0000644"): ByteArray {
     val block = ByteArray(512)
     fun put(text: String, offset: Int, length: Int) {
       val bytes = text.toByteArray(Charsets.UTF_8)
       System.arraycopy(bytes, 0, block, offset, minOf(bytes.size, length))
     }
     put(name, 0, 100)
-    put("0000644", 100, 8)
+    put(mode, 100, 8)
     put("0000000", 108, 8)
     put("0000000", 116, 8)
     put(size.toString(8).padStart(11, '0'), 124, 12)
@@ -49,15 +50,15 @@ private class Tar {
 
   private fun padding(size: Int): Int = if (size % 512 == 0) 0 else 512 - (size % 512)
 
-  fun file(name: String, data: ByteArray): Tar {
-    out.write(header(name, data.size.toLong(), '0', ""))
+  fun file(name: String, data: ByteArray, mode: String = "0000644"): Tar {
+    out.write(header(name, data.size.toLong(), '0', "", mode))
     out.write(data)
     out.write(ByteArray(padding(data.size)))
     return this
   }
 
-  fun dir(name: String): Tar {
-    out.write(header(name, 0, '5', ""))
+  fun dir(name: String, mode: String = "0000755"): Tar {
+    out.write(header(name, 0, '5', "", mode))
     return this
   }
 
@@ -134,6 +135,50 @@ class ArchiveExtractorTest {
     Tar().raw("./", '0', "x".toByteArray()).writeGz(source)
     assertTrue(ArchiveExtractor.extractGzipTar(source, root) is ExtractResult.Error)
   }
+
+  @Test
+  fun `file modes are preserved so executables stay executable`() {
+    Assume.assumeTrue(hasPosix(root()))
+    val root = folder.newFolder("modes").toPath()
+    val source = archive("modes.tar.gz")
+    Tar()
+      .dir("bin", "0000755")
+      .file("bin/tool", byteArrayOf(1, 2, 3), "0000755")
+      .file("etc/plain", "x".toByteArray(), "0000644")
+      .writeGz(source)
+
+    val result = ArchiveExtractor.extractGzipTar(source, root)
+    assertTrue("$result", result is ExtractResult.Ok)
+    // PRoot refuses a binary without the execute bit ("not executable").
+    assertTrue(Files.isExecutable(root.resolve("bin/tool")))
+    assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("bin/tool"))))
+    assertEquals("rw-r--r--", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("etc/plain"))))
+    assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("bin"))))
+  }
+
+  @Test
+  fun `setuid bits are dropped and the owner keeps access`() {
+    Assume.assumeTrue(hasPosix(root()))
+    val root = folder.newFolder("setuid").toPath()
+    val source = archive("setuid.tar.gz")
+    Tar()
+      .file("sbin/suid", byteArrayOf(1), "004755")
+      .dir("readonly", "000555")
+      .file("readonly/x", "x".toByteArray(), "000400")
+      .writeGz(source)
+
+    val result = ArchiveExtractor.extractGzipTar(source, root)
+    assertTrue("$result", result is ExtractResult.Ok)
+    // 04755 -> 0755 (no setuid), 0555 -> 0755 (owner can still manage it).
+    assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("sbin/suid"))))
+    assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("readonly"))))
+    assertEquals("rw-r-----", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("readonly/x"))))
+  }
+
+  private fun hasPosix(root: Path): Boolean =
+    Files.getFileStore(root).supportsFileAttributeView("posix")
+
+  private fun root(): Path = folder.root.toPath()
 
   @Test
   fun `entries cannot escape the root`() {

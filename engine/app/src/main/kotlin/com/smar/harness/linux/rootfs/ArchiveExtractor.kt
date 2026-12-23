@@ -6,6 +6,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.nio.file.Files
 import java.nio.file.Path
+import java.nio.file.attribute.PosixFilePermission
 import java.nio.file.StandardCopyOption
 import java.nio.file.StandardOpenOption
 import java.util.zip.GZIPInputStream
@@ -46,15 +47,24 @@ object ArchiveExtractor {
     var entries = 0
     var bytes = 0L
     val symlinks = mutableSetOf<Path>()
+    val directories = mutableListOf<Pair<Path, Long>>()
     var pendingPath: String? = null
     var pendingLink: String? = null
+    var pendingMode: Long? = null
 
     try {
       GZIPInputStream(BufferedInputStream(Files.newInputStream(archive))).use { input ->
         val header = ByteArray(BLOCK)
         while (true) {
           if (!readFully(input, header, BLOCK)) return ExtractResult.Error("truncated archive")
-          if (header.all { it == 0.toByte() }) return ExtractResult.Ok(entries, bytes)
+          if (header.all { it == 0.toByte() }) {
+            // Directory modes are applied last, deepest first, so a read-only
+            // directory cannot block extracting the entries below it.
+            for ((path, dirMode) in directories.sortedByDescending { it.first.toString().length }) {
+              applyPermissions(path, dirMode, directory = true)?.let { return ExtractResult.Error(it) }
+            }
+            return ExtractResult.Ok(entries, bytes)
+          }
 
           val prefix = cString(header, 345, 155)
           val baseName = cString(header, 0, 100)
@@ -74,6 +84,7 @@ object ArchiveExtractor {
               'x', 'g' -> for ((key, value) in parsePax(String(data, Charsets.UTF_8))) {
                 if (key == "path") pendingPath = value
                 if (key == "linkpath") pendingLink = value
+                if (key == "mode") pendingMode = value.toLongOrNull()
               }
               'L' -> pendingPath = String(data, Charsets.UTF_8).trimEnd('\u0000', '\n')
               'K' -> pendingLink = String(data, Charsets.UTF_8).trimEnd('\u0000', '\n')
@@ -88,6 +99,10 @@ object ArchiveExtractor {
             link = it
             pendingLink = null
           }
+          // The mode field (offset 100, octal). Files must keep their execute
+          // bit or PRoot refuses them ("'/bin/bash' is not executable").
+          val mode = pendingMode ?: numeric(header, 100, 8)
+          pendingMode = null
 
           entries += 1
           if (entries > limits.maxEntries) return ExtractResult.Error("too many entries")
@@ -112,6 +127,7 @@ object ArchiveExtractor {
           when (type) {
             '5' -> {
               Files.createDirectories(target)
+              directories.add(target to mode)
               if (!skip(input, size + padding(size))) return ExtractResult.Error("truncated archive")
             }
             '2' -> {
@@ -158,6 +174,7 @@ object ArchiveExtractor {
               ).use { output ->
                 if (copyExactly(input, output, size) != size) return ExtractResult.Error("truncated archive")
               }
+              applyPermissions(target, mode, directory = false)?.let { return ExtractResult.Error(it) }
               bytes += size
               if (!skip(input, padding(size))) return ExtractResult.Error("truncated archive")
             }
@@ -219,6 +236,40 @@ object ArchiveExtractor {
     }
     val text = String(header, offset, length, Charsets.US_ASCII).trim(' ', '\u0000')
     return if (text.isEmpty()) 0 else text.toLongOrNull(8) ?: -1
+  }
+
+  /**
+   * Applies the tar mode's nine permission bits and returns an error, or null.
+   *
+   * Only rwx bits are honoured: setuid/setgid/sticky are dropped because PRoot
+   * emulates the guest root as the app user. The owner always keeps read/write
+   * (files) or rwx (directories), so the app can manage and clean up its own
+   * rootfs. Filesystems without POSIX modes (host unit tests) are left alone.
+   */
+  private fun applyPermissions(path: Path, rawMode: Long, directory: Boolean): String? {
+    // Default modes: 0644 for files, 0755 for directories.
+    val fallback = if (directory) 0x1ed else 0x1a4
+    // Owner floor: 0700 for directories, 0600 for files.
+    val owner = if (directory) 0x1c0 else 0x180
+    val bits = (if (rawMode == 0L) fallback else (rawMode and 0x1ff).toInt()) or owner
+    val permissions = mutableSetOf<PosixFilePermission>()
+    if (bits and 0x100 != 0) permissions.add(PosixFilePermission.OWNER_READ)
+    if (bits and 0x080 != 0) permissions.add(PosixFilePermission.OWNER_WRITE)
+    if (bits and 0x040 != 0) permissions.add(PosixFilePermission.OWNER_EXECUTE)
+    if (bits and 0x020 != 0) permissions.add(PosixFilePermission.GROUP_READ)
+    if (bits and 0x010 != 0) permissions.add(PosixFilePermission.GROUP_WRITE)
+    if (bits and 0x008 != 0) permissions.add(PosixFilePermission.GROUP_EXECUTE)
+    if (bits and 0x004 != 0) permissions.add(PosixFilePermission.OTHERS_READ)
+    if (bits and 0x002 != 0) permissions.add(PosixFilePermission.OTHERS_WRITE)
+    if (bits and 0x001 != 0) permissions.add(PosixFilePermission.OTHERS_EXECUTE)
+    return try {
+      Files.setPosixFilePermissions(path, permissions)
+      null
+    } catch (_: UnsupportedOperationException) {
+      null
+    } catch (_: IOException) {
+      "could not set file mode: ${path.fileName}"
+    }
   }
 
   private fun parsePax(text: String): List<Pair<String, String>> {

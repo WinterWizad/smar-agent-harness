@@ -192,6 +192,10 @@ class EngineService : Service() {
     // data/inbox and data/outbox are bound to /home/smar by the rootfs launch.
     val inboxRoot = java.nio.file.Paths.get(filesDir.absolutePath, "data", "inbox")
     val outboxRoot = java.nio.file.Paths.get(filesDir.absolutePath, "data", "outbox")
+    // The PRoot launch binds these into the guest. Create them first: PRoot
+    // warns "can't sanitize binding" and skips a mount whose host path is absent.
+    java.nio.file.Files.createDirectories(inboxRoot)
+    java.nio.file.Files.createDirectories(outboxRoot)
     val ledger = ReservationLedger.load(
       FileLedgerStore(java.nio.file.Paths.get(filesDir.absolutePath, "data", "state", "reservations.json")),
       epoch = java.util.UUID.randomUUID().toString(),
