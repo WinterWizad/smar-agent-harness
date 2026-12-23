@@ -7177,7 +7177,7 @@ async function main() {
     });
     assert.ok(fullDoc.indexOf('Content-Security-Policy') < fullDoc.indexOf('.x{color:red}'));
     assert.ok(fullDoc.indexOf('__smarAck') < fullDoc.indexOf('<p>Body</p>'));
-    assert.ok(!fullDoc.includes('<body>'));
+    assert.equal(fullDoc.split('<body>').length - 1, 1);
 
     // validator: host-authoritative gesture gate, channel, busy, inactive session
     const v2 = new VisualActionValidator(1000);
