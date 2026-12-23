@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { BrowserActionResult, BrowserClient, BrowserScreenshot } from './client';
+import { browserStore } from './browserStore';
 import type { BrowserPageSurface, BrowserPageSurfaceProps } from './pageSurface';
 import type { RawSnapshot } from './snapshot';
 
@@ -150,39 +151,70 @@ export const WebViewPageSurface: BrowserPageSurface = function WebViewPageSurfac
   );
 };
 
+const USER_CONTROL_MESSAGE =
+  'User has control of the browser (signing in / completing payment). Wait for them to give control back before continuing.';
+
+function assertAgentControl(): number {
+  const control = browserStore.controller.control();
+  if (control.owner === 'user') {
+    throw new Error(USER_CONTROL_MESSAGE);
+  }
+  return control.epoch;
+}
+
+function assertEpochUnchanged(epochBefore: number): void {
+  const control = browserStore.controller.control();
+  if (control.owner === 'user' || control.epoch !== epochBefore) {
+    throw new Error(USER_CONTROL_MESSAGE);
+  }
+}
+
 export function createWebViewBrowserClient(): BrowserClient {
   return {
     async open(url: string): Promise<BrowserActionResult> {
+      const epoch = assertAgentControl();
       currentUrl = url;
       const gen = nextGeneration();
       if (activeWebView) {
         await evalInWebView(`window.location.href = ${JSON.stringify(url)}; return true;`).catch(() => undefined);
       }
-      return { url, generation: gen, note: 'Navigated' };
+      assertEpochUnchanged(epoch);
+      const result: BrowserActionResult = { url, generation: gen, note: 'Navigated' };
+      browserStore.applyResult(result, url);
+      return result;
     },
 
     async snapshot(): Promise<BrowserActionResult> {
+      const epoch = assertAgentControl();
       const gen = nextGeneration();
       const observation = await evalInWebView<RawSnapshot>(SNAPSHOT_SCRIPT).catch(() => undefined);
-      return {
+      assertEpochUnchanged(epoch);
+      const result: BrowserActionResult = {
         generation: gen,
         url: currentUrl,
         note: observation ? 'Snapshot captured' : 'Page not ready',
         ...(observation ? { observation } : {}),
       };
+      browserStore.applyResult(result);
+      return result;
     },
 
     async click(ref: string): Promise<BrowserActionResult> {
+      const epoch = assertAgentControl();
       await evalInWebView(`
         var el = document.querySelector('[data-smar-ref=' + ${JSON.stringify(ref)} + ']');
         if (!el) throw new Error('Element not found: ' + ${JSON.stringify(ref)});
         el.click();
         return true;
       `);
-      return { generation: nextGeneration(), url: currentUrl, note: `Clicked ${ref}` };
+      assertEpochUnchanged(epoch);
+      const result: BrowserActionResult = { generation: nextGeneration(), url: currentUrl, note: `Clicked ${ref}` };
+      browserStore.applyResult(result);
+      return result;
     },
 
     async type(ref: string, text: string, submit?: boolean): Promise<BrowserActionResult> {
+      const epoch = assertAgentControl();
       await evalInWebView(`
         var el = document.querySelector('[data-smar-ref=' + ${JSON.stringify(ref)} + ']');
         if (!el) throw new Error('Element not found: ' + ${JSON.stringify(ref)});
@@ -193,28 +225,43 @@ export function createWebViewBrowserClient(): BrowserClient {
         if (${Boolean(submit)} && el.form) el.form.submit();
         return true;
       `);
-      return { generation: nextGeneration(), url: currentUrl, note: `Typed into ${ref}` };
+      assertEpochUnchanged(epoch);
+      const result: BrowserActionResult = { generation: nextGeneration(), url: currentUrl, note: `Typed into ${ref}` };
+      browserStore.applyResult(result);
+      return result;
     },
 
     async press(key: string): Promise<BrowserActionResult> {
+      const epoch = assertAgentControl();
       await evalInWebView(`
         var target = document.activeElement || document.body;
         target.dispatchEvent(new KeyboardEvent('keydown', { key: ${JSON.stringify(key)}, bubbles: true }));
         target.dispatchEvent(new KeyboardEvent('keyup', { key: ${JSON.stringify(key)}, bubbles: true }));
         return true;
       `);
-      return { generation: nextGeneration(), url: currentUrl, note: `Pressed ${key}` };
+      assertEpochUnchanged(epoch);
+      const result: BrowserActionResult = { generation: nextGeneration(), url: currentUrl, note: `Pressed ${key}` };
+      browserStore.applyResult(result);
+      return result;
     },
 
     async scroll(dx: number, dy: number): Promise<BrowserActionResult> {
+      const epoch = assertAgentControl();
       await evalInWebView(`window.scrollBy(${Number(dx) || 0}, ${Number(dy) || 0}); return true;`);
-      return { generation: nextGeneration(), url: currentUrl, note: 'Scrolled' };
+      assertEpochUnchanged(epoch);
+      const result: BrowserActionResult = { generation: nextGeneration(), url: currentUrl, note: 'Scrolled' };
+      browserStore.applyResult(result);
+      return result;
     },
 
     async wait(ms: number): Promise<BrowserActionResult> {
+      const epoch = assertAgentControl();
       const clamped = Math.max(0, Math.min(ms, 10000));
       await new Promise((resolve) => setTimeout(resolve, clamped));
-      return { generation, url: currentUrl, note: `Waited ${clamped}ms` };
+      assertEpochUnchanged(epoch);
+      const result: BrowserActionResult = { generation, url: currentUrl, note: `Waited ${clamped}ms` };
+      browserStore.applyResult(result);
+      return result;
     },
 
     async screenshot(): Promise<BrowserScreenshot> {
@@ -222,13 +269,18 @@ export function createWebViewBrowserClient(): BrowserClient {
     },
 
     async back(): Promise<BrowserActionResult> {
+      const epoch = assertAgentControl();
       activeWebView?.goBack();
-      return { generation: nextGeneration(), url: currentUrl, note: 'Navigated back' };
+      assertEpochUnchanged(epoch);
+      const result: BrowserActionResult = { generation: nextGeneration(), url: currentUrl, note: 'Navigated back' };
+      browserStore.applyResult(result);
+      return result;
     },
 
     async close(): Promise<void> {
       currentUrl = '';
       generation = 0;
+      browserStore.applyClosed();
     },
   };
 }

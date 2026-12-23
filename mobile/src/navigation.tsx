@@ -17,6 +17,7 @@ import JobsScreen from './screens/JobsScreen';
 import SettingsScreen from './screens/SettingsScreen';
 import TerminalScreen from './screens/TerminalScreen';
 import BrowserScreen from './screens/BrowserScreen';
+import { PersistentBrowserHost } from './components/PersistentBrowserHost';
 import { POWER_BUILD } from './lib/buildFlavor';
 
 export type TabsParamList = {
@@ -257,12 +258,15 @@ function TabsNavigator() {
 
 export function RootNavigator() {
   return (
-    <Stack.Navigator screenOptions={{ headerShown: false, animation: 'slide_from_right' }}>
-      <Stack.Screen name="Tabs" component={TabsNavigator} />
-      <Stack.Screen name="Chat" component={ChatScreen} />
-      <Stack.Screen name="File" component={FileScreen} />
-      <Stack.Screen name="Jobs" component={JobsScreen} />
-      <Stack.Screen name="Browser" component={BrowserScreen} />
-    </Stack.Navigator>
+    <>
+      <Stack.Navigator screenOptions={{ headerShown: false, animation: 'slide_from_right' }}>
+        <Stack.Screen name="Tabs" component={TabsNavigator} />
+        <Stack.Screen name="Chat" component={ChatScreen} />
+        <Stack.Screen name="File" component={FileScreen} />
+        <Stack.Screen name="Jobs" component={JobsScreen} />
+        <Stack.Screen name="Browser" component={BrowserScreen} />
+      </Stack.Navigator>
+      <PersistentBrowserHost />
+    </>
   );
 }

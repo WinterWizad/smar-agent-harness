@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Alert, ScrollView, View } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
@@ -10,7 +10,7 @@ import { BrowserPageHost } from '../components/BrowserPageHost';
 import { BrowserDownloadsPanel } from '../components/BrowserDownloadsPanel';
 import { BrowserDataPanel } from '../components/BrowserDataPanel';
 import { ApprovalPanel } from '../components/ApprovalPanel';
-import { BrowserController } from '../services/browser/controller';
+import { browserStore } from '../services/browser/browserStore';
 import { buildBrowserViewModel } from '../services/browser/browserViewModel';
 import { gateNavigation } from '../services/browser/navigationGate';
 import { buildDownloadBatch, downloadsToInbox, type DownloadMode } from '../services/browser/browserDownloads';
@@ -19,10 +19,7 @@ import { importOutboxBatch } from '../services/terminal/bridgeService';
 import { reviewImport } from '../services/terminal/bridgeViewModel';
 import { sha256HexAsync } from '../lib/sha256';
 import {
-  EMPTY_BROWSER_SESSION,
   reduceBrowserClosed,
-  reduceBrowserError,
-  reduceBrowserResult,
   type BrowserSessionState,
 } from '../services/browser/browserSession';
 import { getBrowserRuntime } from '../services/browser/runtime';
@@ -60,22 +57,41 @@ export default function BrowserScreen() {
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { state, update, showToast } = useStore();
-  const controller = useRef(new BrowserController()).current;
-  // Origins the user confirmed for this browsing session (never persisted).
-  const confirmedOrigins = useRef(new Set<string>()).current;
-  const [session, setSession] = useState<BrowserSessionState>(EMPTY_BROWSER_SESSION);
-  const [addressDraft, setAddressDraft] = useState('');
+  const controller = browserStore.controller;
+  const confirmedOrigins = browserStore.confirmedOrigins;
+  const session = browserStore.session;
+  const setSession = (updater: BrowserSessionState | ((prev: BrowserSessionState) => BrowserSessionState)) => {
+    browserStore.session = typeof updater === 'function' ? updater(browserStore.session) : updater;
+    browserStore.notifyChanged();
+  };
+  const [addressDraft, setAddressDraft] = useState(() => browserStore.session.url);
   const [upload, setUpload] = useState<PendingUpload | null>(null);
   // Bumped when the upload approval changes, so the approval panel re-reads.
   const [approvalRevision, setApprovalRevision] = useState(0);
   const [, setRevision] = useState(0);
   const sync = () => setRevision((value) => value + 1);
+  const slotRef = useRef<View>(null);
+
+  useEffect(() => {
+    browserStore.setBrowserScreenVisible(true);
+    const unsub = browserStore.subscribe(() => {
+      if (browserStore.session.url) {
+        setAddressDraft((prev) => prev || browserStore.session.url);
+      }
+      sync();
+    });
+    return () => {
+      unsub();
+      browserStore.setBrowserScreenVisible(false);
+      browserStore.setSurfaceLayout(null);
+    };
+  }, []);
 
   const runtime = getBrowserRuntime();
   const terminal = getTerminalRuntime().client;
   const page = controller.page();
 
-  const fail = (error: unknown) => setSession((previous) => reduceBrowserError(previous, error));
+  const fail = (error: unknown) => browserStore.applyError(error);
 
   const run = async (action: () => Promise<void>) => {
     try {
@@ -94,8 +110,7 @@ export default function BrowserScreen() {
     }
     void run(async () => {
       const result = await client.open(url);
-      setSession((previous) => reduceBrowserResult(previous, result, url));
-      controller.openPage({ url: result.url ?? url, generation: result.generation ?? 0 });
+      browserStore.applyResult(result, url);
       setAddressDraft(result.url ?? url);
     });
   };
@@ -131,11 +146,7 @@ export default function BrowserScreen() {
     }
     void run(async () => {
       const result = await client.snapshot();
-      setSession((previous) => reduceBrowserResult(previous, result, previous.url));
-      // A new generation is a new page; the same generation keeps the queue.
-      if (result.generation !== undefined && result.generation !== controller.page()?.generation) {
-        controller.openPage({ url: result.url ?? session.url, generation: result.generation });
-      }
+      browserStore.applyResult(result, session.url);
       if (result.url) setAddressDraft(result.url);
     });
   };
@@ -177,12 +188,12 @@ export default function BrowserScreen() {
   };
 
   const takeOver = () => {
-    controller.takeOver();
+    browserStore.takeOver(true);
     sync();
   };
 
   const resume = () => {
-    controller.resumeAgent();
+    browserStore.resumeAgent();
     sync();
   };
 
@@ -385,7 +396,21 @@ export default function BrowserScreen() {
               : undefined
           }
         >
-          <BrowserPageHost state={host} surface={runtime.PageSurface} onTakeOver={takeOver} />
+          {host.kind === 'ready' ? (
+            <View
+              ref={slotRef}
+              style={{ minHeight: 360 }}
+              onLayout={() => {
+                slotRef.current?.measureInWindow((x, y, width, height) => {
+                  if (width > 0 && height > 0) {
+                    browserStore.setSurfaceLayout({ x, y, width, height });
+                  }
+                });
+              }}
+            />
+          ) : (
+            <BrowserPageHost state={host} surface={runtime.PageSurface} onTakeOver={takeOver} />
+          )}
         </BrowserChrome>
         <View style={{ paddingHorizontal: space.md }}>
           <BrowserDownloadsPanel
