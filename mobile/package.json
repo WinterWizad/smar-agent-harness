@@ -58,7 +58,7 @@
     "live:20": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-continuous-20.ts",
     "live:vinay20": "tsx --tsconfig scripts/tsconfig.smoke.json scripts/live-vinay-20.ts",
     "compaction:test": "tsx scripts/compaction-check.mjs",
-    "terminal:check": "tsx scripts/terminal-protocol-check.ts"
+    "terminal:check": "tsx scripts/terminal-protocol-check.ts && tsx scripts/browser-integration-check.ts"
   },
   "private": true
 }

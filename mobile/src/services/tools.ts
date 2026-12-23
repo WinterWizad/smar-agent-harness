@@ -26,6 +26,7 @@ import {
 import type { TerminalClient } from './terminal/client';
 import { compileSnapshot, type RawSnapshot, type RawSnapshotElement } from './browser/snapshot';
 import { checkNavigation, guardAction, refGeneration } from './browser/policy';
+import { browserStore } from './browser/browserStore';
 import { BROWSER_TOOL_NAMES, parseBrowserCall, type BrowserToolName } from './browser/contract';
 import type { BrowserActionResult, BrowserClient } from './browser/client';
 import {
@@ -1686,7 +1687,10 @@ export function createToolRunner(params: {
             };
           }
           const guard = guardAction({ buttonText: item.text ?? item.label });
-          if (!guard.ok) return takeover(name, guard.detail);
+          if (!guard.ok) {
+            browserStore.takeOver(true);
+            return takeover(name, guard.detail);
+          }
           return renderBrowser(name, await browser.click(call.args.ref));
         }
         case 'browser_type': {
@@ -1710,7 +1714,10 @@ export function createToolRunner(params: {
               },
             ],
           });
-          if (!guard.ok) return takeover(name, guard.detail);
+          if (!guard.ok) {
+            browserStore.takeOver(true);
+            return takeover(name, guard.detail);
+          }
           return renderBrowser(name, await browser.type(call.args.ref, call.args.text, call.args.submit));
         }
         case 'browser_press':

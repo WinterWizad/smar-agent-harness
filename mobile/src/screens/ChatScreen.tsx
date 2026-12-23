@@ -25,6 +25,8 @@ import * as Clipboard from 'expo-clipboard';
 import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { useStore } from '../store/AppStore';
 import { useTheme, radius, space } from '../theme';
+import { getBrowserRuntime } from '../services/browser/runtime';
+import { browserStore, type BrowserStoreSnapshot } from '../services/browser/browserStore';
 import {
   activeSessionId,
   applyCompaction,
@@ -476,6 +478,8 @@ export default function ChatScreen() {
         const controller = new AbortController();
         abortRef.current = controller;
         let draftedThisTurn = 0;
+        let autoOpenedBrowser = false;
+        const browserClient = getBrowserRuntime().client;
         const runner = createToolRunner({
           state: working,
           agent,
@@ -485,6 +489,21 @@ export default function ChatScreen() {
           confirmWrites: state.settings.confirm || agent.memoryMode === 'ask',
           manageAgents: agent.id === 'builder',
           mcpSecrets,
+          ...(browserClient
+            ? {
+                browser: {
+                  ...browserClient,
+                  open: async (url: string) => {
+                    if (!autoOpenedBrowser) {
+                      autoOpenedBrowser = true;
+                      navigation.navigate('Browser');
+                    }
+                    return browserClient.open(url);
+                  },
+                },
+                confirmPrivateOrigin,
+              }
+            : {}),
           onMcpChanged: () => {
             // A tool is running, so the working copy is always assigned here.
             persistToolWrites(working!.files, working!.agents, working!.mcpServers, working!.scheduledJobs, working!.reminders);
@@ -994,7 +1013,21 @@ export default function ChatScreen() {
               type: 'info',
               label: 'Tool activity',
               text: toolGroupLines(groups).join('\n'),
-              details: steps.map((item) => `${item.ok ? '·' : '×'} ${item.label}`),
+              details: (() => {
+                const lines: string[] = [];
+                let sawBrowser = false;
+                for (const item of steps) {
+                  if (item.name.startsWith('browser_')) {
+                    if (!sawBrowser) {
+                      sawBrowser = true;
+                      lines.push('· Using the Browser');
+                    }
+                  } else {
+                    lines.push(`${item.ok ? '·' : '×'} ${item.label}`);
+                  }
+                }
+                return lines;
+              })(),
             },
           });
         });
@@ -1006,6 +1039,36 @@ export default function ChatScreen() {
     }
   };
   sendRef.current = send;
+  const [browserSnap, setBrowserSnap] = useState<BrowserStoreSnapshot>(() => browserStore.getSnapshot());
+
+  useEffect(() => {
+    const unsub = browserStore.subscribe(() => setBrowserSnap(browserStore.getSnapshot()));
+    browserStore.setResumeHandler(() => {
+      if (!sendingRef.current) {
+        void sendRef.current("I've given control back - continue");
+      }
+    });
+    return () => {
+      unsub();
+      browserStore.setResumeHandler(null);
+    };
+  }, []);
+
+  const confirmPrivateOrigin = useCallback((origin: string): Promise<boolean> => {
+    if (browserStore.confirmedOrigins.has(origin)) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      Alert.alert('Open a local address?', `Allow the agent to open ${origin} in the in-app browser?`, [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        {
+          text: 'Open',
+          onPress: () => {
+            browserStore.confirmedOrigins.add(origin);
+            resolve(true);
+          },
+        },
+      ]);
+    });
+  }, []);
 
   const takePhoto = async () => {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -1693,6 +1756,28 @@ export default function ChatScreen() {
             </View>
           );
         })}
+
+        {browserSnap.pendingHandoff || browserSnap.session.url ? (
+          <Pressable
+            onPress={() => navigation.navigate('Browser')}
+            style={[
+              styles.toolCard,
+              {
+                backgroundColor: colors.soft,
+                borderWidth: 1,
+                borderColor: browserSnap.pendingHandoff ? colors.accent : colors.line,
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              },
+            ]}
+          >
+            <Text style={{ fontSize: 13, fontWeight: '600', color: colors.ink, flex: 1 }}>
+              {browserSnap.pendingHandoff ? 'Needs you in the Browser' : 'Browser active'}
+            </Text>
+            <Text style={{ fontSize: 13, fontWeight: '700', color: colors.accent }}>Open Browser</Text>
+          </Pressable>
+        ) : null}
 
         {sending && toolSteps.length ? (
           <View

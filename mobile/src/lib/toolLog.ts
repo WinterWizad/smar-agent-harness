@@ -20,6 +20,21 @@ export interface ToolGroup {
 export function groupToolSteps(steps: ToolStep[]): ToolGroup[] {
   const groups = new Map<string, ToolGroup>();
   for (const step of steps) {
+    if (step.name.startsWith('browser_')) {
+      const existing = groups.get('browser');
+      if (existing) {
+        existing.ok = existing.ok && step.ok;
+      } else {
+        groups.set('browser', {
+          name: 'browser',
+          label: 'Using the Browser',
+          labels: [],
+          ok: step.ok,
+          count: 1,
+        });
+      }
+      continue;
+    }
     const existing = groups.get(step.name);
     if (existing) {
       existing.count += 1;
