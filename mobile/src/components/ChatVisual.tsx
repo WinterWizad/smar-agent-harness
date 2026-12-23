@@ -6,6 +6,7 @@ export interface ChatVisualProps {
   document: string;
   height?: number;
   busy?: boolean;
+  ack?: { requestId: string; ok: boolean; reason?: string } | null;
   onMessage?: (msg: unknown) => void;
   onHeight?: (h: number) => void;
   onReady?: () => void;

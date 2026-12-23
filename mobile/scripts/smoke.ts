@@ -7108,7 +7108,8 @@ async function main() {
 
     // validator
     const v = new VisualActionValidator(1000);
-    const ctx = { visualId: 'v1', agentId: 'a', sessionId: 's', activeSessionId: 's', busy: false, now: 1000, trustedGesture: true };
+    v.recordGesture(1000);
+    const ctx = { visualId: 'v1', agentId: 'a', sessionId: 's', activeSessionId: 's', busy: false, now: 1000 };
     const badVer = v.validate({ v: 99, visualId: 'v1', action: 'send', requestId: 'r1', text: 'hi' }, ctx);
     assert.equal(badVer.ok, false);
     assert.equal(badVer.reason, 'bad-version');
@@ -7153,15 +7154,15 @@ async function main() {
     assert.equal(threeSegs[2].reason, 'limit');
 
     // document: CSP, ack/busy hooks, forbidden tags stripped
-    const doc = buildVisualDocument({
+    const testDoc = buildVisualDocument({
       title: 'Test',
       source: '<iframe src="https://evil.com"></iframe><p>Safe</p>',
       visualId: 'v1',
     });
-    assert.ok(doc.includes('Content-Security-Policy'));
-    assert.ok(doc.includes('__smarAck'));
-    assert.ok(doc.includes('__smarBusy'));
-    assert.ok(!doc.includes('<iframe'));
+    assert.ok(testDoc.includes('Content-Security-Policy'));
+    assert.ok(testDoc.includes('__smarAck'));
+    assert.ok(testDoc.includes('__smarBusy'));
+    assert.ok(!testDoc.includes('<iframe'));
 
     // validator: host-authoritative gesture gate, channel, busy, inactive session
     const v2 = new VisualActionValidator(1000);

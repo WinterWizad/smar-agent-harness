@@ -7,6 +7,7 @@ export interface ChatVisualProps {
   document: string;
   height?: number;
   busy?: boolean;
+  ack?: { requestId: string; ok: boolean; reason?: string } | null;
   onMessage?: (msg: unknown) => void;
   onHeight?: (h: number) => void;
   onReady?: () => void;
@@ -17,7 +18,8 @@ export interface ChatVisualProps {
 const HANDSHAKE_TIMEOUT = 4000;
 
 export function ChatVisual(props: ChatVisualProps) {
-  const { title, document, height = 240, busy, onMessage, onHeight, onReady, onTimeout, onReload } = props;
+  const { title, document, height = 240, busy, ack, onMessage, onHeight, onReady, onTimeout, onReload } = props;
+  const iframeRef = useRef<HTMLIFrameElement | null>(null);
   const [timedOut, setTimedOut] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const heartbeat = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -42,6 +44,28 @@ export function ChatVisual(props: ChatVisualProps) {
       if (heartbeat.current) clearInterval(heartbeat.current);
     };
   }, [document]);
+
+  useEffect(() => {
+    const win = iframeRef.current?.contentWindow as any;
+    if (!win) return;
+    try {
+      win.__smarBusy?.(!!busy);
+    } catch {
+      // cross-origin sandboxed iframe: postMessage fallback
+      win.postMessage({ type: 'smar-busy', busy: !!busy }, '*');
+    }
+  }, [busy]);
+
+  useEffect(() => {
+    if (!ack) return;
+    const win = iframeRef.current?.contentWindow as any;
+    if (!win) return;
+    try {
+      win.__smarAck?.(ack.requestId, ack.ok, ack.reason ?? null);
+    } catch {
+      win.postMessage({ type: 'smar-ack', requestId: ack.requestId, ok: ack.ok, reason: ack.reason ?? null }, '*');
+    }
+  }, [ack]);
 
   useEffect(() => {
     const handler = (e: MessageEvent) => {
@@ -93,6 +117,7 @@ export function ChatVisual(props: ChatVisualProps) {
         <Text style={styles.title} numberOfLines={1}>{title}</Text>
       </View>
       <iframe
+        ref={iframeRef}
         srcDoc={document}
         sandbox="allow-scripts"
         style={{ width: '100%', height, border: 'none' }}

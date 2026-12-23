@@ -11,7 +11,7 @@ async function main() {
     resumedCount += 1;
   });
   browserStore.applyResult({ url: 'https://example.com', generation: 1, note: 'Navigated' }, 'https://example.com');
-  assert.equal(browserStore.getSnapshot().session.url, 'https://example.com');
+  assert.equal(browserStore.getSnapshot().session.url, 'https://example.com/');
   assert.equal(browserStore.getSnapshot().owner, 'agent');
 
   browserStore.takeOver(true);

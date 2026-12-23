@@ -57,13 +57,8 @@ export const ChatVisual = forwardRef<any, ChatVisualProps>(function ChatVisual(p
 
   useEffect(() => {
     if (!ack) return;
-    const payload = JSON.stringify({
-      requestId: ack.requestId,
-      ok: ack.ok,
-      reason: ack.reason,
-    });
     webRef.current?.injectJavaScript(
-      `window.__smarAck && window.__smarAck(${payload}); true;`
+      `window.__smarAck && window.__smarAck(${JSON.stringify(ack.requestId)}, ${ack.ok ? 'true' : 'false'}, ${JSON.stringify(ack.reason ?? null)}); true;`
     );
   }, [ack]);
 
