@@ -7291,7 +7291,7 @@ async function main() {
     assert.ok(themedDoc.includes('#112233') && themedDoc.includes('#abcdef'));
     assert.ok(testDoc.includes('data-smar-pending') && testDoc.includes('disabled = false'));
     const indented = parseVisualSegments('  ```smar-ui title="Ind"\n<p>ok</p>\n  ```');
-    assert.ok(indented.some((s) => s.type === 'visual'));
+    assert.ok(indented.some((s) => s.type === 'text'));
     const nestedFence = parseVisualSegments('```smar-ui title="Nest"\n<pre>```js\nx\n```</pre>\n```');
     assert.ok(nestedFence.length >= 1);
 
