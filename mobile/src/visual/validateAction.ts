@@ -10,7 +10,6 @@ export interface ValidationContext {
   activeSessionId: string;
   busy: boolean;
   now?: number;
-  trustedGesture?: boolean;
 }
 
 export interface ValidationResult {
@@ -75,8 +74,7 @@ export class VisualActionValidator {
     const now = ctx.now ?? Date.now();
     // Host-authoritative gesture gate: never trust sandbox-supplied gestureAt alone.
     const gestureOk =
-      ctx.trustedGesture === true ||
-      (this.lastTrustedGestureAt > 0 && now - this.lastTrustedGestureAt <= GESTURE_WINDOW_MS);
+      this.lastTrustedGestureAt > 0 && now - this.lastTrustedGestureAt <= GESTURE_WINDOW_MS;
     if (!gestureOk) return { ok: false, reason: 'no-gesture' };
 
     const action = e.action as VisualAction;

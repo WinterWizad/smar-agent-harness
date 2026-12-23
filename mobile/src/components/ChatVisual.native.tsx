@@ -9,6 +9,7 @@ export interface ChatVisualProps {
   document: string;
   height?: number;
   busy?: boolean;
+  ack?: { requestId: string; ok: boolean; reason?: string } | null;
   onMessage?: (msg: unknown) => void;
   onHeight?: (h: number) => void;
   onReady?: () => void;
@@ -21,7 +22,7 @@ const HANDSHAKE_TIMEOUT = 4000;
 import { forwardRef, useImperativeHandle } from 'react';
 
 export const ChatVisual = forwardRef<any, ChatVisualProps>(function ChatVisual(props, ref) {
-  const { visualId, title, document, height = 240, busy, onMessage, onHeight, onReady, onTimeout, onReload } = props;
+  const { visualId, title, document, height = 240, busy, ack, onMessage, onHeight, onReady, onTimeout, onReload } = props;
   const webRef = useRef<WebView>(null);
   const [timedOut, setTimedOut] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -47,6 +48,24 @@ export const ChatVisual = forwardRef<any, ChatVisualProps>(function ChatVisual(p
       if (heartbeat.current) clearInterval(heartbeat.current);
     };
   }, [document, visualId]);
+
+  useEffect(() => {
+    webRef.current?.injectJavaScript(
+      `window.__smarBusy && window.__smarBusy(${busy ? 'true' : 'false'}); true;`
+    );
+  }, [busy]);
+
+  useEffect(() => {
+    if (!ack) return;
+    const payload = JSON.stringify({
+      requestId: ack.requestId,
+      ok: ack.ok,
+      reason: ack.reason,
+    });
+    webRef.current?.injectJavaScript(
+      `window.__smarAck && window.__smarAck(${payload}); true;`
+    );
+  }, [ack]);
 
   const handleMessage = (e: { nativeEvent: { data: string } }) => {
     let msg: any = null;

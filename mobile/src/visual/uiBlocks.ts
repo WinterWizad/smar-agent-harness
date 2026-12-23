@@ -1,4 +1,4 @@
-import { FENCE_TAG, MAX_VISUAL_BYTES, MAX_TITLE_CHARS } from './contract';
+import { FENCE_TAG, MAX_VISUAL_BYTES, MAX_TITLE_CHARS, MAX_VISUALS_PER_MESSAGE } from './contract';
 import type { VisualUnavailableReason } from './contract';
 
 export type TextSegment = { kind: 'text'; text: string };
@@ -103,7 +103,11 @@ export function parseVisualSegments(text: string, opts: ParseOptions = {}): Segm
 
     let ok = true;
     let reason: VisualUnavailableReason | undefined;
-    if (byteLength(source) > MAX_VISUAL_BYTES) {
+    const visualCount = segments.filter((s) => s.kind === 'visual').length;
+    if (visualCount >= MAX_VISUALS_PER_MESSAGE) {
+      ok = false;
+      reason = 'limit';
+    } else if (byteLength(source) > MAX_VISUAL_BYTES) {
       ok = false;
       reason = 'oversize';
     }

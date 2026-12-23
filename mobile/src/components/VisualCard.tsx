@@ -19,7 +19,7 @@ export interface VisualCardProps {
   busy?: boolean;
   height?: number;
   visible?: boolean;
-  onAction?: (env: any) => void;
+  onAction?: (env: any) => { ok: boolean; reason?: string } | void;
   onGesture?: () => void;
   onExpand?: () => void;
 }
@@ -58,6 +58,7 @@ export function VisualCard(props: VisualCardProps) {
   const [doc, setDoc] = useState<string | null>(null);
   const [height, setHeight] = useState(initialHeight ?? 240);
   const [failed, setFailed] = useState(false);
+  const [ack, setAck] = useState<{ requestId: string; ok: boolean; reason?: string } | null>(null);
 
   useEffect(() => {
     if (status !== 'ready' || !visualId) {
@@ -100,14 +101,14 @@ export function VisualCard(props: VisualCardProps) {
     return () => {
       cancelled = true;
     };
-  }, [visualId, title, status]);
+  }, [visualId, title, status, colors.canvas, colors.soft, colors.text, colors.muted, colors.accent, colors.line]);
 
   if (status !== 'ready' || failed || !visualId) {
     return (
-      <View style={styles.fallback}>
-        <Text style={styles.label}>Generated visual</Text>
-        <Text style={styles.title}>{title}</Text>
-        <Text style={styles.reason}>
+      <View style={[styles.fallback, { backgroundColor: colors.soft }]}>
+        <Text style={[styles.label, { color: colors.muted }]}>Generated visual</Text>
+        <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+        <Text style={[styles.reason, { color: colors.muted }]}>
           {reason ? `Unavailable: ${reason}` : 'Visual unavailable.'}
         </Text>
       </View>
@@ -116,10 +117,10 @@ export function VisualCard(props: VisualCardProps) {
 
   if (!doc) {
     return (
-      <View style={[styles.fallback, { height }]}>
-        <Text style={styles.label}>Generated visual</Text>
-        <Text style={styles.title}>{title}</Text>
-        <Text style={styles.reason}>Loading…</Text>
+      <View style={[styles.fallback, { height, backgroundColor: colors.soft }]}>
+        <Text style={[styles.label, { color: colors.muted }]}>Generated visual</Text>
+        <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+        <Text style={[styles.reason, { color: colors.muted }]}>Loading…</Text>
       </View>
     );
   }
@@ -136,10 +137,10 @@ export function VisualCard(props: VisualCardProps) {
 
   if (!allowed) {
     return (
-      <View style={styles.fallback}>
-        <Text style={styles.label}>Generated visual</Text>
-        <Text style={styles.title}>{title}</Text>
-        <Text style={styles.reason}>Visual paused (too many active).</Text>
+      <View style={[styles.fallback, { backgroundColor: colors.soft }]}>
+        <Text style={[styles.label, { color: colors.muted }]}>Generated visual</Text>
+        <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+        <Text style={[styles.reason, { color: colors.muted }]}>Visual paused (too many active).</Text>
       </View>
     );
   }
@@ -161,14 +162,23 @@ export function VisualCard(props: VisualCardProps) {
         document={doc}
         height={height}
         busy={busy}
+        ack={ack}
         onHeight={(h) => setHeight(Math.max(VISUAL_HEIGHT_MIN, Math.min(VISUAL_HEIGHT_MAX, h)))}
         onReload={() => setRevision((r) => r + 1)}
         onMessage={(msg: any) => {
           if (msg && (msg.action === 'send' || msg.action === 'open')) {
-            props.onAction?.(msg);
+            const res = props.onAction?.(msg);
+            if (res && typeof msg.requestId === 'string') {
+              setAck({ requestId: msg.requestId, ok: res.ok, reason: res.reason });
+            }
           }
         }}
       />
+      {ack && !ack.ok ? (
+        <Text style={{ fontSize: 11, color: colors.muted, marginTop: 4 }}>
+          Action blocked{ack.reason ? `: ${ack.reason}` : '.'}
+        </Text>
+      ) : null}
     </View>
   );
 }

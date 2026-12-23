@@ -31,17 +31,28 @@ function newId(): string {
   return `vis-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
+function utf8ByteLength(s: string): number {
+  try {
+    return new TextEncoder().encode(s).length;
+  } catch {
+    return unescape(encodeURIComponent(s)).length;
+  }
+}
+
 export function createNativeVisualStore(): VisualStore {
   return {
     async put(html: string): Promise<VisualPutResult> {
-      const bytes = new TextEncoder().encode(html).length;
+      const bytes = utf8ByteLength(html);
       const current = await this.usage();
       if (current + bytes > VISUAL_QUOTA_BYTES) {
         throw new Error('quota');
       }
       const id = newId();
-      const file = new File(dir(), fileName(id));
-      file.writeSync(html, { encoding: 'utf8' });
+      const targetDir = dir();
+      const tmp = new File(targetDir, `${id}.tmp`);
+      const file = new File(targetDir, fileName(id));
+      tmp.writeSync(html, { encoding: 'utf8' });
+      tmp.move(file);
       const sha256 = sha256HexText(html);
       return { id, bytes, sha256 };
     },
