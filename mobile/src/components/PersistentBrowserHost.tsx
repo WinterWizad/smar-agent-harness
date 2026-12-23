@@ -50,7 +50,7 @@ export function PersistentBrowserHost() {
     >
       <PageSurface
         url={snap.session.url}
-        control={{ owner: snap.owner, epoch: snap.epoch }}
+        control={snap.owner}
         onTakeOver={() => browserStore.takeOver(true)}
         onLoaded={() => {}}
         onLoadError={(message) => browserStore.applyError(message)}

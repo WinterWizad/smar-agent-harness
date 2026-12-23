@@ -20,6 +20,7 @@ import { reviewImport } from '../services/terminal/bridgeViewModel';
 import { sha256HexAsync } from '../lib/sha256';
 import {
   reduceBrowserClosed,
+  reduceBrowserResult,
   type BrowserSessionState,
 } from '../services/browser/browserSession';
 import { getBrowserRuntime } from '../services/browser/runtime';
@@ -70,7 +71,7 @@ export default function BrowserScreen() {
   const [approvalRevision, setApprovalRevision] = useState(0);
   const [, setRevision] = useState(0);
   const sync = () => setRevision((value) => value + 1);
-  const slotRef = useRef<View>(null);
+  const slotRef = useRef<any>(null);
 
   useEffect(() => {
     browserStore.setBrowserScreenVisible(true);
@@ -396,12 +397,12 @@ export default function BrowserScreen() {
               : undefined
           }
         >
-          {host.kind === 'ready' ? (
+          {host.showSurface ? (
             <View
               ref={slotRef}
               style={{ minHeight: 360 }}
               onLayout={() => {
-                slotRef.current?.measureInWindow((x, y, width, height) => {
+                slotRef.current?.measureInWindow((x: number, y: number, width: number, height: number) => {
                   if (width > 0 && height > 0) {
                     browserStore.setSurfaceLayout({ x, y, width, height });
                   }

@@ -155,16 +155,14 @@ const USER_CONTROL_MESSAGE =
   'User has control of the browser (signing in / completing payment). Wait for them to give control back before continuing.';
 
 function assertAgentControl(): number {
-  const control = browserStore.controller.control();
-  if (control.owner === 'user') {
+  if (browserStore.controller.control() === 'user') {
     throw new Error(USER_CONTROL_MESSAGE);
   }
-  return control.epoch;
+  return browserStore.controller.controlEpoch();
 }
 
 function assertEpochUnchanged(epochBefore: number): void {
-  const control = browserStore.controller.control();
-  if (control.owner === 'user' || control.epoch !== epochBefore) {
+  if (browserStore.controller.control() === 'user' || browserStore.controller.controlEpoch() !== epochBefore) {
     throw new Error(USER_CONTROL_MESSAGE);
   }
 }

@@ -58,11 +58,10 @@ class BrowserStore {
   }
 
   getSnapshot(): BrowserStoreSnapshot {
-    const control = this.controller.control();
     return {
       session: this.session,
-      owner: control.owner,
-      epoch: control.epoch,
+      owner: this.controller.control(),
+      epoch: this.controller.controlEpoch(),
       pendingHandoff: this.pendingHandoff,
       browserScreenVisible: this.browserScreenVisible,
       surfaceLayout: this.surfaceLayout,
@@ -143,7 +142,7 @@ class BrowserStore {
 
   reset(): void {
     this.controller.closePage();
-    if (this.controller.control().owner !== 'agent') {
+    if (this.controller.control() !== 'agent') {
       this.controller.resumeAgent();
     }
     this.confirmedOrigins.clear();
