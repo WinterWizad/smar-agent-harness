@@ -7139,6 +7139,57 @@ async function main() {
     assert.equal(messagePreview(msg), 'Visual: Chart');
     assert.ok(projectForModel(msg).includes('[Visual shown: Chart]'));
 
+    // 3rd visual -> 'limit'
+    const three = [
+      '```smar-ui title="A"\n<p>1</p>\n```',
+      '```smar-ui title="B"\n<p>2</p>\n```',
+      '```smar-ui title="C"\n<p>3</p>\n```',
+    ].join('\n');
+    const threeSegs = parseVisualSegments(three).filter((s) => s.kind === 'visual') as any[];
+    assert.equal(threeSegs.length, 3);
+    assert.equal(threeSegs[0].ok, true);
+    assert.equal(threeSegs[1].ok, true);
+    assert.equal(threeSegs[2].ok, false);
+    assert.equal(threeSegs[2].reason, 'limit');
+
+    // document: CSP, ack/busy hooks, forbidden tags stripped
+    const doc = buildVisualDocument({
+      title: 'Test',
+      source: '<iframe src="https://evil.com"></iframe><p>Safe</p>',
+      visualId: 'v1',
+    });
+    assert.ok(doc.includes('Content-Security-Policy'));
+    assert.ok(doc.includes('__smarAck'));
+    assert.ok(doc.includes('__smarBusy'));
+    assert.ok(!doc.includes('<iframe'));
+
+    // validator: host-authoritative gesture gate, channel, busy, inactive session
+    const v2 = new VisualActionValidator(1000);
+    const baseCtx = { visualId: 'v1', agentId: 'a1', sessionId: 's1', activeSessionId: 's1', busy: false, now: 5000 };
+    assert.equal(v2.validate({ v: 1, visualId: 'v1', action: 'send', requestId: 'g1', text: 'hi', gestureAt: 5000 }, baseCtx).reason, 'no-gesture');
+    v2.recordGesture(4000);
+    assert.equal(v2.validate({ v: 1, visualId: 'v1', action: 'send', requestId: 'g2', text: 'hi' }, baseCtx).ok, true);
+    assert.equal(v2.validate({ v: 1, visualId: 'v1', action: 'send', requestId: 'g3', text: 'hi' }, { ...baseCtx, now: 7000 }).reason, 'no-gesture');
+    v2.recordGesture(7000);
+    assert.equal(v2.validate({ channel: 'wrong', v: 1, visualId: 'v1', action: 'send', requestId: 'g4', text: 'hi' }, { ...baseCtx, now: 7100 }).reason, 'bad-channel');
+    assert.equal(v2.validate({ v: 1, visualId: 'v1', action: 'send', requestId: 'g5', text: 'hi' }, { ...baseCtx, busy: true, now: 7100 }).reason, 'busy');
+    assert.equal(v2.validate({ v: 1, visualId: 'v1', action: 'send', requestId: 'g6', text: 'hi' }, { ...baseCtx, activeSessionId: 's2', now: 7100 }).reason, 'inactive-session');
+
+    // memory store gc
+    const p1 = await store.put('<p>1</p>');
+    const p2 = await store.put('<p>2</p>');
+    await store.gc([p1.id]);
+    assert.equal(await store.get(p1.id), '<p>1</p>');
+    assert.equal(await store.get(p2.id), null);
+
+    // prompt contract assertion
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const llmSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'llm.ts'), 'utf8');
+    for (const token of ['smar-ui', 'SMAR.send', 'SMAR.open', 'data-smar-send', 'data-smar-open']) {
+      assert.ok(llmSrc.includes(token), `llm.ts missing prompt token: ${token}`);
+    }
+
     console.log('VISUAL CHECKS OK');
   }
 

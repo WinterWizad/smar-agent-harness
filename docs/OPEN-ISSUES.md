@@ -45,6 +45,6 @@
 
 17. **Terminal idle wait label** (`TerminalScreen.tsx`): VERIFIED PASS on device (DEVICE-QA row 65, CI `51339046077`, commit `9070f3e`, evidence `qa-data/terminal-idle-nolabel.png`). Previously, `describeWait` timeout set `waitView.keepWaiting = true` even when output was already visible, leaving `"Waiting for output..."` under an idle/up-to-date session log (DEVICE-QA row 60).
 
-18. **Terminal Reattach on recovered session**: Reattach button on recovered session (`s4`) had no visible effect on two taps during row 65 run - investigate/retest.
-
 18. **Agent browser automation & live takeover** (`browserStore.ts`, `PersistentBrowserHost.tsx`, `webviewRuntime.tsx`, `BrowserScreen.tsx`, `ChatScreen.tsx`, `tools.ts`, `toolLog.ts`): IMPLEMENTED in code, pending device verification. Single shared `browserStore` + persistent root-level `PersistentBrowserHost` keeps one live WebView mounted across Chat/Browser switches; `ChatScreen` wires `browser` + `confirmPrivateOrigin`, auto-opens `Browser` on `browser_open`, collapses `browser_*` steps to `"Using the Browser"`, and auto-resumes on `"Give control back"`. Remaining limitations: WebView `screenshot()` remains unsupported; background scheduled jobs intentionally do not wire browser tools.
+
+19. **Terminal Reattach on recovered session**: Reattach button on recovered session (`s4`) had no visible effect on two taps during row 65 run - investigate/retest.
