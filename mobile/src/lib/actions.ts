@@ -181,6 +181,8 @@ export function previewFor(state: AppState, agentId: string): string {
   if (last.attachments?.length) {
     return last.text ? last.text : `Sent ${last.attachments[0].name}`;
   }
+  const visuals = (last.parts ?? []).filter((part) => part.type === 'visual');
+  if (visuals.length) return `Visual: ${(visuals[0] as { title: string }).title}`;
   return last.text ?? '';
 }
 

@@ -6,6 +6,7 @@ import {
   Image,
   KeyboardAvoidingView,
   Linking,
+  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -80,6 +81,8 @@ import { filePhotoIntoWorkspace } from '../lib/photoWorkspace';
 import { startWalk, stopWalk, walkStatus } from '../services/walkTracker';
 import { haptic, playSound } from '../services/sound';
 import { uid } from '../lib/id';
+import { VisualCard } from '../components/VisualCard';
+import { parseVisualSegments } from '../visual/uiBlocks';
 import { groupToolSteps, toolGroupLines } from '../lib/toolLog';
 import type { Attachment, Draft, Message, WorkspaceFile } from '../types';
 import type { RootStackParamList } from '../navigation';
@@ -126,6 +129,7 @@ export default function ChatScreen() {
 
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [expandedVisual, setExpandedVisual] = useState<{ visualId: string; title: string } | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toolSteps, setToolSteps] = useState<ToolStep[]>([]);
@@ -736,8 +740,18 @@ export default function ChatScreen() {
           },
           onDelta: (delta) => {
             streamed += delta;
+            const segs = parseVisualSegments(streamed, { streaming: true });
+            let display = '';
+            for (const seg of segs) {
+              if (seg.kind === 'text') {
+                display += seg.text;
+              } else {
+                if (display.length > 0 && !display.endsWith('\n')) display += '\n';
+                display += 'Drawing visual…\n';
+              }
+            }
             setPlaceholder((message) => {
-              message.text = streamed;
+              message.text = display;
             });
           },
           onTrace: (trace, exchanges) => {
@@ -758,11 +772,68 @@ export default function ChatScreen() {
         });
 
         const finalText = (reply || streamed || '').trim();
-        if (!finalText) {
+        // Parse any visual blocks in the reply, store their blobs, and build
+        // the structured parts. No partial HTML is ever persisted.
+        const { parseVisualSegments } = await import('../visual/uiBlocks');
+        const { buildVisualDocument } = await import('../visual/visualDocument');
+        const storeModule =
+          Platform.OS === 'web'
+            ? await import('../visual/visualStore.web')
+            : await import('../visual/visualStore.native');
+        const vstore = (storeModule as any).visualStore;
+        const segments = parseVisualSegments(finalText, { streaming: false });
+        const textParts = segments
+          .filter((s: any) => s.kind === 'text')
+          .map((s: any) => s.text)
+          .join('\n')
+          .trim();
+        const visualSegments = segments.filter((s: any) => s.kind === 'visual');
+        const visualParts: any[] = [];
+        for (const seg of visualSegments) {
+          const source = (seg as any).source ?? '';
+          const title = (seg as any).title ?? 'Visual';
+          if (!(seg as any).ok) {
+            visualParts.push({
+              type: 'visual',
+              visualId: '',
+              title,
+              status: 'unavailable',
+              reason: (seg as any).reason ?? 'malformed',
+            });
+            continue;
+          }
+          try {
+            const put = await vstore.put(source);
+            const doc = buildVisualDocument({ title, source, visualId: put.id });
+            // store doc? keep source blob; document built at render. Store source only.
+            visualParts.push({
+              type: 'visual',
+              visualId: put.id,
+              title,
+              height: 240,
+              status: 'ready',
+            });
+          } catch (e: any) {
+            const reason = String(e?.message ?? '').includes('quota') ? 'quota' : 'expired';
+            visualParts.push({
+              type: 'visual',
+              visualId: '',
+              title,
+              status: 'unavailable',
+              reason,
+            });
+          }
+        }
+        const hasVisual = visualParts.length > 0;
+        if (!finalText && !hasVisual) {
           throw new Error('The model returned an empty reply.');
         }
+        // Rebuild finalText as cleaned prose for persistence.
+        const cleanedText = textParts || (hasVisual ? '' : finalText);
+
         setPlaceholder((message) => {
-          message.text = finalText;
+          message.text = cleanedText;
+          if (visualParts.length) message.parts = visualParts as any;
           message.status = undefined;
           message.error = undefined;
           // Replayed on later turns so the model remembers what actually ran.
@@ -963,18 +1034,29 @@ export default function ChatScreen() {
       const message = (caught as Error)?.message ?? 'Something went wrong.';
       const partial = streamed.trim();
       if ((caught as Error)?.name === 'AbortError') {
-        // Keep whatever streamed before Stop; never replace it with error text.
+        // Keep whatever streamed before Stop, but never persist partial HTML
+        // from an unclosed visual fence.
+        const safePartial = parseVisualSegments(partial, { streaming: true })
+          .filter((s: any) => s.kind === 'text')
+          .map((s: any) => s.text)
+          .join('')
+          .trim();
         setPlaceholder((item) => {
-          item.text = partial;
+          item.text = safePartial || partial.replace(/```smar-ui[\s\S]*$/i, '').trim();
           item.status = 'stopped';
           item.error = undefined;
         });
         retryRef.current = null;
       } else {
-        // Keep partial text, but mark the turn as failed. The error is shown in
-        // the bubble and is never stored as normal agent text.
+        // Keep partial text, but mark the turn as failed. Never persist partial
+        // HTML from an unclosed visual fence.
+        const safePartialFailed = parseVisualSegments(partial, { streaming: true })
+          .filter((s: any) => s.kind === 'text')
+          .map((s: any) => s.text)
+          .join('')
+          .trim();
         setPlaceholder((item) => {
-          item.text = partial;
+          item.text = safePartialFailed || partial.replace(/```smar-ui[\s\S]*$/i, '').trim();
           item.status = 'failed';
           item.error = message;
         });
@@ -1045,7 +1127,7 @@ export default function ChatScreen() {
     const unsub = browserStore.subscribe(() => setBrowserSnap(browserStore.getSnapshot()));
     browserStore.setResumeHandler(() => {
       if (!sendingRef.current) {
-        void sendRef.current("I've given control back - continue");
+        void sendRef.current?.("I've given control back - continue");
       }
     });
     return () => {
@@ -1458,6 +1540,44 @@ export default function ChatScreen() {
     ]);
   };
 
+  const validatorRef = useRef<any>(null);
+  const handleVisualAction = (env: any) => {
+    if (!validatorRef.current) {
+      validatorRef.current = new (require('../visual/validateAction').VisualActionValidator)();
+    }
+    const validator = validatorRef.current;
+    // Validate before doing anything.
+    const ctx = {
+      visualId: env.visualId,
+      agentId,
+      sessionId,
+      activeSessionId: sessionId,
+      busy: false,
+      now: Date.now(),
+      trustedGesture: true,
+    };
+    const res = validator.validate(env, ctx);
+    if (!res.ok) return;
+    if (env.action === 'send') {
+      const text = String(env.text ?? '').trim();
+      if (!text) return;
+      void send(text);
+    } else if (env.action === 'open') {
+      const url = String(env.url ?? '');
+      update((draft) => {
+        const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+        list.push({
+          id: uid('msg'),
+          from: 'agent',
+          kind: 'card',
+          at: Date.now(),
+          sessionId,
+          card: { type: 'info', label: 'Open link', text: url },
+        });
+      });
+    }
+  };
+
   const activeSession = sessions.find((item) => item.id === sessionId);
 
   return (
@@ -1718,6 +1838,30 @@ export default function ChatScreen() {
                     }}
                   />
                 ) : null}
+                {!mine &&
+                  (message.parts ?? [])
+                    .filter((part: any) => part.type === 'visual')
+                    .map((part: any, idx: number) =>
+                      state.settings.visualReplies ? (
+                        <VisualCard
+                          key={`vis-${idx}`}
+                          visualId={part.visualId}
+                          title={part.title}
+                          status={part.status}
+                          reason={part.reason}
+                          busy={message.status === 'streaming'}
+                          height={part.height}
+                          onAction={handleVisualAction}
+                          onExpand={() => setExpandedVisual({ visualId: part.visualId, title: part.title })}
+                        />
+                      ) : (
+                        <View key={`vis-${idx}`} style={{ padding: 8 }}>
+                          <Text style={{ fontSize: 12, color: colors.muted }}>
+                            Visual hidden (enable Visual replies in settings)
+                          </Text>
+                        </View>
+                      ),
+                    )}
                 {!mine && message.status === 'failed' ? (
                   <View style={{ marginTop: message.text ? 6 : 0 }}>
                     <Text style={{ fontSize: 12, lineHeight: 17, color: colors.accent }}>
@@ -1772,7 +1916,7 @@ export default function ChatScreen() {
               },
             ]}
           >
-            <Text style={{ fontSize: 13, fontWeight: '600', color: colors.ink, flex: 1 }}>
+            <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text, flex: 1 }}>
               {browserSnap.pendingHandoff ? 'Needs you in the Browser' : 'Browser active'}
             </Text>
             <Text style={{ fontSize: 13, fontWeight: '700', color: colors.accent }}>Open Browser</Text>
@@ -2429,6 +2573,27 @@ export default function ChatScreen() {
         ) : null}
       </Sheet>
       <ImageViewer uri={viewer?.uri ?? null} title={viewer?.title} onClose={() => setViewer(null)} />
+      <Modal visible={!!expandedVisual} transparent animationType="fade" onRequestClose={() => setExpandedVisual(null)}>
+        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', padding: 16 }}>
+          <View style={{ backgroundColor: '#fff', borderRadius: 12, padding: 8, maxHeight: '90%' }}>
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
+              <Text style={{ fontWeight: '600' }}>{expandedVisual?.title}</Text>
+              <Pressable onPress={() => setExpandedVisual(null)}>
+                <Text style={{ color: '#2563eb' }}>Close</Text>
+              </Pressable>
+            </View>
+            {expandedVisual && (
+              <VisualCard
+                visualId={expandedVisual.visualId}
+                title={expandedVisual.title}
+                status="ready"
+                height={500}
+                onAction={handleVisualAction}
+              />
+            )}
+          </View>
+        </View>
+      </Modal>
     </KeyboardAvoidingView>
   );
 }

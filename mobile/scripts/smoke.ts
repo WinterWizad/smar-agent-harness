@@ -7062,6 +7062,86 @@ async function main() {
   assert.ok(state.files.some((item) => item.name === 'profile.md'), 'shared file survives');
   assert.ok(state.files.some((item) => filePath(item) === 'fashion/style-profile.md'), 'other agent folder untouched');
 
+  // --- Chat visuals: parser + document + validator + store ---
+  {
+    const { parseVisualSegments } = await import('../src/visual/uiBlocks');
+    const { buildVisualDocument, sanitizeVisualSource } = await import('../src/visual/visualDocument');
+    const { VisualActionValidator } = await import('../src/visual/validateAction');
+    const { createMemoryVisualStore } = await import('../src/visual/visualStore.web');
+    const { messageHasContent, messagePreview, projectForModel } = await import('../src/visual/parts');
+
+    // parser: complete visual
+    const segs = parseVisualSegments('Hello\n```smar-ui title="Chart"\n<svg></svg>\n```\nBye');
+    assert.equal(segs.length, 3);
+    assert.equal(segs[0].kind, 'text');
+    assert.equal((segs[1] as any).kind, 'visual');
+    assert.equal((segs[1] as any).title, 'Chart');
+    assert.equal((segs[1] as any).ok, true);
+    // multiple
+    const multi = parseVisualSegments('```smar-ui title="A"\n<x/>\n```\n```smar-ui title="B"\n<y/>\n```');
+    assert.equal(multi.filter((s: any) => s.kind === 'visual').length, 2);
+    // unclosed while streaming
+    const unclosed = parseVisualSegments('```smar-ui title="X"\n<svg', { streaming: true });
+    assert.equal(unclosed.length, 1);
+    assert.equal((unclosed[0] as any).reason, 'incomplete');
+    // oversize (UTF-8 bytes)
+    const big = 'a'.repeat(24 * 1024 + 10);
+    const over = parseVisualSegments('```smar-ui title="Big"\n' + big + '\n```');
+    assert.equal((over[0] as any).ok, false);
+    assert.equal((over[0] as any).reason, 'oversize');
+    // title cap
+    const longTitle = 't'.repeat(200);
+    const ts = parseVisualSegments('```smar-ui title="' + longTitle + '"\n<x/>\n```');
+    assert.equal((ts[0] as any).title.length, 120);
+    // nested backticks in js: closing fence must be >= opening length
+    const nested = parseVisualSegments('```smar-ui title="N"\n<script>var x = ```; </script>\n````\n```');
+    // just ensure no crash
+    assert.ok(Array.isArray(nested));
+
+    // document builder CSP present + runtime first
+    const doc = buildVisualDocument({ title: 'T', source: '<svg/>', visualId: 'v1' });
+    assert.ok(doc.includes('Content-Security-Policy'));
+    assert.ok(doc.includes('window.SMAR'));
+    assert.ok(doc.includes('--bg'));
+    assert.ok(sanitizeVisualSource('<iframe></iframe><svg/>').includes('<svg/>'));
+    assert.ok(!sanitizeVisualSource('<iframe></iframe><svg/>').includes('iframe'));
+
+    // validator
+    const v = new VisualActionValidator(1000);
+    const ctx = { visualId: 'v1', agentId: 'a', sessionId: 's', activeSessionId: 's', busy: false, now: 1000, trustedGesture: true };
+    const badVer = v.validate({ v: 99, visualId: 'v1', action: 'send', requestId: 'r1', text: 'hi' }, ctx);
+    assert.equal(badVer.ok, false);
+    assert.equal(badVer.reason, 'bad-version');
+    const ok = v.validate({ v: 1, visualId: 'v1', action: 'send', requestId: 'r2', text: 'hi' }, ctx);
+    assert.equal(ok.ok, true);
+    const dup = v.validate({ v: 1, visualId: 'v1', action: 'send', requestId: 'r2', text: 'hi' }, ctx);
+    assert.equal(dup.ok, false);
+    assert.equal(dup.reason, 'duplicate-request');
+    const badUrl = v.validate({ v: 1, visualId: 'v1', action: 'open', requestId: 'r3', url: 'javascript:alert(1)' }, { ...ctx, now: 2000 });
+    assert.equal(badUrl.ok, false);
+    assert.equal(badUrl.reason, 'bad-url');
+    const unknownKey = v.validate({ v: 1, visualId: 'v1', action: 'send', requestId: 'r4', text: 'hi', foo: 1 }, { ...ctx, now: 3000 });
+    assert.equal(unknownKey.ok, false);
+    assert.equal(unknownKey.reason, 'unknown-key');
+
+    // memory store
+    const store = createMemoryVisualStore();
+    const put = await store.put('<svg/>');
+    assert.ok(put.id);
+    assert.equal(await store.get(put.id), '<svg/>');
+    assert.ok((await store.usage()) > 0);
+    await store.delete([put.id]);
+    assert.equal(await store.get(put.id), null);
+
+    // parts helpers
+    const msg: any = { id: 'm', from: 'agent', kind: 'text', at: 1, parts: [{ type: 'visual', visualId: 'v', title: 'Chart', status: 'ready' }] };
+    assert.equal(messageHasContent(msg), true);
+    assert.equal(messagePreview(msg), 'Visual: Chart');
+    assert.ok(projectForModel(msg).includes('[Visual shown: Chart]'));
+
+    console.log('VISUAL CHECKS OK');
+  }
+
   console.log('SMOKE OK —', {
     agents: state.agents.length,
     files: state.files.length,

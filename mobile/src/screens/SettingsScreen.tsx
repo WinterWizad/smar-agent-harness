@@ -435,6 +435,25 @@ export default function SettingsScreen() {
           </Text>
         </View>
 
+        <SectionLabel>Chat visuals</SectionLabel>
+        <View style={[styles.panel, { backgroundColor: colors.soft }]}>
+          <View style={styles.row}>
+            <Ionicons name="sparkles-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Visual replies</Text>
+            <Switch
+              label="Visual replies"
+              value={state.settings.visualReplies !== false}
+              onChange={(value) => {
+                setSetting('visualReplies', value);
+                showToast(value ? 'Visual replies on' : 'Visual replies off');
+              }}
+            />
+          </View>
+          <Text style={{ fontSize: 12, color: colors.muted, paddingHorizontal: 2, paddingBottom: 4 }}>
+            Agent-generated charts and diagrams in chat. Off shows compact placeholders; no data is lost.
+          </Text>
+        </View>
+
         <SectionLabel>Linux terminal</SectionLabel>
         <View style={[styles.panel, { backgroundColor: colors.soft }]}>
           <View style={styles.row}>

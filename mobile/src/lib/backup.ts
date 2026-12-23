@@ -66,6 +66,13 @@ function redactMessage(message: Message): Message {
       dataUri: undefined,
     }));
   }
+  if (next.parts) {
+    next.parts = next.parts.map((part) =>
+      part.type === 'visual'
+        ? { type: 'visual', visualId: part.visualId, title: '[redacted]', status: part.status, reason: part.reason }
+        : { type: 'text', text: '[redacted]' },
+    );
+  }
   if (next.card) next.card = redactCard(next.card);
   return next;
 }

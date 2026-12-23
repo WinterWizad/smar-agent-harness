@@ -176,7 +176,10 @@ function normalize(state: AppState): AppState {
   Object.keys(normalized.messages).forEach((agentId) => {
     normalized.messages[agentId] = (normalized.messages[agentId] ?? []).filter(
       (message) =>
-        message.kind !== 'text' || (message.text ?? '').trim() || message.attachments?.length,
+        message.kind !== 'text' ||
+        (message.text ?? '').trim() ||
+        message.attachments?.length ||
+        (message.parts ?? []).some((part) => part.type === 'visual'),
     );
   });
 

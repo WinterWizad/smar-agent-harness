@@ -487,6 +487,7 @@ export function createSeedState(): AppState {
       energy: 'green',
       agentModels: {},
       customModels: [],
+      visualReplies: true,
       terminalEnabled: true,
       terminalStorageBudgetMB: 2048,
       terminalMaxSessions: 4,

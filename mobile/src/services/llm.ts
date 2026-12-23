@@ -437,7 +437,7 @@ function systemPrompt(state: AppState, agent: Agent): string {
       : '',
     '',
     'Visual replies (optional):',
-    '- At most one compact ```smar-ui title="..."``` HTML/CSS/SVG block (320-600px, no external URLs/scripts) only when a visual genuinely helps. Use theme CSS vars (--bg, --surface, --text, --muted, --accent, --line). Interactive controls: data-smar-send / data-smar-open / window.SMAR.send().',
+    '- At most one compact ```smar-ui title="..."``` HTML/CSS/SVG (+ optional inline JS) block (320-600px; no external URLs, fonts, images, scripts, libraries, eval, or network) only when a visual genuinely helps. Use theme CSS vars (--bg, --surface, --text, --muted, --accent, --line). Use real <button>/<select>/<input> controls with data-smar-send, data-smar-open, window.SMAR.send(), or window.SMAR.open() so taps send a normal user message; prose must still make sense if JS/visual fails.',
     `\n${timeLine()}`,
   ]
     .filter(Boolean)
