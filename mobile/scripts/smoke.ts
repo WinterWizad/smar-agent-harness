@@ -7206,9 +7206,10 @@ async function main() {
     oldSnap.settings.visualReplies = normalizeVisualSettings(oldSnap.settings);
     assert.equal(oldSnap.settings.visualReplies, true);
 
-    const promptOn = systemPrompt(oldSnap, oldSnap.agents[0]);
+    const testAgent = oldSnap.agents.find((a) => a.id !== 'builder') ?? oldSnap.agents[0];
+    const promptOn = systemPrompt(oldSnap, testAgent);
     const offSnap = { ...oldSnap, settings: { ...oldSnap.settings, visualReplies: false } };
-    const promptOff = systemPrompt(offSnap, offSnap.agents[0]);
+    const promptOff = systemPrompt(offSnap, testAgent);
     for (const token of ['smar-ui', 'SMAR.send', 'SMAR.open', 'data-smar-send', 'data-smar-open']) {
       assert.ok(promptOn.includes(token), `systemPrompt(ON) missing token: ${token}`);
       assert.ok(!promptOff.includes(token), `systemPrompt(OFF) leaked token: ${token}`);
