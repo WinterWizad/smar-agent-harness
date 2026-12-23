@@ -11,7 +11,9 @@ on:
       power:
         description: 'Build the Power flavor (Linux terminal + engine)'
         type: boolean
-        default: false
+        # The power-terminal-bridge branch is the Power build, so a bare
+        # `gh workflow run` must not silently build the non-Power flavor.
+        default: true
       signing:
         description: 'APK signing key (debug matches already-installed apps)'
         type: choice
@@ -21,7 +23,7 @@ on:
     tags: ['v*']
 
 env:
-  # Normal builds are unchanged; the Power flavor is opt-in.
+  # Power is the default on this branch; pass power=false for a normal build.
   EXPO_PUBLIC_SMAR_POWER: ${{ inputs.power && '1' || '0' }}
 
 permissions:
