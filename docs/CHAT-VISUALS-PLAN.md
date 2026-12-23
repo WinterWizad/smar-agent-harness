@@ -1,6 +1,6 @@
 # Chat visuals - agent-generated UI in the chat page
 
-Status: slices A/B/C implemented in code (2026-12-23); off-device gates green; device QA (real WebView adversarial suite, watchdog, mount gating, expand/reload, backup restore) pending. Rev 2 (2026-12-19): rewritten after a backend and a principal-engineer review of Rev 1.
+Status: slices A/B/C implemented and hardened in code (2026-12-23); off-device gates green (typecheck, smoke, terminal:check, compaction:test); full-doc normalization injects trusted CSP/runtime first; quota throws 'quota' and marks visual unavailable without failing the turn; device QA (real WebView adversarial suite, watchdog, mount gating, expand/reload, backup restore) pending. Rev 2 (2026-12-19): rewritten after a backend and a principal-engineer review of Rev 1.
 
 ## Goal
 

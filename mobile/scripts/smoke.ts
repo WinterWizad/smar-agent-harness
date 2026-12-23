@@ -7198,13 +7198,49 @@ async function main() {
     assert.equal(await store.get(p1.id), '<p>1</p>');
     assert.equal(await store.get(p2.id), null);
 
-    // prompt contract assertion
-    const fs = await import('node:fs');
-    const path = await import('node:path');
-    const llmSrc = fs.readFileSync(path.join(__dirname, '..', 'src', 'services', 'llm.ts'), 'utf8');
+    // prompt contract assertion (actual systemPrompt function, ON vs OFF)
+    const { systemPrompt } = await import('../src/services/llm');
+    const { normalize } = await import('../src/store/AppStore');
+    const oldSnap = createSeedState();
+    delete (oldSnap.settings as { visualReplies?: boolean }).visualReplies;
+    const normSnap = normalize(oldSnap);
+    assert.equal(normSnap.settings.visualReplies, true);
+
+    const promptOn = systemPrompt(normSnap, normSnap.agents[0]);
+    const offSnap = { ...normSnap, settings: { ...normSnap.settings, visualReplies: false } };
+    const promptOff = systemPrompt(offSnap, offSnap.agents[0]);
     for (const token of ['smar-ui', 'SMAR.send', 'SMAR.open', 'data-smar-send', 'data-smar-open']) {
-      assert.ok(llmSrc.includes(token), `llm.ts missing prompt token: ${token}`);
+      assert.ok(promptOn.includes(token), `systemPrompt(ON) missing token: ${token}`);
+      assert.ok(!promptOff.includes(token), `systemPrompt(OFF) leaked token: ${token}`);
     }
+
+    // shared parts helpers + collectReferencedVisualIds (including unavailable empty visualId)
+    const refMsg: Message = {
+      id: 'm_ref',
+      from: 'agent',
+      kind: 'text',
+      at: 1,
+      sessionId: 's1',
+      text: '',
+      parts: [
+        { type: 'visual', visualId: 'vis_ok', title: 'Chart', status: 'ready' },
+        { type: 'visual', visualId: '', title: 'Broken', status: 'unavailable', reason: 'quota' },
+      ],
+    };
+    assert.equal(messageHasContent(refMsg), true);
+    assert.ok(messagePreview(refMsg).includes('Chart'));
+    assert.ok(projectForModel(refMsg).includes('[Visual shown: Chart]'));
+    const refs2 = collectReferencedVisualIds({ a1: [refMsg] });
+    assert.equal(refs2.has('vis_ok'), true);
+    assert.equal(refs2.has(''), false);
+    assert.equal(refs2.size, 1);
+
+    // pending controls wait for real host ack (no 1200ms auto-clear)
+    assert.ok(!testDoc.includes('1200'));
+
+    // memory store quota enforcement
+    const tinyStore = createMemoryVisualStore(32);
+    await assert.rejects(() => tinyStore.put('x'.repeat(64)), /quota/);
 
     console.log('VISUAL CHECKS OK');
   }

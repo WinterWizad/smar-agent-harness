@@ -109,19 +109,36 @@ const RUNTIME = `
   }, true);
 
   function markPendingControl(el, rid){
-    try { el.setAttribute('data-smar-pending', rid); el.style.opacity = '0.6'; } catch(e){}
-    pending[rid] = {el: el};
-    setTimeout(function(){ try { el.style.opacity = ''; el.removeAttribute('data-smar-pending'); } catch(e){} }, 1200);
+    var els = [el];
+    try {
+      if (el && el.tagName === 'FORM' && el.querySelectorAll) {
+        var btns = el.querySelectorAll('button, input[type="submit"]');
+        for (var i = 0; i < btns.length; i++) els.push(btns[i]);
+      }
+      for (var j = 0; j < els.length; j++) {
+        els[j].setAttribute('data-smar-pending', rid);
+        els[j].style.opacity = '0.6';
+        if ('disabled' in els[j]) els[j].disabled = true;
+      }
+    } catch(e){}
+    pending[rid] = {els: els};
   }
 
   window.__smarAck = function(requestId, ok, reason){
     var p = pending[requestId];
-    if (p && p.el) {
-      try { p.el.removeAttribute('data-smar-pending'); p.el.style.opacity = ''; p.el.disabled = false; } catch(e){}
-      if (!ok) {
-        try { p.el.setAttribute('data-smar-error', reason||'rejected'); setTimeout(function(){ p.el.removeAttribute('data-smar-error'); }, 1500); } catch(e){}
-      } else {
-        try { p.el.setAttribute('data-smar-sending', '1'); setTimeout(function(){ p.el.removeAttribute('data-smar-sending'); }, 800); } catch(e){}
+    if (p && p.els) {
+      for (var i = 0; i < p.els.length; i++) {
+        var el = p.els[i];
+        try {
+          el.removeAttribute('data-smar-pending');
+          el.style.opacity = '';
+          if ('disabled' in el) el.disabled = false;
+        } catch(e){}
+        if (!ok) {
+          try { el.setAttribute('data-smar-error', reason||'rejected'); setTimeout(function(){ el.removeAttribute('data-smar-error'); }, 1500); } catch(e){}
+        } else {
+          try { el.setAttribute('data-smar-sending', '1'); setTimeout(function(){ el.removeAttribute('data-smar-sending'); }, 800); } catch(e){}
+        }
       }
     }
     delete pending[requestId];
