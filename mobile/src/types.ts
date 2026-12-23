@@ -187,6 +187,11 @@ export type Card =
       status: 'suggested' | 'copied' | 'dismissed';
     };
 
+export type MessagePart =
+  | { type: 'text'; text: string }
+  | { type: 'visual'; visualId: string; title: string; height?: number;
+      status: 'ready' | 'unavailable'; reason?: 'incomplete' | 'oversize' | 'quota' | 'expired' | 'malformed' | 'limit' };
+
 export interface Message {
   id: string;
   from: 'agent' | 'me';
@@ -222,6 +227,8 @@ export interface Message {
     details?: unknown[];
     opaque?: string;
   };
+  /** Structured parts of an agent reply; visuals live as blobs, not text. */
+  parts?: MessagePart[];
   /** Seed/demo message that can be removed with "Clear demo data". */
   demo?: boolean;
 }
@@ -255,6 +262,8 @@ export interface Settings {
   energy: EnergyHue;
   agentModels: Record<string, string>;
   customModels: string[];
+  /** Render agent-generated visuals in chat. Off shows compact placeholders. */
+  visualReplies: boolean;
   /** Power-only Linux terminal feature. Off hides the Terminal/Browser UI. */
   terminalEnabled: boolean;
   /** Soft storage budget for the Linux environment, in MB. */

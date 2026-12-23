@@ -1,0 +1,64 @@
+import type { Message, MessagePart } from '../types';
+import { MAX_VISUAL_BYTES } from './contract';
+
+export function messageParts(message: Message): MessagePart[] {
+  return message.parts ?? [];
+}
+
+export function hasVisualParts(message: Message): boolean {
+  return messageParts(message).some((p) => p.type === 'visual');
+}
+
+export function messageHasContent(message: Message): boolean {
+  if (message.kind === 'card') return true;
+  if ((message.text ?? '').trim()) return true;
+  if (message.attachments?.length) return true;
+  if (message.trace?.trim()) return true;
+  if (message.toolMessages?.length) return true;
+  return hasVisualParts(message);
+}
+
+export function messagePreview(message: Message): string {
+  if (message.kind === 'card') return message.card?.type ?? 'card';
+  const visuals = messageParts(message).filter((p) => p.type === 'visual') as Extract<MessagePart, { type: 'visual' }>[];
+  if (visuals.length) {
+    const title = visuals[0].title;
+    return visuals.length > 1 ? `Visual: ${title} (+${visuals.length - 1})` : `Visual: ${title}`;
+  }
+  const text = (message.text ?? '').trim();
+  if (text) return text.slice(0, 80);
+  if (message.attachments?.length) return 'Attachment';
+  return '';
+}
+
+export function projectForModel(message: Message): string {
+  // HTML source is never replayed; only a compact placeholder.
+  const visuals = messageParts(message).filter((p) => p.type === 'visual') as Extract<MessagePart, { type: 'visual' }>[];
+  const textParts = messageParts(message).filter((p) => p.type === 'text') as Extract<MessagePart, { type: 'text' }>[];
+  const text = textParts.length
+    ? textParts.map((p) => p.text).join('\n')
+    : (message.text ?? '').trim();
+  const placeholders = visuals.map((v) => `[Visual shown: ${v.title}]`).join(' ');
+  const combined = [text, placeholders].filter(Boolean).join(' ').trim();
+  return combined;
+}
+
+export function estimateMessageTokens(message: Message): number {
+  const base = message.text?.length ?? 0;
+  const partsText = messageParts(message)
+    .filter((p): p is Extract<MessagePart, { type: 'text' }> => p.type === 'text')
+    .reduce((sum, p) => sum + p.text.length, 0);
+  const visuals = messageParts(message).filter((p) => p.type === 'visual').length;
+  // visuals cost a small fixed estimate (title only, source never counted)
+  const visualCost = visuals * 40;
+  const len = Math.max(base, partsText) + visualCost;
+  return Math.max(8, Math.ceil(len / 4));
+}
+
+export function visualTitles(message: Message): string[] {
+  return messageParts(message)
+    .filter((p): p is Extract<MessagePart, { type: 'visual' }> => p.type === 'visual')
+    .map((p) => p.title);
+}
+
+export { MAX_VISUAL_BYTES };

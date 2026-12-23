@@ -1,0 +1,181 @@
+import React, { useEffect, useState } from 'react';
+import { View, Text, Pressable, StyleSheet, Platform } from 'react-native';
+import { MAX_ACTIVE_WEBVIEWS, VISUAL_HEIGHT_MAX, VISUAL_HEIGHT_MIN } from '../visual/contract';
+import { ChatVisual } from './ChatVisual';
+import { buildVisualDocument } from '../visual/visualDocument';
+import { useTheme } from '../theme';
+
+let activeVisuals = 0;
+const slotListeners = new Set<() => void>();
+function notifySlotListeners() {
+  for (const fn of slotListeners) fn();
+}
+
+export interface VisualCardProps {
+  visualId: string;
+  title: string;
+  status: 'ready' | 'unavailable';
+  reason?: string;
+  busy?: boolean;
+  height?: number;
+  visible?: boolean;
+  onAction?: (env: any) => void;
+  onGesture?: () => void;
+  onExpand?: () => void;
+}
+
+export function VisualCard(props: VisualCardProps) {
+  const { colors } = useTheme();
+  const { visualId, title, status, reason, busy, height: initialHeight, visible = true } = props;
+  const [allowed, setAllowed] = useState(false);
+  const [slotTick, setSlotTick] = useState(0);
+  const [revision, setRevision] = useState(0);
+
+  useEffect(() => {
+    const bump = () => setSlotTick((t) => t + 1);
+    slotListeners.add(bump);
+    return () => {
+      slotListeners.delete(bump);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!visible || status !== 'ready') {
+      setAllowed(false);
+      return;
+    }
+    if (activeVisuals >= MAX_ACTIVE_WEBVIEWS) {
+      setAllowed(false);
+      return;
+    }
+    activeVisuals += 1;
+    setAllowed(true);
+    return () => {
+      activeVisuals = Math.max(0, activeVisuals - 1);
+      notifySlotListeners();
+    };
+  }, [visible, status, slotTick]);
+  const [doc, setDoc] = useState<string | null>(null);
+  const [height, setHeight] = useState(initialHeight ?? 240);
+  const [failed, setFailed] = useState(false);
+
+  useEffect(() => {
+    if (status !== 'ready' || !visualId) {
+      setDoc(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const storeModule =
+          Platform.OS === 'web'
+            ? await import('../visual/visualStore.web')
+            : await import('../visual/visualStore.native');
+        const vstore = (storeModule as any).visualStore;
+        const source = await vstore.get(visualId);
+        if (cancelled) return;
+        if (!source) {
+          setFailed(true);
+          return;
+        }
+        setDoc(
+          buildVisualDocument({
+            title,
+            source,
+            visualId,
+            theme: {
+              bg: colors.canvas,
+              surface: colors.soft,
+              text: colors.text,
+              muted: colors.muted,
+              accent: colors.accent,
+              line: colors.line,
+            },
+          }),
+        );
+      } catch {
+        if (!cancelled) setFailed(true);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [visualId, title, status]);
+
+  if (status !== 'ready' || failed || !visualId) {
+    return (
+      <View style={styles.fallback}>
+        <Text style={styles.label}>Generated visual</Text>
+        <Text style={styles.title}>{title}</Text>
+        <Text style={styles.reason}>
+          {reason ? `Unavailable: ${reason}` : 'Visual unavailable.'}
+        </Text>
+      </View>
+    );
+  }
+
+  if (!doc) {
+    return (
+      <View style={[styles.fallback, { height }]}>
+        <Text style={styles.label}>Generated visual</Text>
+        <Text style={styles.title}>{title}</Text>
+        <Text style={styles.reason}>Loading…</Text>
+      </View>
+    );
+  }
+
+  if (!visible) {
+    return (
+      <View style={[styles.fallback, { height, backgroundColor: colors.soft, borderColor: colors.line }]}>
+        <Text style={[styles.label, { color: colors.muted }]}>Generated visual</Text>
+        <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+        <Text style={[styles.reason, { color: colors.muted }]}>Offscreen — scroll into view to load.</Text>
+      </View>
+    );
+  }
+
+  if (!allowed) {
+    return (
+      <View style={styles.fallback}>
+        <Text style={styles.label}>Generated visual</Text>
+        <Text style={styles.title}>{title}</Text>
+        <Text style={styles.reason}>Visual paused (too many active).</Text>
+      </View>
+    );
+  }
+
+  return (
+    <View onTouchStart={() => props.onGesture?.()}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
+        <Text style={[styles.label, { color: colors.muted, marginBottom: 0 }]}>Generated visual</Text>
+        {props.onExpand && (
+          <Pressable onPress={props.onExpand}>
+            <Text style={{ fontSize: 11, color: colors.accent }}>Expand</Text>
+          </Pressable>
+        )}
+      </View>
+      <ChatVisual
+        key={revision}
+        visualId={visualId}
+        title={title}
+        document={doc}
+        height={height}
+        busy={busy}
+        onHeight={(h) => setHeight(Math.max(VISUAL_HEIGHT_MIN, Math.min(VISUAL_HEIGHT_MAX, h)))}
+        onReload={() => setRevision((r) => r + 1)}
+        onMessage={(msg: any) => {
+          if (msg && (msg.action === 'send' || msg.action === 'open')) {
+            props.onAction?.(msg);
+          }
+        }}
+      />
+    </View>
+  );
+}
+
+const styles = StyleSheet.create({
+  fallback: { width: '100%', borderRadius: 12, padding: 12, backgroundColor: '#f4f4f5', marginVertical: 8 },
+  label: { fontSize: 11, color: '#6b7280', textTransform: 'uppercase' },
+  title: { fontSize: 13, fontWeight: '600', color: '#111', marginTop: 2 },
+  reason: { fontSize: 12, color: '#6b7280', marginTop: 4 },
+});

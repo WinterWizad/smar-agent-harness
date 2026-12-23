@@ -1,0 +1,206 @@
+import { CHANNEL, PROTOCOL_VERSION, MAX_VISUAL_BYTES } from './contract';
+
+export interface ThemeVars {
+  bg: string;
+  surface: string;
+  text: string;
+  muted: string;
+  accent: string;
+  line: string;
+}
+
+export const DEFAULT_THEME: ThemeVars = {
+  bg: '#ffffff',
+  surface: '#f4f4f5',
+  text: '#111111',
+  muted: '#6b7280',
+  accent: '#2563eb',
+  line: '#e5e7eb',
+};
+
+export const CSP =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; " +
+  "script-src 'unsafe-inline'; connect-src 'none'; frame-src 'none'; object-src 'none'; " +
+  "form-action 'none'; base-uri 'none'; worker-src 'none';";
+
+/** Defensive strip of dangerous structural tags. Scripts/styles/forms stay. */
+export function sanitizeVisualSource(src: string): string {
+  let out = src;
+  const tags = ['iframe', 'object', 'embed', 'link', 'meta', 'base'];
+  for (const tag of tags) {
+    const re = new RegExp(`<${tag}\\b[^>]*>`, 'gi');
+    out = out.replace(re, '');
+    const closeRe = new RegExp(`</${tag}>`, 'gi');
+    out = out.replace(closeRe, '');
+  }
+  return out;
+}
+
+function themeCss(vars: ThemeVars): string {
+  return `:root{--bg:${vars.bg};--surface:${vars.surface};--text:${vars.text};--muted:${vars.muted};--accent:${vars.accent};--line:${vars.line};}body{margin:0;padding:8px;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;font-size:14px;}`;
+}
+
+const RUNTIME = `
+<script>
+(function(){
+  var visualId = window.__VISUAL_ID__;
+  function post(msg){ try { window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify(msg)); } catch(e){} try { window.parent && window.parent.postMessage(JSON.stringify(msg), '*'); } catch(e){} }
+  var lastGesture = 0;
+  function markGesture(){ lastGesture = Date.now(); }
+  document.addEventListener('pointerdown', markGesture, true);
+  document.addEventListener('keydown', markGesture, true);
+  document.addEventListener('click', markGesture, true);
+
+  function genId(){ return 'r'+Date.now()+Math.random().toString(36).slice(2); }
+  function sendEnvelope(action, text, url){
+    var env = {v:${PROTOCOL_VERSION},channel:'${CHANNEL}',visualId:visualId,action:action,requestId:genId(),gestureAt:lastGesture};
+    if (action==='send') env.text = String(text||'');
+    if (action==='open') env.url = String(url||'');
+    post(env);
+    return env.requestId;
+  }
+
+  var pending = {};
+  window.SMAR = {
+    send: function(text){ var rid = sendEnvelope('send', text, null); pending[rid] = {el:null}; return rid; },
+    open: function(url){ var rid = sendEnvelope('open', null, url); pending[rid] = {el:null}; return rid; }
+  };
+
+  // declarative: data-smar-send / data-smar-open on any element
+  function handleDeclarative(e){
+    var t = e.target;
+    while (t && t.nodeType === 1) {
+      if (t.getAttribute && t.getAttribute('data-smar-open')) {
+        e.preventDefault();
+        var u = t.getAttribute('data-smar-open');
+        var rid = sendEnvelope('open', null, u);
+        markPendingControl(t, rid);
+        return;
+      }
+      if (t.getAttribute && t.getAttribute('data-smar-send')) {
+        // forms handled separately
+        if (t.tagName !== 'FORM') {
+          e.preventDefault();
+          var txt = t.getAttribute('data-smar-send');
+          var rid2 = sendEnvelope('send', txt, null);
+          markPendingControl(t, rid2);
+          return;
+        }
+      }
+      t = t.parentNode;
+    }
+  }
+  document.addEventListener('click', handleDeclarative, true);
+
+  // forms: data-smar-send with {{name}} substitution
+  document.addEventListener('submit', function(e){
+    var form = e.target;
+    if (!form || form.tagName !== 'FORM') return;
+    var tmpl = form.getAttribute('data-smar-send');
+    if (!tmpl) return;
+    e.preventDefault();
+    var data = new FormData(form);
+    var text = tmpl;
+    data.forEach(function(val, key){
+      text = text.replace(new RegExp('\\{\\{\\s*'+key+'\\s*\\}\\}', 'g'), String(val));
+    });
+    var rid = sendEnvelope('send', text, null);
+    markPendingControl(form, rid);
+  }, true);
+
+  function markPendingControl(el, rid){
+    try { el.setAttribute('data-smar-pending', rid); el.style.opacity = '0.6'; } catch(e){}
+    pending[rid] = {el: el};
+    setTimeout(function(){ try { el.style.opacity = ''; el.removeAttribute('data-smar-pending'); } catch(e){} }, 1200);
+  }
+
+  window.__smarAck = function(requestId, ok, reason){
+    var p = pending[requestId];
+    if (p && p.el) {
+      try { p.el.removeAttribute('data-smar-pending'); p.el.style.opacity = ''; p.el.disabled = false; } catch(e){}
+      if (!ok) {
+        try { p.el.setAttribute('data-smar-error', reason||'rejected'); setTimeout(function(){ p.el.removeAttribute('data-smar-error'); }, 1500); } catch(e){}
+      } else {
+        try { p.el.setAttribute('data-smar-sending', '1'); setTimeout(function(){ p.el.removeAttribute('data-smar-sending'); }, 800); } catch(e){}
+      }
+    }
+    delete pending[requestId];
+  };
+  window.__smarBusy = function(busy){
+    try { document.documentElement.setAttribute('data-smar-busy', busy ? '1' : '0'); } catch(e){}
+  };
+
+  // stub dangerous globals
+  window.alert = function(){};
+  window.confirm = function(){ return false; };
+  window.prompt = function(){ return null; };
+  try { window.open = function(){ return null; }; } catch(e){}
+  // prevent anchor navigation
+  document.addEventListener('click', function(e){
+    var t = e.target;
+    while (t && t.nodeName !== 'A') t = t.parentNode;
+    if (t) { e.preventDefault(); }
+  }, true);
+  // resize reporting
+  function reportHeight(){
+    var h = document.documentElement.scrollHeight || document.body.scrollHeight || 0;
+    post({type:'smar-resize', visualId:visualId, height:h});
+  }
+  if (typeof ResizeObserver !== 'undefined') {
+    try { new ResizeObserver(reportHeight).observe(document.documentElement); } catch(e){}
+  }
+  window.addEventListener('load', function(){ setTimeout(reportHeight, 50); });
+  setTimeout(reportHeight, 100);
+  // heartbeat
+  setInterval(function(){ post({type:'smar-heartbeat', visualId:visualId}); }, 2000);
+  post({type:'smar-ready', visualId:visualId});
+})();
+</script>
+`;
+
+export interface BuildOptions {
+  title: string;
+  source: string;
+  visualId: string;
+  theme?: Partial<ThemeVars>;
+}
+
+export function buildVisualDocument(opts: BuildOptions): string {
+  const theme = { ...DEFAULT_THEME, ...(opts.theme ?? {}) };
+  let safeSource = sanitizeVisualSource(opts.source);
+  if (isFullDocument(safeSource)) {
+    safeSource = safeSource
+      .replace(/<!DOCTYPE[^>]*>/gi, '')
+      .replace(/<\/?(?:html|head|body)\b[^>]*>/gi, '')
+      .trim();
+  }
+  return `<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="${CSP}">
+<style>${themeCss(theme)}</style>
+<script>window.__VISUAL_ID__ = ${JSON.stringify(opts.visualId)};</script>
+${RUNTIME}
+</head>
+<body>
+${safeSource}
+</body>
+</html>`;
+}
+
+export function isFullDocument(src: string): boolean {
+  return /<html[\s>]/i.test(src) || /<!DOCTYPE/i.test(src);
+}
+
+export function byteSizeOf(src: string): number {
+  try {
+    return new TextEncoder().encode(src).length;
+  } catch {
+    return unescape(encodeURIComponent(src)).length;
+  }
+}
+
+export { MAX_VISUAL_BYTES };
+
