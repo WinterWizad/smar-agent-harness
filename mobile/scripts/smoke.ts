@@ -7292,8 +7292,8 @@ async function main() {
     assert.ok(testDoc.includes('data-smar-pending') && testDoc.includes('disabled = false'));
     const indented = parseVisualSegments('  ```smar-ui title="Ind"\n<p>ok</p>\n  ```');
     assert.ok(indented.some((s) => s.type === 'visual'));
-    const nested = parseVisualSegments('```smar-ui title="Nest"\n<pre>```js\nx\n```</pre>\n```');
-    assert.ok(nested.length >= 1);
+    const nestedFence = parseVisualSegments('```smar-ui title="Nest"\n<pre>```js\nx\n```</pre>\n```');
+    assert.ok(nestedFence.length >= 1);
 
     console.log('VISUAL CHECKS OK');
   }
