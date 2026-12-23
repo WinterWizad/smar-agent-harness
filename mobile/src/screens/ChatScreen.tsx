@@ -82,6 +82,7 @@ import { startWalk, stopWalk, walkStatus } from '../services/walkTracker';
 import { haptic, playSound } from '../services/sound';
 import { uid } from '../lib/id';
 import { VisualCard } from '../components/VisualCard';
+import { VisualActionValidator } from '../visual/validateAction';
 import { parseVisualSegments } from '../visual/uiBlocks';
 import { groupToolSteps, toolGroupLines } from '../lib/toolLog';
 import type { Attachment, Draft, Message, WorkspaceFile } from '../types';
@@ -1540,27 +1541,39 @@ export default function ChatScreen() {
     ]);
   };
 
-  const validatorRef = useRef<any>(null);
-  const handleVisualAction = (env: any) => {
-    if (!validatorRef.current) {
-      validatorRef.current = new (require('../visual/validateAction').VisualActionValidator)();
-    }
-    const validator = validatorRef.current;
-    // Validate before doing anything.
+  const validatorRef = useRef<VisualActionValidator | null>(null);
+  if (!validatorRef.current) {
+    validatorRef.current = new VisualActionValidator();
+  }
+  useEffect(() => {
+    validatorRef.current?.reset();
+  }, [agentId, sessionId]);
+
+  const [scrollViewport, setScrollViewport] = useState({ y: 0, height: 0 });
+  const visualYRef = useRef<Record<string, number>>({});
+  const isVisualVisible = (visualId: string, h = 240): boolean => {
+    if (scrollViewport.height <= 0) return true;
+    const y = visualYRef.current[visualId];
+    if (y === undefined) return true;
+    const margin = 280;
+    return y + h >= scrollViewport.y - margin && y <= scrollViewport.y + scrollViewport.height + margin;
+  };
+
+  const handleVisualAction = (env: any): { ok: boolean; reason?: string } => {
+    const validator = validatorRef.current!;
     const ctx = {
       visualId: env.visualId,
       agentId,
       sessionId,
       activeSessionId: sessionId,
-      busy: false,
+      busy: sendingRef.current,
       now: Date.now(),
-      trustedGesture: true,
     };
     const res = validator.validate(env, ctx);
-    if (!res.ok) return;
+    if (!res.ok) return res;
     if (env.action === 'send') {
       const text = String(env.text ?? '').trim();
-      if (!text) return;
+      if (!text) return { ok: false, reason: 'empty-text' };
       void send(text);
     } else if (env.action === 'open') {
       const url = String(env.url ?? '');
@@ -1572,10 +1585,11 @@ export default function ChatScreen() {
           kind: 'card',
           at: Date.now(),
           sessionId,
-          card: { type: 'info', label: 'Open link', text: url },
+          card: { type: 'open', url, title: 'Open link', status: 'suggested' },
         });
       });
     }
+    return res;
   };
 
   const activeSession = sessions.find((item) => item.id === sessionId);
@@ -1629,6 +1643,15 @@ export default function ChatScreen() {
         contentContainerStyle={{ padding: space.md, paddingBottom: space.lg }}
         keyboardShouldPersistTaps="handled"
         onContentSizeChange={scrollToEndQuiet}
+        onLayout={(e) => {
+          const h = e.nativeEvent.layout.height;
+          setScrollViewport((prev) => (prev.height === h ? prev : { ...prev, height: h }));
+        }}
+        onScroll={(e) => {
+          const y = e.nativeEvent.contentOffset.y;
+          setScrollViewport((prev) => (Math.abs(prev.y - y) < 40 ? prev : { ...prev, y }));
+        }}
+        scrollEventThrottle={100}
       >
         <Text style={[styles.daySep, { color: colors.muted }]}>{activeSession?.title ?? 'Today'}</Text>
 
@@ -1828,7 +1851,54 @@ export default function ChatScreen() {
                     </View>
                   ),
                 )}
-                {message.text ? (
+                {!mine && message.parts && message.parts.length > 0 ? (
+                  message.parts.map((part: any, idx: number) => {
+                    if (part.type === 'text') {
+                      if (!part.text?.trim()) return null;
+                      return (
+                        <RichText
+                          key={`txt-${idx}`}
+                          text={part.text}
+                          style={{
+                            fontSize: 15,
+                            lineHeight: 22,
+                            color: colors.bubbleAgentText,
+                          }}
+                        />
+                      );
+                    }
+                    if (part.type === 'visual') {
+                      return state.settings.visualReplies !== false ? (
+                        <View
+                          key={`vis-${idx}`}
+                          onLayout={(e) => {
+                            visualYRef.current[part.visualId] = e.nativeEvent.layout.y;
+                          }}
+                        >
+                          <VisualCard
+                            visualId={part.visualId}
+                            title={part.title}
+                            status={part.status}
+                            reason={part.reason}
+                            busy={message.status === 'streaming' || sendingRef.current}
+                            height={part.height}
+                            visible={isVisualVisible(part.visualId, part.height ?? 240)}
+                            onGesture={() => validatorRef.current?.recordGesture()}
+                            onAction={handleVisualAction}
+                            onExpand={() => setExpandedVisual({ visualId: part.visualId, title: part.title })}
+                          />
+                        </View>
+                      ) : (
+                        <View key={`vis-${idx}`} style={{ padding: 8 }}>
+                          <Text style={{ fontSize: 12, color: colors.muted }}>
+                            Visual hidden (enable Visual replies in settings)
+                          </Text>
+                        </View>
+                      );
+                    }
+                    return null;
+                  })
+                ) : message.text ? (
                   <RichText
                     text={message.text}
                     style={{
@@ -1838,30 +1908,6 @@ export default function ChatScreen() {
                     }}
                   />
                 ) : null}
-                {!mine &&
-                  (message.parts ?? [])
-                    .filter((part: any) => part.type === 'visual')
-                    .map((part: any, idx: number) =>
-                      state.settings.visualReplies ? (
-                        <VisualCard
-                          key={`vis-${idx}`}
-                          visualId={part.visualId}
-                          title={part.title}
-                          status={part.status}
-                          reason={part.reason}
-                          busy={message.status === 'streaming'}
-                          height={part.height}
-                          onAction={handleVisualAction}
-                          onExpand={() => setExpandedVisual({ visualId: part.visualId, title: part.title })}
-                        />
-                      ) : (
-                        <View key={`vis-${idx}`} style={{ padding: 8 }}>
-                          <Text style={{ fontSize: 12, color: colors.muted }}>
-                            Visual hidden (enable Visual replies in settings)
-                          </Text>
-                        </View>
-                      ),
-                    )}
                 {!mine && message.status === 'failed' ? (
                   <View style={{ marginTop: message.text ? 6 : 0 }}>
                     <Text style={{ fontSize: 12, lineHeight: 17, color: colors.accent }}>
@@ -2588,6 +2634,8 @@ export default function ChatScreen() {
                 title={expandedVisual.title}
                 status="ready"
                 height={500}
+                busy={sendingRef.current}
+                onGesture={() => validatorRef.current?.recordGesture()}
                 onAction={handleVisualAction}
               />
             )}
