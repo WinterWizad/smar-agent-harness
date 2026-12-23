@@ -7239,9 +7239,61 @@ async function main() {
     // pending controls wait for real host ack (no 1200ms auto-clear)
     assert.ok(!testDoc.includes('1200'));
 
-    // memory store usage
+    // memory store usage & quota enforcement
     const usage = await store.usage();
     assert.ok(typeof usage === 'number' && usage > 0);
+    const tinyVisual = createMemoryVisualStore(32);
+    await assert.rejects(() => tinyVisual.put('x'.repeat(64)), /quota/);
+
+    // backup/restore: redacted export hides visual title/source, full export has no blob bytes, missing blob safe
+    const { exportBackup, parseBackup } = await import('../src/lib/backup');
+    const bState = createSeedState();
+    bState.messages[bState.agents[0].id] = [
+      {
+        id: 'm_vis_backup',
+        from: 'agent',
+        kind: 'text',
+        at: 100,
+        sessionId: 's1',
+        text: 'Here is a chart',
+        parts: [{ type: 'visual', visualId: 'vis_missing', title: 'Secret Chart', status: 'ready' }],
+      },
+    ];
+    const redactedJson = exportBackup(bState, true);
+    assert.ok(!redactedJson.includes('Secret Chart'));
+    const fullJson = exportBackup(bState, false);
+    assert.ok(!fullJson.includes('<div>secret-blob</div>'));
+    const restored = parseBackup(fullJson);
+    assert.equal(restored.ok, true);
+    assert.equal(await store.get('vis_missing'), null);
+
+    // gc-caller helper: true when visual id removed, false when added/modified
+    const { shouldRunVisualGc } = await import('../src/visual/parts');
+    const msgWithVis: Message = {
+      id: 'm_gc',
+      from: 'agent',
+      kind: 'text',
+      at: 1,
+      sessionId: 's1',
+      text: '',
+      parts: [{ type: 'visual', visualId: 'vis_1', title: 'GC', status: 'ready' }],
+    };
+    assert.equal(shouldRunVisualGc({ a1: [msgWithVis] }, { a1: [] }), true);
+    assert.equal(shouldRunVisualGc({ a1: [msgWithVis] }, { a1: [msgWithVis, refMsg] }), false);
+
+    // theme override, pending ack, and extra parser edge cases
+    const themedDoc = buildVisualDocument({
+      title: 'Themed',
+      source: '<p>Hi</p>',
+      visualId: 'vtheme',
+      theme: { bg: '#112233', text: '#abcdef' },
+    });
+    assert.ok(themedDoc.includes('#112233') && themedDoc.includes('#abcdef'));
+    assert.ok(testDoc.includes('data-smar-pending') && testDoc.includes('disabled = false'));
+    const indented = parseVisualSegments('  ```smar-ui title="Ind"\n<p>ok</p>\n  ```');
+    assert.ok(indented.some((s) => s.type === 'visual'));
+    const nested = parseVisualSegments('```smar-ui title="Nest"\n<pre>```js\nx\n```</pre>\n```');
+    assert.ok(nested.length >= 1);
 
     console.log('VISUAL CHECKS OK');
   }

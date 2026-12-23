@@ -28,10 +28,13 @@
     rules, interaction API, storage model and test matrix:
     `docs/CHAT-VISUALS-PLAN.md` (Rev 2, corrected after engineering review).
     **Slices A, B, C implemented and hardened in code** (2026-12-23): standalone `visual/`
-    module, ChatScreen ordered parts + gesture-gated runtime bridge, theme/reload/viewport
-    gating, kill switch, settings toggle, expanded modal, and smoke tests. Off-device gates
-    (`typecheck`, `smoke`, `terminal:check`, `compaction:test`) pass. Still open: device QA
-    (adversarial WebView suite, watchdog, mount gating, expand/reload, backup restore).
+    module, ChatScreen ordered parts + host-authoritative gesture-gated runtime bridge,
+    theme/reload/viewport gating, real ack/busy controls, shared `parts.ts` helpers,
+    `visualReplies` default-on + prompt gating, `runVisualGc` on boot/reset/import/delete
+    paths, and expanded smoke tests. Off-device gates (`tsc --noEmit`, `smoke.ts`,
+    `terminal-protocol-check.ts`, `browser-integration-check.ts`, `compaction-check.mjs`)
+    pass on committed HEAD. Still open: device QA (adversarial WebView suite, watchdog,
+    mount gating, expand/reload, backup restore on device).
 
 ## Linux terminal / browser (recorded 2026-12-21)
 

@@ -15,7 +15,7 @@ import { cancelAllReminders, rescheduleReminders } from '../services/notificatio
 import { clearWorkspaceFiles } from '../services/tools';
 import { registerScheduler } from '../services/scheduler';
 import { clearChatPhotos } from '../lib/photoStore';
-import { collectReferencedVisualIds, normalizeVisualSettings } from '../visual/parts';
+import { collectReferencedVisualIds, normalizeVisualSettings, shouldRunVisualGc } from '../visual/parts';
 
 function runVisualGc(messages: AppState['messages']): void {
   const ids = collectReferencedVisualIds(messages);
@@ -269,7 +269,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     setState((previous) => {
       const next = clone(previous);
       recipe(next);
-      if (collectReferencedVisualIds(next.messages).size < collectReferencedVisualIds(previous.messages).size) {
+      if (shouldRunVisualGc(previous.messages, next.messages)) {
         runVisualGc(next.messages);
       }
       return next;

@@ -21,14 +21,14 @@ function newId(): string {
 }
 
 // In-memory fallback (used when IndexedDB is unavailable, e.g. SSR/node).
-export function createMemoryVisualStore(): VisualStore {
+export function createMemoryVisualStore(maxBytes = VISUAL_QUOTA_BYTES): VisualStore {
   const blobs = new Map<string, string>();
   return {
     async put(html: string) {
       const bytes = new TextEncoder().encode(html).length;
       let total = 0;
       for (const v of blobs.values()) total += new TextEncoder().encode(v).length;
-      if (total + bytes > VISUAL_QUOTA_BYTES) throw new Error('quota');
+      if (total + bytes > maxBytes) throw new Error('quota');
       const id = newId();
       blobs.set(id, html);
       return { id, bytes, sha256: sha256HexText(html) };

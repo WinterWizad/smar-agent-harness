@@ -75,6 +75,13 @@ export function visualTitles(message: Message): string[] {
     .map((p) => p.title);
 }
 
+export function shouldRunVisualGc(
+  previousMessages: Record<string, Message[]>,
+  nextMessages: Record<string, Message[]>,
+): boolean {
+  return collectReferencedVisualIds(nextMessages).size < collectReferencedVisualIds(previousMessages).size;
+}
+
 export function normalizeVisualSettings(settings?: { visualReplies?: boolean }): boolean {
   return settings?.visualReplies !== false;
 }
