@@ -96,8 +96,11 @@ class EngineSupervisorTest {
 
     assertEquals(1, supervisor.pump())
     val read = json(supervisor.dispatch("session.read", request("op-2", """{"session_id":"s1","cursor":1}""")))
-    val chunk = read.getAsJsonObject("result").getAsJsonArray("chunks")[0].asJsonObject
+    val readResult = read.getAsJsonObject("result")
+    val chunk = readResult.getAsJsonArray("chunks")[0].asJsonObject
     assertEquals("hello", chunk.get("text").asString)
+    assertEquals("hello", readResult.get("output").asString)
+    assertEquals(readResult.get("next").asLong, readResult.get("cursor").asLong)
 
     val events = supervisor.events().map { json(it) }
     assertEquals(2, events.size)
@@ -445,6 +448,8 @@ class EngineSupervisorTest {
       assertEquals(3, read.getAsJsonArray("chunks").size())
       assertEquals("old ", read.getAsJsonArray("chunks")[0].asJsonObject.get("text").asString)
       assertEquals(6L, read.get("next").asLong)
+      assertEquals(6L, read.get("cursor").asLong)
+      assertEquals("old mid new ", read.get("output").asString)
       assertEquals("detached", read.get("status").asString)
 
       // From a retained cursor there is no gap.

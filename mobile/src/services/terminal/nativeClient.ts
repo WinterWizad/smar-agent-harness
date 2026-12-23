@@ -87,7 +87,20 @@ export class NativeTerminalClient implements TerminalClient {
   }
 
   read(args: ReadArgs): Promise<ReadResult> {
-    return this.call<ReadResult>('session.read', args);
+    return this.call<ReadResult & { chunks?: Array<{ text?: string }>; next?: number }>('session.read', args).then((raw) => {
+      const output =
+        typeof raw.output === 'string'
+          ? raw.output
+          : Array.isArray(raw.chunks)
+            ? raw.chunks.map((c) => c.text ?? '').join('')
+            : '';
+      const cursor = typeof raw.cursor === 'number' ? raw.cursor : typeof raw.next === 'number' ? raw.next : 1;
+      return {
+        ...raw,
+        output,
+        cursor,
+      };
+    });
   }
 
   wait(args: WaitArgs): Promise<WaitResult> {

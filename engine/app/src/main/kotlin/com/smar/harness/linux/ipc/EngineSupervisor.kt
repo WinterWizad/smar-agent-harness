@@ -396,6 +396,8 @@ class EngineSupervisor(
     return when (val outcome = sessions.read(sessionId, params.long("cursor", 1L), params.int("max_chunks", 100), params.string("agentId"))) {
       is ReadOutcome.Ok -> JsonObject().apply {
         addProperty("sessionId", sessionId)
+        addProperty("output", outcome.page.chunks.joinToString("") { it.text })
+        addProperty("cursor", outcome.page.next)
         add("chunks", JsonArray().apply {
           outcome.page.chunks.forEach { chunk ->
             add(JsonObject().apply {
@@ -591,6 +593,8 @@ class EngineSupervisor(
     val next = chunks.lastOrNull()?.seq?.plus(1) ?: maxOf(from, newest + 1)
     return JsonObject().apply {
       addProperty("sessionId", sessionId)
+      addProperty("output", chunks.joinToString("") { it.text })
+      addProperty("cursor", next)
       add("chunks", JsonArray().apply {
         chunks.forEach { chunk ->
           add(JsonObject().apply {

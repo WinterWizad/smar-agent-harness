@@ -75,9 +75,12 @@ JNIEXPORT jlong JNICALL Java_com_smar_harness_linux_session_NativePtySpawner_nat
   if (pid < 0) goto done;
   if (pid == 0) {
     /* Child: only async-signal-safe calls until exec. */
+    close(master);
     setsid();
     int slave_fd = open(slave, O_RDWR);
     if (slave_fd < 0) _exit(126);
+    /* PRoot expects a controlling terminal on stdin/stdout/stderr; if bash still
+       reports no job control inside PRoot, UI Ctrl-C falls back to session.signal. */
     ioctl(slave_fd, TIOCSCTTY, 0);
     struct winsize size;
     memset(&size, 0, sizeof(size));

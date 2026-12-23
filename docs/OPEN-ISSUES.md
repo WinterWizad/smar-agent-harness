@@ -27,22 +27,15 @@
     optional controls). Full agreed design, format contract, sandbox/security
     rules, interaction API, storage model and test matrix:
     `docs/CHAT-VISUALS-PLAN.md` (Rev 2, corrected after engineering review).
-    Key prerequisites: visuals are blob-stored (not in the snapshot), delivered
-    in three gated slices (static -> controls -> agent JS), needs
-    `react-native-webview` and an APK rebuild; touches `ChatScreen.tsx`,
-    `llm.ts`, `sessions.ts`, `AppStore.tsx`, `types.ts` - rebase against
-    concurrent work first.
+    **Slices A, B, C implemented in code** (2026-12-22): standalone `visual/`
+    module, ChatScreen integration, runtime bridge, expanded modal, kill
+    switch, settings toggle, smoke tests. `npm run typecheck`, `npm run smoke`,
+    and `npm run terminal:check` pass. Still open: commit the changes, device
+    QA (adversarial WebView suite, watchdog, mount gating, expand/reload,
+    backup restore), and true viewport gating via IntersectionObserver.
 
 ## Linux terminal / browser (recorded 2026-12-21)
 
-16. **Terminal shell and in-app browser could not run on the phone** (DEVICE-QA
-    row 53). **Shell fixed off-device 2026-12-21**: the engine APK now bundles
-    PRoot (as native libraries) and a pinned Debian bookworm-slim arm64 rootfs;
-    a rootfs worker, `rootfs.status`/`rootfs.provision` RPC, and a Power
-    "Set up Linux environment" card implement the one-time setup
-    (`docs/ROOTFS-PROVISIONING.md`). Device check pending: install the new
-    Power + Engine APKs, set up, run `cat /etc/os-release` and `id` (M0 PRoot
-    stop gate). **Browser still open**: the in-app WebView automation runtime
-    (`BrowserRuntime` in Power) is not implemented; the browser tab reports
-    "Browser runtime not connected". Packs still need the signed catalog pushed
-    to the engine state directory.
+16. **Terminal shell and in-app browser**:
+    - **Browser**: VERIFIED on device (DEVICE-QA row 55: WebView page load + snapshot bridge work in Power build).
+    - **Shell**: PRoot + Debian bookworm-slim arm64 rootfs verified on device (DEVICE-QA rows 58-59). Fixed off-device: `session.read` wire mismatch (`output`/`cursor` + `chunks`/`next` adapter), `close(master)` in `pty_bridge.c` child (PTY job-control warning fix is a hypothesis until verified on device; if it persists, fallback is routing UI Ctrl-C through `session.signal`), and hidden the "xterm page view is not connected" fallback banner. Pending device verification of P0/P1/P2; packs still need the signed catalog pushed to the engine state directory.

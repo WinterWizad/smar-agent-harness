@@ -1,6 +1,4 @@
 import React from 'react';
-import { Text } from 'react-native';
-import { useTheme } from '../theme';
 import { TerminalView } from './TerminalView';
 import type { SessionState } from '../services/terminal/protocol';
 import type { TerminalSurface, TerminalSurfaceHandle } from '../services/terminal/surface';
@@ -10,8 +8,8 @@ import { describeTerminalSurfaceHost } from '../services/terminal/surfaceHost';
  * The output area of the terminal tab.
  *
  * Mounts the runtime's terminal surface (on device: xterm.js in a WebView)
- * when one is connected; otherwise falls back to the plain text view with a
- * short explanation. No WebView dependency is imported here.
+ * when one is connected; otherwise falls back to the plain text view.
+ * No WebView dependency is imported here.
  */
 export function TerminalSurfaceHost({
   connected,
@@ -36,7 +34,6 @@ export function TerminalSurfaceHost({
   onData(text: string): void;
   onReady(handle: TerminalSurfaceHandle | null): void;
 }) {
-  const { colors } = useTheme();
   const state = describeTerminalSurfaceHost({
     connected,
     hasSurface: Surface !== undefined,
@@ -56,11 +53,6 @@ export function TerminalSurfaceHost({
   }
 
   return (
-    <>
-      <TerminalView text={text} {...(status ? { status } : {})} {...(statusTone ? { statusTone } : {})} />
-      {state.kind === 'text' ? (
-        <Text style={{ fontSize: 10, color: colors.muted, marginTop: 2 }}>{state.body}</Text>
-      ) : null}
-    </>
+    <TerminalView text={text} {...(status ? { status } : {})} {...(statusTone ? { statusTone } : {})} />
   );
 }
