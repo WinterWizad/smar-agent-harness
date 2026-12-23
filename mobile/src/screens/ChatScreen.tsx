@@ -2639,7 +2639,7 @@ export default function ChatScreen() {
       <ImageViewer uri={viewer?.uri ?? null} title={viewer?.title} onClose={() => setViewer(null)} />
       <Modal visible={!!expandedVisual} transparent animationType="fade" onRequestClose={() => setExpandedVisual(null)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', padding: 16 }}>
-          <View style={{ backgroundColor: colors.card, borderRadius: 12, padding: 8, maxHeight: '90%', width: '100%' }}>
+          <View style={{ backgroundColor: colors.canvas, borderRadius: 12, padding: 8, maxHeight: '90%', width: '100%' }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
               <Text style={{ fontWeight: '600', color: colors.text }}>{expandedVisual?.title}</Text>
               <Pressable onPress={() => setExpandedVisual(null)}>
