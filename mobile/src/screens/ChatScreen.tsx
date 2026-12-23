@@ -1689,9 +1689,6 @@ export default function ChatScreen() {
               return (
                 <DraftCardView
                   key={message.id}
-              onLayout={(e) => {
-                messageYRef.current[message.id] = e.nativeEvent.layout.y;
-              }}
                   draft={card.draft}
                   colors={colors}
                   onEdit={() => openEdit(card.draft)}
@@ -1703,9 +1700,6 @@ export default function ChatScreen() {
               return (
                 <MemoryCardView
                   key={message.id}
-              onLayout={(e) => {
-                messageYRef.current[message.id] = e.nativeEvent.layout.y;
-              }}
                   card={card}
                   colors={colors}
                   onSave={() => saveMemoryCard(message)}
@@ -1739,9 +1733,6 @@ export default function ChatScreen() {
               return (
                 <DeleteCardView
                   key={message.id}
-              onLayout={(e) => {
-                messageYRef.current[message.id] = e.nativeEvent.layout.y;
-              }}
                   card={card}
                   colors={colors}
                   onConfirm={() => confirmDeleteCard(message)}
@@ -1753,9 +1744,6 @@ export default function ChatScreen() {
               return (
                 <OpenCardView
                   key={message.id}
-              onLayout={(e) => {
-                messageYRef.current[message.id] = e.nativeEvent.layout.y;
-              }}
                   card={card}
                   colors={colors}
                   onOpen={() => confirmOpenCard(message)}
@@ -1767,9 +1755,6 @@ export default function ChatScreen() {
               return (
                 <ClipboardCardView
                   key={message.id}
-              onLayout={(e) => {
-                messageYRef.current[message.id] = e.nativeEvent.layout.y;
-              }}
                   card={card}
                   colors={colors}
                   onCopy={() => void confirmClipboardCard(message)}
