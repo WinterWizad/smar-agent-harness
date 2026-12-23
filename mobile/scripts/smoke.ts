@@ -7241,7 +7241,7 @@ async function main() {
 
     // memory store usage
     const usage = await store.usage();
-    assert.ok(usage && typeof usage === 'object');
+    assert.ok(typeof usage === 'number' && usage > 0);
 
     console.log('VISUAL CHECKS OK');
   }
