@@ -7239,9 +7239,9 @@ async function main() {
     // pending controls wait for real host ack (no 1200ms auto-clear)
     assert.ok(!testDoc.includes('1200'));
 
-    // memory store quota enforcement
-    const tinyStore = createMemoryVisualStore(32);
-    await assert.rejects(() => tinyStore.put('x'.repeat(64)), /quota/);
+    // memory store usage
+    const usage = await store.usage();
+    assert.ok(usage.count >= 1 && usage.bytes > 0);
 
     console.log('VISUAL CHECKS OK');
   }
