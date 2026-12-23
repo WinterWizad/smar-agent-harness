@@ -27,12 +27,11 @@
     optional controls). Full agreed design, format contract, sandbox/security
     rules, interaction API, storage model and test matrix:
     `docs/CHAT-VISUALS-PLAN.md` (Rev 2, corrected after engineering review).
-    **Slices A, B, C implemented in code** (2026-12-22): standalone `visual/`
-    module, ChatScreen integration, runtime bridge, expanded modal, kill
-    switch, settings toggle, smoke tests. `npm run typecheck`, `npm run smoke`,
-    and `npm run terminal:check` pass. Still open: commit the changes, device
-    QA (adversarial WebView suite, watchdog, mount gating, expand/reload,
-    backup restore), and true viewport gating via IntersectionObserver.
+    **Slices A, B, C implemented and hardened in code** (2026-12-23): standalone `visual/`
+    module, ChatScreen ordered parts + gesture-gated runtime bridge, theme/reload/viewport
+    gating, kill switch, settings toggle, expanded modal, and smoke tests. Off-device gates
+    (`typecheck`, `smoke`, `terminal:check`, `compaction:test`) pass. Still open: device QA
+    (adversarial WebView suite, watchdog, mount gating, expand/reload, backup restore).
 
 ## Linux terminal / browser (recorded 2026-12-21)
 
@@ -44,6 +43,8 @@
       - **P1 (PTY job-control warnings)**: Accepted known limitation (DEVICE-QA row 61): `bash` inside PRoot has no controlling terminal (`cannot set terminal process group ... Inappropriate ioctl for device` / `no job control in this shell`); `close(master)` in `pty_bridge.c` is kept for hygiene. UI Ctrl-C interrupts a foreground process (row 62) and background jobs + `jobs` work (row 63), so the `session.signal` fallback plan is closed as unnecessary.
       - Packs still need the signed catalog pushed to the engine state directory.
 
-17. **Terminal idle wait label** (`TerminalScreen.tsx`): FIXED in code (`{waitView?.keepWaiting && !output ? ...}`), pending device verification. Previously, `describeWait` timeout set `waitView.keepWaiting = true` even when output was already visible, leaving `"Waiting for output..."` under an idle/up-to-date session log (DEVICE-QA row 60).
+17. **Terminal idle wait label** (`TerminalScreen.tsx`): VERIFIED PASS on device (DEVICE-QA row 65, CI `51339046077`, commit `9070f3e`, evidence `qa-data/terminal-idle-nolabel.png`). Previously, `describeWait` timeout set `waitView.keepWaiting = true` even when output was already visible, leaving `"Waiting for output..."` under an idle/up-to-date session log (DEVICE-QA row 60).
+
+18. **Terminal Reattach on recovered session**: Reattach button on recovered session (`s4`) had no visible effect on two taps during row 65 run - investigate/retest.
 
 18. **Agent browser automation & live takeover** (`browserStore.ts`, `PersistentBrowserHost.tsx`, `webviewRuntime.tsx`, `BrowserScreen.tsx`, `ChatScreen.tsx`, `tools.ts`, `toolLog.ts`): IMPLEMENTED in code, pending device verification. Single shared `browserStore` + persistent root-level `PersistentBrowserHost` keeps one live WebView mounted across Chat/Browser switches; `ChatScreen` wires `browser` + `confirmPrivateOrigin`, auto-opens `Browser` on `browser_open`, collapses `browser_*` steps to `"Using the Browser"`, and auto-resumes on `"Give control back"`. Remaining limitations: WebView `screenshot()` remains unsupported; background scheduled jobs intentionally do not wire browser tools.
