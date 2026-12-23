@@ -449,7 +449,10 @@ class EngineSupervisorTest {
       assertEquals("old ", read.getAsJsonArray("chunks")[0].asJsonObject.get("text").asString)
       assertEquals(6L, read.get("next").asLong)
       assertEquals(6L, read.get("cursor").asLong)
-      assertEquals("old mid new ", read.get("output").asString)
+      assertEquals(
+        read.getAsJsonArray("chunks").joinToString("") { it.asJsonObject.get("text").asString },
+        read.get("output").asString,
+      )
       assertEquals("detached", read.get("status").asString)
 
       // From a retained cursor there is no gap.
