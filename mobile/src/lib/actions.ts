@@ -1,5 +1,6 @@
 import type { Agent, AppState, Draft, Message, WorkspaceFile } from '../types';
 import { pick, slugify, uid, uniqueId } from './id';
+import { hasVisualParts, messagePreview } from '../visual/parts';
 import { defaultTerminalAccess } from './terminalState';
 import { ID_THEMES, TEMPLATES } from '../data/seed';
 
@@ -181,8 +182,7 @@ export function previewFor(state: AppState, agentId: string): string {
   if (last.attachments?.length) {
     return last.text ? last.text : `Sent ${last.attachments[0].name}`;
   }
-  const visuals = (last.parts ?? []).filter((part) => part.type === 'visual');
-  if (visuals.length) return `Visual: ${(visuals[0] as { title: string }).title}`;
+  if (hasVisualParts(last)) return messagePreview(last);
   return last.text ?? '';
 }
 

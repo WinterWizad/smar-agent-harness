@@ -66,7 +66,7 @@ function clone(state: AppState): AppState {
 }
 
 /** Older snapshots may predate fields; fill them in without discarding data. */
-function normalize(state: AppState): AppState {
+export function normalize(state: AppState): AppState {
   const seed = createSeedState();
   const fromVersion = state.version ?? 1;
   const normalized: AppState = {
@@ -75,7 +75,10 @@ function normalize(state: AppState): AppState {
     // A migrated snapshot is rewritten at the current version, otherwise the
     // same migration would run on every boot.
     version: SNAPSHOT_VERSION,
-    settings: normalizeTerminalSettings({ ...seed.settings, ...state.settings }),
+    settings: {
+      ...normalizeTerminalSettings({ ...seed.settings, ...state.settings }),
+      visualReplies: state.settings?.visualReplies !== false,
+    },
     dismissedCards: state.dismissedCards ?? [],
     mcpServers: state.mcpServers ?? [],
     scheduledJobs: state.scheduledJobs ?? [],
@@ -266,6 +269,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     setState((previous) => {
       const next = clone(previous);
       recipe(next);
+      if (collectReferencedVisualIds(next.messages).size < collectReferencedVisualIds(previous.messages).size) {
+        runVisualGc(next.messages);
+      }
       return next;
     });
   }, []);
@@ -358,6 +364,7 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
       );
       next.reminders = restored;
       setState(next);
+      runVisualGc(next.messages);
       showToast(
         skipped
           ? `Backup restored; ${skipped} reminder${skipped === 1 ? '' : 's'} could not be scheduled`

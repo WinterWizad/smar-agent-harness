@@ -1,5 +1,6 @@
 import type { AppState, Message, Session } from '../types';
 import { uid } from './id';
+import { estimateMessageTokens, hasVisualParts, projectForModel } from '../visual/parts';
 
 export function sessionsFor(state: AppState, agentId: string): Session[] {
   return state.sessions[agentId] ?? [];
@@ -78,13 +79,7 @@ export function estimateTokens(messages: Message[]): number {
     // historyToApi sends structured exchanges instead of the text trace when
     // both exist, so counting both would overestimate and compact early.
     const tools = toolMessages || trace;
-    const textLen = message.text?.length ?? 0;
-    const partsTextLen = (message.parts ?? [])
-      .filter((part) => part.type === 'text')
-      .reduce((sum, part) => sum + (part as { text: string }).text.length, 0);
-    const visualCount = (message.parts ?? []).filter((part) => part.type === 'visual').length;
-    const contentLen = Math.max(textLen, partsTextLen) + visualCount * 40;
-    return total + Math.max(8, Math.ceil((contentLen + tools) / 4));
+    return total + estimateMessageTokens(message) + Math.ceil(tools / 4);
   }, 0);
 }
 
@@ -128,8 +123,7 @@ export function isFailureText(text?: string): boolean {
 function isUsableAgentText(message: Message): boolean {
   if (message.from !== 'agent' || message.kind !== 'text') return false;
   if (message.status === 'failed' || message.status === 'stopped') return false;
-  const hasVisual = (message.parts ?? []).some((part) => part.type === 'visual');
-  if (hasVisual) return true;
+  if (hasVisualParts(message)) return true;
   return !isFailureText(message.text);
 }
 
@@ -181,11 +175,7 @@ export function transcriptForSummary(messages: Message[]): string {
           : message.from === 'agent' && message.trace
             ? `\nTool trace: ${message.trace.slice(0, 1200)}`
             : '';
-      const visuals = (message.parts ?? []).filter((part) => part.type === 'visual');
-      const text =
-        visuals.length && !(message.text ?? '').trim()
-          ? visuals.map((part) => `[Visual shown: ${(part as { title: string }).title}]`).join(' ')
-          : (message.text ?? '');
+      const text = projectForModel(message);
       return `${message.from === 'me' ? 'User' : 'Agent'}: ${text}${tools}`;
     })
     .join('\n')
@@ -240,10 +230,7 @@ export function localSummary(messages: Message[]): string {
     .filter(isUsableAgentText)
     .slice(-4)
     .map((message) => {
-      const visuals = (message.parts ?? []).filter((part) => part.type === 'visual');
-      const text =
-        (message.text ?? '').trim() ||
-        visuals.map((part) => `[Visual shown: ${(part as { title: string }).title}]`).join(' ');
+      const text = projectForModel(message);
       return `- ${text.trim().slice(0, 160)}`;
     });
   const earlierNotes = messages

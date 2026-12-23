@@ -1,5 +1,6 @@
 import { fetch as expoFetch } from 'expo/fetch';
 import type { Agent, AppState, Message, Settings, WorkspaceFile } from '../types';
+import { messageHasContent, projectForModel } from '../visual/parts';
 import { providerById } from '../lib/providers';
 import { toolSchemaTokens, type ToolCall, type ToolRunner, type ToolStep } from './tools';
 
@@ -435,9 +436,13 @@ function systemPrompt(state: AppState, agent: Agent): string {
           ]),
         )}`
       : '',
-    '',
-    'Visual replies (optional):',
-    '- At most one compact ```smar-ui title="..."``` HTML/CSS/SVG (+ optional inline JS) block (320-600px; no external URLs, fonts, images, scripts, libraries, eval, or network) only when a visual genuinely helps. Use theme CSS vars (--bg, --surface, --text, --muted, --accent, --line). Use real <button>/<select>/<input> controls with data-smar-send, data-smar-open, window.SMAR.send(), or window.SMAR.open() so taps send a normal user message; prose must still make sense if JS/visual fails.',
+    ...(state.settings.visualReplies !== false
+      ? [
+          '',
+          'Visual replies (optional):',
+          '- At most one compact ```smar-ui title="..."``` HTML/CSS/SVG (+ optional inline JS) block (320-600px; no external URLs, fonts, images, scripts, libraries, eval, or network) only when a visual genuinely helps. Use theme CSS vars (--bg, --surface, --text, --muted, --accent, --line). Use real <button>/<select>/<input> controls with data-smar-send, data-smar-open, window.SMAR.send(), or window.SMAR.open() so taps send a normal user message; prose must still make sense if JS/visual fails.',
+        ]
+      : []),
     `\n${timeLine()}`,
   ]
     .filter(Boolean)
@@ -508,16 +513,9 @@ function historyToApi(history: Message[], target?: { provider: string; model: st
       continue;
     }
     const hasExchanges = message.from === 'agent' && !!message.toolMessages?.length;
-    const hasVisual = !!(message.parts ?? []).some((part) => part.type === 'visual');
-    if (!message.text?.trim() && !message.attachments?.length && !message.trace && !hasExchanges && !hasVisual) continue;
+    if (!messageHasContent(message)) continue;
     const body =
-      message.text?.trim() ||
-      (hasVisual
-        ? (message.parts ?? [])
-            .filter((part) => part.type === 'visual')
-            .map((part) => `[Visual shown: ${(part as { title: string }).title}]`)
-            .join(' ')
-        : '') ||
+      projectForModel(message) ||
       (message.attachments?.length ? 'Sent an attachment' : '');
     const stamp = message.at ? new Date(message.at).toLocaleString() : '';
     // Structured replay: each exchange is a self-contained assistant
