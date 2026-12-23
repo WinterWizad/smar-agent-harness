@@ -788,13 +788,18 @@ export default function ChatScreen() {
           .map((s: any) => s.text)
           .join('\n')
           .trim();
-        const visualSegments = segments.filter((s: any) => s.kind === 'visual');
-        const visualParts: any[] = [];
-        for (const seg of visualSegments) {
+        const orderedParts: any[] = [];
+        for (const seg of segments) {
+          if (seg.kind === 'text') {
+            if ((seg.text ?? '').trim()) {
+              orderedParts.push({ type: 'text', text: seg.text.trim() });
+            }
+            continue;
+          }
           const source = (seg as any).source ?? '';
           const title = (seg as any).title ?? 'Visual';
           if (!(seg as any).ok) {
-            visualParts.push({
+            orderedParts.push({
               type: 'visual',
               visualId: '',
               title,
@@ -805,9 +810,7 @@ export default function ChatScreen() {
           }
           try {
             const put = await vstore.put(source);
-            const doc = buildVisualDocument({ title, source, visualId: put.id });
-            // store doc? keep source blob; document built at render. Store source only.
-            visualParts.push({
+            orderedParts.push({
               type: 'visual',
               visualId: put.id,
               title,
@@ -816,7 +819,7 @@ export default function ChatScreen() {
             });
           } catch (e: any) {
             const reason = String(e?.message ?? '').includes('quota') ? 'quota' : 'expired';
-            visualParts.push({
+            orderedParts.push({
               type: 'visual',
               visualId: '',
               title,
@@ -825,6 +828,7 @@ export default function ChatScreen() {
             });
           }
         }
+        const visualParts = orderedParts;
         const hasVisual = visualParts.length > 0;
         if (!finalText && !hasVisual) {
           throw new Error('The model returned an empty reply.');
@@ -1550,11 +1554,14 @@ export default function ChatScreen() {
   }, [agentId, sessionId]);
 
   const [scrollViewport, setScrollViewport] = useState({ y: 0, height: 0 });
+  const messageYRef = useRef<Record<string, number>>({});
   const visualYRef = useRef<Record<string, number>>({});
-  const isVisualVisible = (visualId: string, h = 240): boolean => {
-    if (scrollViewport.height <= 0) return true;
-    const y = visualYRef.current[visualId];
-    if (y === undefined) return true;
+  const isVisualVisible = (messageId: string, visualId: string, h = 240): boolean => {
+    if (scrollViewport.height <= 0) return false;
+    const msgY = messageYRef.current[messageId];
+    const localY = visualYRef.current[visualId];
+    if (msgY === undefined || localY === undefined) return false;
+    const y = msgY + localY;
     const margin = 280;
     return y + h >= scrollViewport.y - margin && y <= scrollViewport.y + scrollViewport.height + margin;
   };
@@ -1682,6 +1689,9 @@ export default function ChatScreen() {
               return (
                 <DraftCardView
                   key={message.id}
+              onLayout={(e) => {
+                messageYRef.current[message.id] = e.nativeEvent.layout.y;
+              }}
                   draft={card.draft}
                   colors={colors}
                   onEdit={() => openEdit(card.draft)}
@@ -1693,6 +1703,9 @@ export default function ChatScreen() {
               return (
                 <MemoryCardView
                   key={message.id}
+              onLayout={(e) => {
+                messageYRef.current[message.id] = e.nativeEvent.layout.y;
+              }}
                   card={card}
                   colors={colors}
                   onSave={() => saveMemoryCard(message)}
@@ -1705,6 +1718,9 @@ export default function ChatScreen() {
               return (
                 <View
                   key={message.id}
+              onLayout={(e) => {
+                messageYRef.current[message.id] = e.nativeEvent.layout.y;
+              }}
                   style={[styles.summary, { backgroundColor: colors.soft, borderColor: colors.line }]}
                 >
                   <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
@@ -1723,6 +1739,9 @@ export default function ChatScreen() {
               return (
                 <DeleteCardView
                   key={message.id}
+              onLayout={(e) => {
+                messageYRef.current[message.id] = e.nativeEvent.layout.y;
+              }}
                   card={card}
                   colors={colors}
                   onConfirm={() => confirmDeleteCard(message)}
@@ -1734,6 +1753,9 @@ export default function ChatScreen() {
               return (
                 <OpenCardView
                   key={message.id}
+              onLayout={(e) => {
+                messageYRef.current[message.id] = e.nativeEvent.layout.y;
+              }}
                   card={card}
                   colors={colors}
                   onOpen={() => confirmOpenCard(message)}
@@ -1745,6 +1767,9 @@ export default function ChatScreen() {
               return (
                 <ClipboardCardView
                   key={message.id}
+              onLayout={(e) => {
+                messageYRef.current[message.id] = e.nativeEvent.layout.y;
+              }}
                   card={card}
                   colors={colors}
                   onCopy={() => void confirmClipboardCard(message)}
@@ -1757,6 +1782,9 @@ export default function ChatScreen() {
               return (
                 <Pressable
                   key={message.id}
+              onLayout={(e) => {
+                messageYRef.current[message.id] = e.nativeEvent.layout.y;
+              }}
                   onPress={() => navigation.navigate('File', { fileId: card.fileId })}
                   style={[styles.infoCard, { backgroundColor: colors.soft }]}
                 >
@@ -1809,6 +1837,9 @@ export default function ChatScreen() {
           return (
             <View
               key={message.id}
+              onLayout={(e) => {
+                messageYRef.current[message.id] = e.nativeEvent.layout.y;
+              }}
               style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '86%', marginVertical: 5 }}
             >
               <View
@@ -1882,7 +1913,7 @@ export default function ChatScreen() {
                             reason={part.reason}
                             busy={message.status === 'streaming' || sendingRef.current}
                             height={part.height}
-                            visible={isVisualVisible(part.visualId, part.height ?? 240)}
+                            visible={isVisualVisible(message.id, part.visualId, part.height ?? 240)}
                             onGesture={() => validatorRef.current?.recordGesture()}
                             onAction={handleVisualAction}
                             onExpand={() => setExpandedVisual({ visualId: part.visualId, title: part.title })}
