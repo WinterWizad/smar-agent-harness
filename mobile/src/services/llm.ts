@@ -357,7 +357,7 @@ function mcpPromptLines(state: AppState, agent: Agent): string[] {
   ];
 }
 
-function systemPrompt(state: AppState, agent: Agent): string {
+export function systemPrompt(state: AppState, agent: Agent): string {
   const { settings } = state;
   if (agent.id === 'builder') return builderPrompt(state, agent);
   const builderName = state.agents.find((item) => item.id === 'builder')?.name ?? 'the Build tab agent';
