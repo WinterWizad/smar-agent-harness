@@ -386,7 +386,6 @@ export default function TerminalScreen() {
   };
 
   const startShell = () => {
-    console.log('DEBUG: startShell called, client=', !!client);
     if (!client) return;
     void run(async () => {
       // If there's no active rootfs, provision it first.
@@ -827,7 +826,7 @@ export default function TerminalScreen() {
                   if (handle) handle.reset(output);
                 }}
               />
-              {waitView?.keepWaiting ? (
+              {waitView?.keepWaiting && !output ? (
                 <Text style={{ fontSize: 11, color: colors.muted, marginTop: 4 }}>{waitView.label}</Text>
               ) : null}
               {lastGap ? (

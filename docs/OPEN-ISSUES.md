@@ -38,4 +38,10 @@
 
 16. **Terminal shell and in-app browser**:
     - **Browser**: VERIFIED on device (DEVICE-QA row 55: WebView page load + snapshot bridge work in Power build).
-    - **Shell**: PRoot + Debian bookworm-slim arm64 rootfs verified on device (DEVICE-QA rows 58-59). Fixed off-device: `session.read` wire mismatch (`output`/`cursor` + `chunks`/`next` adapter), `close(master)` in `pty_bridge.c` child (PTY job-control warning fix is a hypothesis until verified on device; if it persists, fallback is routing UI Ctrl-C through `session.signal`), and hidden the "xterm page view is not connected" fallback banner. Pending device verification of P0/P1/P2; packs still need the signed catalog pushed to the engine state directory.
+    - **Shell**: PRoot + Debian bookworm-slim arm64 rootfs verified on device (DEVICE-QA rows 58-59).
+      - **P0 (`session.read` output)**: VERIFIED PASS on device (DEVICE-QA row 60, commits `46a97f9`/`21aed38`).
+      - **P2 (xterm fallback banner)**: VERIFIED PASS on device (DEVICE-QA row 64, commits `46a97f9`/`21aed38`).
+      - **P1 (PTY job-control warnings)**: Accepted known limitation (DEVICE-QA row 61): `bash` inside PRoot has no controlling terminal (`cannot set terminal process group ... Inappropriate ioctl for device` / `no job control in this shell`); `close(master)` in `pty_bridge.c` is kept for hygiene. UI Ctrl-C interrupts a foreground process (row 62) and background jobs + `jobs` work (row 63), so the `session.signal` fallback plan is closed as unnecessary.
+      - Packs still need the signed catalog pushed to the engine state directory.
+
+17. **Terminal idle wait label** (`TerminalScreen.tsx`): FIXED in code (`{waitView?.keepWaiting && !output ? ...}`), pending device verification. Previously, `describeWait` timeout set `waitView.keepWaiting = true` even when output was already visible, leaving `"Waiting for output..."` under an idle/up-to-date session log (DEVICE-QA row 60).
