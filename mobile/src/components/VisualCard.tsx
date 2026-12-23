@@ -3,6 +3,7 @@ import { View, Text, Pressable, StyleSheet, Platform } from 'react-native';
 import { MAX_ACTIVE_WEBVIEWS, VISUAL_HEIGHT_MAX, VISUAL_HEIGHT_MIN } from '../visual/contract';
 import { ChatVisual } from './ChatVisual';
 import { buildVisualDocument } from '../visual/visualDocument';
+import { canAcquireVisualSlot } from '../visual/parts';
 import { useTheme } from '../theme';
 
 let activeVisuals = 0;
@@ -19,6 +20,7 @@ export interface VisualCardProps {
   busy?: boolean;
   height?: number;
   visible?: boolean;
+  bypassSlotCap?: boolean;
   onAction?: (env: any) => { ok: boolean; reason?: string } | void;
   onGesture?: () => void;
   onExpand?: () => void;
@@ -26,7 +28,7 @@ export interface VisualCardProps {
 
 export function VisualCard(props: VisualCardProps) {
   const { colors } = useTheme();
-  const { visualId, title, status, reason, busy, height: initialHeight, visible = true } = props;
+  const { visualId, title, status, reason, busy, height: initialHeight, visible = true, bypassSlotCap = false } = props;
   const [allowed, setAllowed] = useState(false);
   const [slotTick, setSlotTick] = useState(0);
   const [revision, setRevision] = useState(0);
@@ -40,21 +42,19 @@ export function VisualCard(props: VisualCardProps) {
   }, []);
 
   useEffect(() => {
-    if (!visible || status !== 'ready') {
+    if (!canAcquireVisualSlot(visible, status, activeVisuals, MAX_ACTIVE_WEBVIEWS, bypassSlotCap)) {
       setAllowed(false);
       return;
     }
-    if (activeVisuals >= MAX_ACTIVE_WEBVIEWS) {
-      setAllowed(false);
-      return;
-    }
-    activeVisuals += 1;
+    if (!bypassSlotCap) activeVisuals += 1;
     setAllowed(true);
     return () => {
-      activeVisuals = Math.max(0, activeVisuals - 1);
-      notifySlotListeners();
+      if (!bypassSlotCap) {
+        activeVisuals = Math.max(0, activeVisuals - 1);
+        notifySlotListeners();
+      }
     };
-  }, [visible, status, slotTick]);
+  }, [visible, status, slotTick, bypassSlotCap]);
   const [doc, setDoc] = useState<string | null>(null);
   const [height, setHeight] = useState(initialHeight ?? 240);
   const [failed, setFailed] = useState(false);
@@ -146,7 +146,7 @@ export function VisualCard(props: VisualCardProps) {
   }
 
   return (
-    <View onTouchStart={() => props.onGesture?.()}>
+    <View style={{ width: '100%' }} onTouchStart={() => props.onGesture?.()}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 4 }}>
         <Text style={[styles.label, { color: colors.muted, marginBottom: 0 }]}>Generated visual</Text>
         {props.onExpand && (

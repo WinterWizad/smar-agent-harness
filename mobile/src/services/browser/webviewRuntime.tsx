@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { BrowserActionResult, BrowserClient, BrowserScreenshot } from './client';
 import { browserStore } from './browserStore';
+import { SNAPSHOT_SCRIPT } from './snapshotScript';
 import type { BrowserPageSurface, BrowserPageSurfaceProps } from './pageSurface';
 import type { RawSnapshot } from './snapshot';
 
@@ -65,30 +66,7 @@ function evalInWebView<T>(script: string, timeoutMs = 4000): Promise<T> {
   });
 }
 
-const SNAPSHOT_SCRIPT = `
-  var nodes = [];
-  var interactive = document.querySelectorAll('a,button,input,textarea,select,[role="button"],[role="link"]');
-  for (var i = 0; i < interactive.length && nodes.length < 60; i++) {
-    var el = interactive[i];
-    var rect = el.getBoundingClientRect();
-    if (rect.width === 0 && rect.height === 0) continue;
-    var ref = 'e' + (nodes.length + 1);
-    el.setAttribute('data-smar-ref', ref);
-    var label = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('value') || el.tagName).trim().slice(0, 80);
-    nodes.push({
-      ref: ref,
-      role: el.getAttribute('role') || el.tagName.toLowerCase(),
-      name: label,
-      tag: el.tagName.toLowerCase()
-    });
-  }
-  return {
-    title: document.title || '',
-    url: window.location.href,
-    text: (document.body ? document.body.innerText : '').slice(0, 4000),
-    nodes: nodes
-  };
-`;
+// SNAPSHOT_SCRIPT is imported from ./snapshotScript so Node checks can verify it without RN.
 
 export const WebViewPageSurface: BrowserPageSurface = function WebViewPageSurface({
   url,

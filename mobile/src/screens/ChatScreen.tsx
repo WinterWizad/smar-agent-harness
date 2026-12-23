@@ -1897,7 +1897,10 @@ export default function ChatScreen() {
                             reason={part.reason}
                             busy={message.status === 'streaming' || sendingRef.current}
                             height={part.height}
-                            visible={isVisualVisible(message.id, part.visualId, part.height ?? 240)}
+                            visible={
+                              (!expandedVisual || expandedVisual.visualId !== part.visualId) &&
+                              isVisualVisible(message.id, part.visualId, part.height ?? 240)
+                            }
                             onGesture={() => validatorRef.current?.recordGesture()}
                             onAction={handleVisualAction}
                             onExpand={() => setExpandedVisual({ visualId: part.visualId, title: part.title })}
@@ -2636,19 +2639,21 @@ export default function ChatScreen() {
       <ImageViewer uri={viewer?.uri ?? null} title={viewer?.title} onClose={() => setViewer(null)} />
       <Modal visible={!!expandedVisual} transparent animationType="fade" onRequestClose={() => setExpandedVisual(null)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', padding: 16 }}>
-          <View style={{ backgroundColor: '#fff', borderRadius: 12, padding: 8, maxHeight: '90%' }}>
+          <View style={{ backgroundColor: colors.card, borderRadius: 12, padding: 8, maxHeight: '90%', width: '100%' }}>
             <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
-              <Text style={{ fontWeight: '600' }}>{expandedVisual?.title}</Text>
+              <Text style={{ fontWeight: '600', color: colors.text }}>{expandedVisual?.title}</Text>
               <Pressable onPress={() => setExpandedVisual(null)}>
-                <Text style={{ color: '#2563eb' }}>Close</Text>
+                <Text style={{ color: colors.accent }}>Close</Text>
               </Pressable>
             </View>
             {expandedVisual && (
               <VisualCard
+                key={`expanded-${expandedVisual.visualId}`}
                 visualId={expandedVisual.visualId}
                 title={expandedVisual.title}
                 status="ready"
                 height={500}
+                bypassSlotCap
                 busy={sendingRef.current}
                 onGesture={() => validatorRef.current?.recordGesture()}
                 onAction={handleVisualAction}

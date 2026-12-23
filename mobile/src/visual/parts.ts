@@ -86,4 +86,30 @@ export function normalizeVisualSettings(settings?: { visualReplies?: boolean }):
   return settings?.visualReplies !== false;
 }
 
+export function canAcquireVisualSlot(
+  visible: boolean,
+  status: 'ready' | 'unavailable',
+  activeCount: number,
+  maxActive: number,
+  bypassSlotCap = false,
+): boolean {
+  if (!visible || status !== 'ready') return false;
+  return bypassSlotCap || activeCount < maxActive;
+}
+
+export function finalizeStaleStreamingMessages(messages: Record<string, Message[]>): Record<string, Message[]> {
+  for (const list of Object.values(messages)) {
+    for (const msg of list ?? []) {
+      if (msg.status === 'streaming') {
+        msg.status = 'stopped';
+        const trimmed = (msg.text ?? '').trim();
+        if ((!trimmed || /^Thinking[.…]*$/i.test(trimmed)) && !hasVisualParts(msg)) {
+          msg.text = 'Stopped (interrupted).';
+        }
+      }
+    }
+  }
+  return messages;
+}
+
 export { MAX_VISUAL_BYTES };

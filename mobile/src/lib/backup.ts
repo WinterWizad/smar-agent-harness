@@ -57,6 +57,14 @@ function redactCard(card: Card): Card {
 function redactMessage(message: Message): Message {
   const next: Message = { ...message };
   if (next.text) next.text = '[redacted]';
+  if (next.trace) next.trace = '[redacted]';
+  if (next.toolMessages) {
+    next.toolMessages = next.toolMessages.map((entry) => ({
+      ...entry,
+      arguments: '{}',
+      result: '[redacted]',
+    }));
+  }
   if (next.error) next.error = redactError(next.error);
   if (next.attachments) {
     next.attachments = next.attachments.map((attachment) => ({

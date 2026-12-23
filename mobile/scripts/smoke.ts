@@ -7256,6 +7256,8 @@ async function main() {
         at: 100,
         sessionId: 's1',
         text: 'Here is a chart',
+        trace: 'Rendered Secret Chart in chat',
+        toolMessages: [{ name: 'visual', arguments: '{"title":"Secret Chart"}', result: 'Secret Chart ok' }],
         parts: [{ type: 'visual', visualId: 'vis_missing', title: 'Secret Chart', status: 'ready' }],
       },
     ];
@@ -7266,6 +7268,19 @@ async function main() {
     const restored = parseBackup(fullJson);
     assert.equal(restored.ok, true);
     assert.equal(await store.get('vis_missing'), null);
+
+    // expanded slot lifecycle + stale streaming placeholder finalization on boot
+    const { canAcquireVisualSlot, finalizeStaleStreamingMessages } = await import('../src/visual/parts');
+    assert.equal(canAcquireVisualSlot(true, 'ready', 2, 2, false), false);
+    assert.equal(canAcquireVisualSlot(true, 'ready', 2, 2, true), true);
+    const staleMsgs: Record<string, Message[]> = {
+      a1: [
+        { id: 'm_stale', from: 'agent', kind: 'text', at: 1, sessionId: 's1', text: 'Thinking...', status: 'streaming' },
+      ],
+    };
+    finalizeStaleStreamingMessages(staleMsgs);
+    assert.equal(staleMsgs.a1[0].status, 'stopped');
+    assert.equal(staleMsgs.a1[0].text, 'Stopped (interrupted).');
 
     // gc-caller helper: true when visual id removed, false when added/modified
     const { shouldRunVisualGc } = await import('../src/visual/parts');

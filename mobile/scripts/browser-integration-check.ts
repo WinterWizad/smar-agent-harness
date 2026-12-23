@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
 import { browserStore, resetBrowserStore } from '../src/services/browser/browserStore';
+import { SNAPSHOT_SCRIPT } from '../src/services/browser/snapshotScript';
+import { compileSnapshot } from '../src/services/browser/snapshot';
 import { groupToolSteps, toolGroupLines } from '../src/lib/toolLog';
 
 async function main() {
@@ -37,6 +39,46 @@ async function main() {
   assert.equal(groups[1].name, 'terminal_run');
   const lines = toolGroupLines(groups);
   assert.deepEqual(lines, ['· Using the Browser', '· Ran id']);
+
+  // 3. Snapshot script <-> snapshot parser ref round-trip + element resolution
+  const makeEl = (tag: string, props: Record<string, any>) => {
+    const attrs: Record<string, string> = {};
+    return {
+      tagName: tag.toUpperCase(),
+      ...props,
+      getBoundingClientRect: () => ({ width: 100, height: 20 }),
+      getAttribute: (k: string) => attrs[k] ?? props[k] ?? null,
+      setAttribute: (k: string, v: string) => { attrs[k] = v; },
+      _attrs: attrs,
+    };
+  };
+  const els = [
+    makeEl('a', { innerText: 'Docs', href: 'https://example.com/docs' }),
+    makeEl('button', { innerText: 'Submit', disabled: false }),
+    makeEl('input', { placeholder: 'Search', name: 'q', type: 'text', value: '' }),
+  ];
+  const fakeDoc = {
+    title: 'Test Page',
+    body: { innerText: 'Hello' },
+    querySelectorAll: () => els,
+    querySelector: (sel: string) => {
+      const m = sel.match(/\[data-smar-ref="?([^"\]]+)"?\]/);
+      if (!m) return null;
+      return els.find((e) => e._attrs['data-smar-ref'] === m[1]) ?? null;
+    },
+  };
+  const fakeWin = { location: { href: 'https://example.com/' } };
+  const rawSnap = new Function('window', 'document', SNAPSHOT_SCRIPT)(fakeWin, fakeDoc);
+  const compiled = compileSnapshot(rawSnap);
+  assert.equal(compiled.counts.links, 1);
+  assert.equal(compiled.counts.buttons, 1);
+  assert.equal(compiled.counts.inputs, 1);
+  const refs = [rawSnap.links[0].ref, rawSnap.buttons[0].ref, rawSnap.inputs[0].ref];
+  for (let i = 0; i < refs.length; i++) {
+    assert.match(refs[i], /^e\d+:\d+$/);
+    assert.ok(compiled.text.includes(`ref=${refs[i]}`), `compiled snapshot missing ref=${refs[i]}`);
+    assert.equal(fakeDoc.querySelector(`[data-smar-ref=${JSON.stringify(refs[i])}]`), els[i]);
+  }
 
   resetBrowserStore();
   console.log('browser-integration-check: ok');

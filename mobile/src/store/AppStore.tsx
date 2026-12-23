@@ -15,7 +15,7 @@ import { cancelAllReminders, rescheduleReminders } from '../services/notificatio
 import { clearWorkspaceFiles } from '../services/tools';
 import { registerScheduler } from '../services/scheduler';
 import { clearChatPhotos } from '../lib/photoStore';
-import { collectReferencedVisualIds, normalizeVisualSettings, shouldRunVisualGc } from '../visual/parts';
+import { collectReferencedVisualIds, finalizeStaleStreamingMessages, normalizeVisualSettings, shouldRunVisualGc } from '../visual/parts';
 
 function runVisualGc(messages: AppState['messages']): void {
   const ids = collectReferencedVisualIds(messages);
@@ -180,6 +180,8 @@ export function normalize(state: AppState): AppState {
     });
   });
 
+  // Finalize any in-progress streaming/Thinking placeholder left behind by a force-stop/crash.
+  finalizeStaleStreamingMessages(normalized.messages);
   // Cards written by older versions (or restored from an old backup) may miss
   // fields the card views read; fill them before the chat ever renders.
   sanitizeMessageCards(normalized.messages);
