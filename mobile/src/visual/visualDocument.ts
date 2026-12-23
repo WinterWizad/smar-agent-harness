@@ -169,10 +169,13 @@ export function buildVisualDocument(opts: BuildOptions): string {
   const theme = { ...DEFAULT_THEME, ...(opts.theme ?? {}) };
   let safeSource = sanitizeVisualSource(opts.source);
   if (isFullDocument(safeSource)) {
-    safeSource = safeSource
-      .replace(/<!DOCTYPE[^>]*>/gi, '')
-      .replace(/<\/?(?:html|head|body)\b[^>]*>/gi, '')
-      .trim();
+    const headMatch = safeSource.match(/<head[^>]*>([\s\S]*?)<\/head>/i);
+    const bodyMatch = safeSource.match(/<body[^>]*>([\s\S]*?)<\/body>/i);
+    const headStyles = headMatch ? (headMatch[1].match(/<style[^>]*>[\s\S]*?<\/style>/gi) ?? []).join('\n') : '';
+    const bodyInner = bodyMatch
+      ? bodyMatch[1]
+      : safeSource.replace(/<!DOCTYPE[^>]*>/gi, '').replace(/<\/?(?:html|head|body)\b[^>]*>/gi, '');
+    safeSource = `${headStyles}\n${bodyInner}`.trim();
   }
   return `<!DOCTYPE html>
 <html>
@@ -183,6 +186,17 @@ export function buildVisualDocument(opts: BuildOptions): string {
 <style>${themeCss(theme)}</style>
 <script>window.__VISUAL_ID__ = ${JSON.stringify(opts.visualId)};</script>
 ${RUNTIME}
+<script>
+window.addEventListener('message', function(e) {
+  var d = e && e.data;
+  if (!d || typeof d !== 'object') return;
+  if (d.type === 'smar-ack' && window.__smarAck) {
+    window.__smarAck(d.requestId, d.ok, d.reason == null ? null : d.reason);
+  } else if (d.type === 'smar-busy' && window.__smarBusy) {
+    window.__smarBusy(!!d.busy);
+  }
+});
+</script>
 </head>
 <body>
 ${safeSource}

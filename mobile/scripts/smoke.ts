@@ -7166,7 +7166,18 @@ async function main() {
     assert.ok(testDoc.includes('Content-Security-Policy'));
     assert.ok(testDoc.includes('__smarAck'));
     assert.ok(testDoc.includes('__smarBusy'));
+    assert.ok(testDoc.includes("addEventListener('message'"));
     assert.ok(!testDoc.includes('<iframe'));
+
+    // full-document normalization: CSP & runtime injected before head styles and body
+    const fullDoc = buildVisualDocument({
+      title: 'Full',
+      source: '<!DOCTYPE html><html><head><style>.x{color:red}</style></head><body><p>Body</p></body></html>',
+      visualId: 'vfull',
+    });
+    assert.ok(fullDoc.indexOf('Content-Security-Policy') < fullDoc.indexOf('.x{color:red}'));
+    assert.ok(fullDoc.indexOf('__smarAck') < fullDoc.indexOf('<p>Body</p>'));
+    assert.ok(!fullDoc.includes('<body>'));
 
     // validator: host-authoritative gesture gate, channel, busy, inactive session
     const v2 = new VisualActionValidator(1000);

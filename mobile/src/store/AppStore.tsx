@@ -15,6 +15,16 @@ import { cancelAllReminders, rescheduleReminders } from '../services/notificatio
 import { clearWorkspaceFiles } from '../services/tools';
 import { registerScheduler } from '../services/scheduler';
 import { clearChatPhotos } from '../lib/photoStore';
+import { collectReferencedVisualIds } from '../visual/parts';
+
+function runVisualGc(messages: AppState['messages']): void {
+  const ids = collectReferencedVisualIds(messages);
+  const isWeb = typeof window !== 'undefined' && typeof document !== 'undefined';
+  const loader = isWeb ? import('../visual/visualStore.web') : import('../visual/visualStore.native');
+  loader
+    .then((m) => (m as any).visualStore?.gc?.(ids))
+    .catch(() => {});
+}
 import { sanitizeMessageCards } from '../lib/cards';
 import { defaultTerminalAccess, normalizeTerminalSettings } from '../lib/terminalState';
 import {
@@ -200,7 +210,11 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       const [snapshot, keys, mcpSecs] = await Promise.all([loadSnapshot(), loadApiKeys(), loadMcpSecrets()]);
       if (cancelled) return;
-      if (snapshot) setState(normalize(snapshot));
+      if (snapshot) {
+        const next = normalize(snapshot);
+        setState(next);
+        runVisualGc(next.messages);
+      }
       setApiKeys(keys);
       setMcpSecrets(mcpSecs);
       setReady(true);
@@ -361,7 +375,9 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
     clearChatPhotos();
     setApiKeys({});
     setMcpSecrets({});
-    setState(createSeedState());
+    const seed = createSeedState();
+    setState(seed);
+    runVisualGc(seed.messages);
     showToast('Demo data restored');
   }, [showToast]);
 
