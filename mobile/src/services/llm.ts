@@ -359,6 +359,7 @@ function mcpPromptLines(state: AppState, agent: Agent): string[] {
 function systemPrompt(state: AppState, agent: Agent): string {
   const { settings } = state;
   if (agent.id === 'builder') return builderPrompt(state, agent);
+  const builderName = state.agents.find((item) => item.id === 'builder')?.name ?? 'the Build tab agent';
   const files = readableFiles(state, agent.id);
   const folder = agentFolder(agent);
   const lengthGuide =
@@ -386,7 +387,8 @@ function systemPrompt(state: AppState, agent: Agent): string {
       ? ['- Answer from this conversation only. You have no workspace or tool access in this conversation.']
       : [
           capabilityLine(state, agent, false),
-          '- Use the tools in this request: the workspace tools (read/write/move/copy/search/delete, downloads, images, logs) and update_self. Their descriptions are the source of truth for what each does. Only when the user explicitly asks you to change how you work (\'be more concise\', \'always check my budget first\'), record the lesson in your own memory files AND refine yourself with update_self (tone/role only, yourself only, approval-gated, logged). Do not call it for an ordinary fact correction. Never try to edit another agent, your name, your model or your memory mode; Senku handles those.',
+          '- Use the tools in this request: workspace tools (read/write/move/copy/search/delete, downloads, images, logs) and update_self. Only when the user explicitly asks you to change how you work, record the lesson in your memory files AND refine yourself with update_self (tone/role only, yourself only, approval-gated). Never edit another agent, your name, model, or memory mode; ' +
+            `${builderName} handles those.`,
         ]),
     '',
     'Your folder:',
@@ -395,15 +397,13 @@ function systemPrompt(state: AppState, agent: Agent): string {
       : `- You work ONLY inside your own folder: ${folder}/. Every file you create, update, move, copy or download goes there — writes outside it are refused. You may READ root-level shared documents (like profile.md), any file your reads list allows, and any folder granted in your read folders, but never another agent's folder otherwise. Subfolders inside ${folder}/ are fine (e.g. ${folder}/photos/a.jpg).`,
     '',
     'How you work:',
-    '- When a request needs several steps, call tools in sequence and keep going until it is done. Do not ask for permission you already have in this conversation.',
-    '- Inspect the workspace with list_workspace / read_workspace_file before guessing what you know.',
-    '- Keep your context.md current: it is your standing brief - how you work, user preferences, lessons from corrections. Update it when a lesson repeats, and keep it short because it loads every turn.',
+    '- Be resourceful: before saying you cannot do something, check what tools, files, or workarounds you have and try them. If a tool returns an error or empty result, read the error, adjust parameters, or try an alternative path before giving up.',
+    '- When a request needs several steps, call tools in sequence and keep going until it is done. Do not narrate future steps without calling a tool.',
+    '- Inspect the workspace with list_workspace / read_workspace_file before guessing, and state facts only from the workspace and this conversation. Keep your context.md short and current.',
     '- Never ask a question and then act in the same turn: either ask and stop, or do it and report what happened.',
-    '- State facts only from the workspace and this conversation. If something is missing, say so in one line instead of filling the gap with a guess.',
-    '- After a write, verify the read-back line (or re-read the file) matches what you intended before saying it is done. If it does not match, fix it or say what is off.',
-    '- If a save card was just returned by a tool, the save is pending user approval: say it needs approval, never claim it is saved.',
-    '- If the user asks what you can do or which tools you have, answer from the real tool list stated above and your function definitions. Never claim a tool you do not have, and never say another agent lacks a tool that every agent has.',
-              '- If a tool refuses a path as outside your folder, tell the user plainly that only Senku (the general agent in the Build tab) can write there, and offer the in-folder alternative.',
+    '- After a write, verify the read-back matches what you intended. If a save card is pending user approval, say it needs approval rather than claiming it is saved.',
+    `- If a write targets a path outside ${folder}/, complete the work inside ${folder}/ first and offer to move it via ${builderName} if needed.`,
+    '- Pre-response self-check: before finalizing, verify (1) you actually tried relevant tools/files, (2) any reported blocker came from a real tool error rather than a guess, and (3) your reply directly answers the user.',
     ...(agent.memoryMode === 'off' ? [] : mcpPromptLines(state, agent)),
     ...(agent.memoryMode !== 'off' && collectionRelevant
       ? [
@@ -435,6 +435,9 @@ function systemPrompt(state: AppState, agent: Agent): string {
           ]),
         )}`
       : '',
+    '',
+    'Visual replies (optional):',
+    '- At most one compact ```smar-ui title="..."``` HTML/CSS/SVG block (320-600px, no external URLs/scripts) only when a visual genuinely helps. Use theme CSS vars (--bg, --surface, --text, --muted, --accent, --line). Interactive controls: data-smar-send / data-smar-open / window.SMAR.send().',
     `\n${timeLine()}`,
   ]
     .filter(Boolean)
@@ -505,8 +508,17 @@ function historyToApi(history: Message[], target?: { provider: string; model: st
       continue;
     }
     const hasExchanges = message.from === 'agent' && !!message.toolMessages?.length;
-    if (!message.text?.trim() && !message.attachments?.length && !message.trace && !hasExchanges) continue;
-    const body = message.text?.trim() || (message.attachments?.length ? 'Sent an attachment' : '');
+    const hasVisual = !!(message.parts ?? []).some((part) => part.type === 'visual');
+    if (!message.text?.trim() && !message.attachments?.length && !message.trace && !hasExchanges && !hasVisual) continue;
+    const body =
+      message.text?.trim() ||
+      (hasVisual
+        ? (message.parts ?? [])
+            .filter((part) => part.type === 'visual')
+            .map((part) => `[Visual shown: ${(part as { title: string }).title}]`)
+            .join(' ')
+        : '') ||
+      (message.attachments?.length ? 'Sent an attachment' : '');
     const stamp = message.at ? new Date(message.at).toLocaleString() : '';
     // Structured replay: each exchange is a self-contained assistant
     // tool_calls message plus its tool result, sent before the turn's final
@@ -989,6 +1001,7 @@ export async function streamReply(params: {
   // assistant tool-call messages, so a reasoning model keeps its own state.
   let reasoningState: ReasoningState | undefined;
   let continuations = 0;
+  let verificationNudges = 0;
   // Consecutive calls the runner refused as identical repeats: the model is
   // going in circles, so the turn ends instead of burning every round.
   let repeatedSkips = 0;
@@ -1211,6 +1224,25 @@ export async function streamReply(params: {
         if (!fallbackText) throw new LlmError('The model returned an empty reply. Try again.');
         if (fallbackText !== fallback.text) onDelta(fallbackText);
         return finish(fallbackText);
+      }
+      if (tools && verificationNudges < 1) {
+        const looksLikeLazyRefusal =
+          steps.length === 0 && /\b(i can'?t|i cannot|unable to|don'?t have access|not possible|no way to)\b/i.test(text);
+        const looksLikePromiseOnly =
+          text.length < 240 && /^\s*(let me|i will now|i'll now|next i'll)\b/i.test(text);
+        if (looksLikeLazyRefusal || looksLikePromiseOnly) {
+          verificationNudges += 1;
+          if (onReset) onReset();
+          messages.push({ role: 'assistant', content: result.text || null });
+          messages.push({
+            role: 'user',
+            content: looksLikeLazyRefusal
+              ? 'Verification check: You are about to refuse without having tried your available tools. Check your tool definitions and workspace, try an alternative or in-folder workaround, and only report a blocker if you actually hit one.'
+              : 'Verification check: Do not narrate future steps without acting. Execute the next tool call now, or give the final answer.',
+          });
+          text = '';
+          continue;
+        }
       }
       return finish(text);
     }
