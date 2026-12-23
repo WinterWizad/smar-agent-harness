@@ -172,7 +172,7 @@ class ArchiveExtractorTest {
     // 04755 -> 0755 (no setuid), 0555 -> 0755 (owner can still manage it).
     assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("sbin/suid"))))
     assertEquals("rwxr-xr-x", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("readonly"))))
-    assertEquals("rw-r-----", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("readonly/x"))))
+    assertEquals("rw-------", PosixFilePermissions.toString(Files.getPosixFilePermissions(root.resolve("readonly/x"))))
   }
 
   private fun hasPosix(root: Path): Boolean =
