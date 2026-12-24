@@ -7,7 +7,6 @@ import {
   Image,
   KeyboardAvoidingView,
   Linking,
-  Modal,
   Platform,
   Pressable,
   ScrollView,
@@ -641,8 +640,8 @@ export default function ChatScreen() {
             const target = working!.agents.find((item) => item.id === targetId);
             if (!target) {
               return {
-                content: `Agent ${targetId} no longer exists. Call list_agents and pick another agent.`,
-                step: { name: 'delegate_task', label: 'Agent missing', ok: false },
+                content: `Helper ${targetId} no longer exists. Call list_agents and pick another helper.`,
+                step: { name: 'delegate_task', label: 'Helper missing', ok: false },
               };
             }
             const subTerminal = baseTerminal
@@ -1097,12 +1096,12 @@ export default function ChatScreen() {
               sessionId,
               card: {
                 type: 'info',
-                label: 'No draft card yet',
+                label: 'No plan card yet',
                 text: 'Senku described a helper plan but did not create the plan card. Ask him to draft it again.',
               },
             });
           });
-          showToast('No draft card was created this turn');
+          showToast('No plan card was created this turn');
         }
         // Guard: never let a reply claim a file was logged/saved when no write tool succeeded this turn.
         {
@@ -1369,7 +1368,7 @@ export default function ChatScreen() {
   const confirmPrivateOrigin = useCallback((origin: string): Promise<boolean> => {
     if (browserStore.confirmedOrigins.has(origin)) return Promise.resolve(true);
     return new Promise((resolve) => {
-      Alert.alert('Open a local address?', `Allow the agent to open ${origin} in the in-app browser?`, [
+      Alert.alert('Open a local address?', `Allow the helper to open ${origin} in the in-app browser?`, [
         { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
         {
           text: 'Open',

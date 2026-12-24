@@ -33,5 +33,5 @@ export function demoReply(agentId: string, text: string, history: Message[]): st
 }
 
 export function demoSpecReply(description: string): string {
-  return `Here is a draft for: “${description.trim()}”. Edit anything that reads wrong, then approve it and I will create the agent with its own folder and workspace files.`;
+  return `Here is a plan for: “${description.trim()}”. Edit anything that reads wrong, then approve it and I will create the helper with its own folder and workspace files.`;
 }

@@ -126,7 +126,7 @@ function titleFrom(description: string): string {
   return words
     .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
     .join(' ')
-    .concat(' Agent');
+    .concat(' Helper');
 }
 
 /** Deterministic draft used offline and as a fallback if the model misbehaves. */
