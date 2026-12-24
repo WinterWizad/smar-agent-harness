@@ -53,7 +53,10 @@ class EngineSupervisorTest {
     private val code: Int? = null,
   ) : PtyProcess {
     override val pid = 7L
-    override fun write(bytes: ByteArray) {}
+    val written = mutableListOf<String>()
+    override fun write(bytes: ByteArray) {
+      written.add(bytes.toString(Charsets.UTF_8))
+    }
     override fun resize(cols: Int, rows: Int) {}
     override fun signal(signal: GuestSignal) {}
     override fun close() {
