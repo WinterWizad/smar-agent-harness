@@ -7622,6 +7622,113 @@ async function main() {
     console.log('AVATAR-SVG CHECKS OK');
   }
 
+  // ---- SHELL-AGENT CONNECTION CHECKS ----
+  {
+    const { systemPrompt } = await import('../src/services/llm');
+    const { getTerminalRuntime, resetTerminalRuntime, setTerminalRuntime } = await import(
+      '../src/services/terminal/runtime'
+    );
+    const { LoopbackTerminalClient } = await import('../src/services/terminal/loopback');
+
+    const shellState = createSeedState();
+    const builderAgent = shellState.agents.find((a) => a.id === 'builder')!;
+    const otherAgent = shellState.agents.find((a) => a.id !== 'builder')!;
+    assert.equal(builderAgent.terminalAccess, true);
+    assert.equal(otherAgent.terminalAccess, false);
+
+    const fakeClient = new LoopbackTerminalClient();
+
+    // 1. Tools advertised only when terminal client passed + terminalEnabled + agent.terminalAccess
+    const runnerOn = createToolRunner({
+      state: shellState,
+      agent: builderAgent,
+      allowWrites: true,
+      terminal: fakeClient,
+    });
+    assert.ok(runnerOn.definitions.some((d) => d.function.name === 'terminal_start'));
+
+    const runnerNoAccess = createToolRunner({
+      state: shellState,
+      agent: otherAgent,
+      allowWrites: true,
+      terminal: fakeClient,
+    });
+    assert.ok(!runnerNoAccess.definitions.some((d) => d.function.name === 'terminal_start'));
+
+    const disabledState = {
+      ...shellState,
+      settings: { ...shellState.settings, terminalEnabled: false },
+    };
+    const runnerDisabled = createToolRunner({
+      state: disabledState,
+      agent: builderAgent,
+      allowWrites: true,
+      terminal: fakeClient,
+    });
+    assert.ok(!runnerDisabled.definitions.some((d) => d.function.name === 'terminal_start'));
+
+    // 2. terminal_list filters out non-owned sessions
+    const listClient = {
+      ...fakeClient,
+      list: async () => ({
+        sessions: [
+          {
+            sessionId: 's1',
+            owner: { kind: 'user' as const },
+            mode: 'interactive' as const,
+            status: 'running' as const,
+            control: 'user' as const,
+            cwd: '/home/smar',
+          },
+          {
+            sessionId: 's2',
+            owner: { kind: 'agent' as const, agentId: builderAgent.id },
+            mode: 'command' as const,
+            status: 'exited' as const,
+            control: 'agent' as const,
+            cwd: '/home/smar',
+          },
+          {
+            sessionId: 's3',
+            owner: { kind: 'agent' as const, agentId: 'someone-else' },
+            mode: 'command' as const,
+            status: 'running' as const,
+            control: 'agent' as const,
+            cwd: '/home/smar',
+          },
+        ],
+      }),
+    };
+    const runnerScoped = createToolRunner({
+      state: shellState,
+      agent: builderAgent,
+      allowWrites: true,
+      terminal: listClient as any,
+    });
+    const listOut = await runnerScoped.run({ id: 't_list', name: 'terminal_list', arguments: '{}' });
+    assert.equal(listOut.step.ok, true);
+    assert.ok(listOut.content.includes('s2'));
+    assert.ok(!listOut.content.includes('s1'));
+    assert.ok(!listOut.content.includes('s3'));
+
+    // 3. systemPrompt includes terminal guidance only when engine ready + terminalAccess + terminalEnabled
+    const prevRuntime = getTerminalRuntime();
+    try {
+      setTerminalRuntime({ engine: 'missing' });
+      assert.ok(!systemPrompt(shellState, builderAgent).includes('Linux shell (terminal_* tools):'));
+
+      setTerminalRuntime({ engine: 'ready', client: fakeClient });
+      assert.ok(systemPrompt(shellState, builderAgent).includes('Linux shell (terminal_* tools):'));
+      assert.ok(!systemPrompt(shellState, otherAgent).includes('Linux shell (terminal_* tools):'));
+      assert.ok(!systemPrompt(disabledState, builderAgent).includes('Linux shell (terminal_* tools):'));
+    } finally {
+      if (prevRuntime.engine === 'missing' && !prevRuntime.client) resetTerminalRuntime();
+      else setTerminalRuntime(prevRuntime);
+    }
+
+    console.log('SHELL-AGENT CHECKS OK');
+  }
+
   console.log('SMOKE OK —', {
     agents: state.agents.length,
     files: state.files.length,

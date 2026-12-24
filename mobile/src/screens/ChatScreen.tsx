@@ -27,6 +27,7 @@ import { manipulateAsync, SaveFormat } from 'expo-image-manipulator';
 import { useStore } from '../store/AppStore';
 import { useTheme, radius, space } from '../theme';
 import { getBrowserRuntime } from '../services/browser/runtime';
+import { getTerminalRuntime } from '../services/terminal/runtime';
 import { browserStore, type BrowserStoreSnapshot } from '../services/browser/browserStore';
 import {
   activeSessionId,
@@ -552,6 +553,11 @@ export default function ChatScreen() {
         let draftedThisTurn = 0;
         let autoOpenedBrowser = false;
         const browserClient = getBrowserRuntime().client;
+        const terminalRuntime = getTerminalRuntime();
+        const baseTerminal = terminalRuntime.engine === 'ready' ? terminalRuntime.client : undefined;
+        const scopedTerminal = baseTerminal
+          ? (baseTerminal.forAgent ? baseTerminal.forAgent(agent.id) : baseTerminal)
+          : undefined;
         const runner = createToolRunner({
           state: working,
           agent,
@@ -561,6 +567,7 @@ export default function ChatScreen() {
           confirmWrites: state.settings.confirm || agent.memoryMode === 'ask',
           manageAgents: agent.id === 'builder',
           mcpSecrets,
+          ...(scopedTerminal ? { terminal: scopedTerminal } : {}),
           ...(browserClient
             ? {
                 browser: {
@@ -637,6 +644,9 @@ export default function ChatScreen() {
                 step: { name: 'delegate_task', label: 'Agent missing', ok: false },
               };
             }
+            const subTerminal = baseTerminal
+              ? (baseTerminal.forAgent ? baseTerminal.forAgent(target.id) : baseTerminal)
+              : undefined;
             const subRunner = createToolRunner({
               state: working!,
               agent: target,
@@ -649,6 +659,7 @@ export default function ChatScreen() {
               confirmWrites: false,
               manageAgents: false,
               mcpSecrets,
+              ...(subTerminal ? { terminal: subTerminal } : {}),
               suggestSave: () => {},
             });
             let subText = '';

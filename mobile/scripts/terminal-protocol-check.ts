@@ -241,4 +241,90 @@ check('nativeClient.read: adapts raw engine chunks/next to output/cursor', async
   assert.equal(res.status, 'running');
 });
 
+check('nativeClient.forAgent: forwards agentId, newline, start defaults, close.closed, and filters list', async () => {
+  const { NativeTerminalClient } = await import('../src/services/terminal/nativeClient');
+  const seen: Array<{ method: string; params: Record<string, unknown> }> = [];
+  const base = new NativeTerminalClient({
+    call: async (method: string, paramsJson: string | null) => {
+      const req = paramsJson ? JSON.parse(paramsJson) : { operationId: 'local', params: {} };
+      seen.push({ method, params: req.params ?? {} });
+      if (method === 'session.start') {
+        return JSON.stringify({
+          operationId: req.operationId,
+          ok: true,
+          result: { sessionId: 's2', cursor: 1, status: 'running' },
+        });
+      }
+      if (method === 'session.input') {
+        return JSON.stringify({
+          operationId: req.operationId,
+          ok: true,
+          result: { sessionId: 's2', cursor: 2, status: 'running' },
+        });
+      }
+      if (method === 'session.list') {
+        return JSON.stringify({
+          operationId: 'local',
+          ok: true,
+          result: [
+            { sessionId: 's1', owner: { kind: 'user' }, mode: 'interactive', status: 'running', control: 'user', cwd: '/home/smar' },
+            { sessionId: 's2', owner: { kind: 'agent', agentId: 'builder' }, mode: 'command', status: 'running', control: 'agent', cwd: '/home/smar' },
+            { sessionId: 's3', owner: { kind: 'agent', agentId: 'other' }, mode: 'command', status: 'exited', control: 'agent', cwd: '/home/smar' },
+          ],
+        });
+      }
+      if (method === 'session.close') {
+        return JSON.stringify({
+          operationId: req.operationId,
+          ok: true,
+          result: { sessionId: 's2', cursor: 2, status: 'closed' },
+        });
+      }
+      if (method === 'session.wait') {
+        return JSON.stringify({
+          operationId: req.operationId,
+          ok: true,
+          result: { sessionId: 's2', status: 'exited', exitCode: 0, timedOut: false },
+        });
+      }
+      if (method === 'session.read') {
+        return JSON.stringify({
+          operationId: req.operationId,
+          ok: true,
+          result: { sessionId: 's2', output: 'Linux\n', cursor: 2, status: 'exited', control: 'agent', exitCode: 0 },
+        });
+      }
+      throw new Error(`unexpected method ${method}`);
+    },
+  } as any);
+
+  const scoped = base.forAgent('builder');
+  const started = await scoped.start({ command: 'uname -a', mode: 'command' });
+  assert.equal(started.mode, 'command');
+  assert.equal(started.output, '');
+  assert.equal(seen[0].params.agentId, 'builder');
+
+  const waitedRead = await scoped.read({ session_id: 's2', cursor: 1, wait_ms: 3000 });
+  assert.equal(seen[1].method, 'session.wait');
+  assert.equal(seen[1].params.agentId, 'builder');
+  assert.equal(seen[1].params.timeout_ms, 3000);
+  assert.equal(seen[1].params.cursor, 1);
+  assert.equal(seen[2].method, 'session.read');
+  assert.equal(waitedRead.output, 'Linux\n');
+
+  await scoped.input({ session_id: 's2', text: 'echo hi', newline: true });
+  assert.equal(seen[3].params.agentId, 'builder');
+  assert.equal(seen[3].params.text, 'echo hi\n');
+
+  const listed = await scoped.list();
+  assert.deepEqual(
+    listed.sessions.map((s) => s.sessionId),
+    ['s2'],
+  );
+
+  const closed = await scoped.close({ session_id: 's2' });
+  assert.equal(closed.closed, true);
+  assert.equal(seen[5].params.agentId, 'builder');
+});
+
 console.log(`\nterminal protocol: ${checks} checks passed`);

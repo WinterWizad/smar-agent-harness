@@ -63,6 +63,8 @@ export interface DismissResult {
 }
 
 export interface TerminalClient {
+  /** Return a view of this client scoped to one agent's sessions. */
+  forAgent?(agentId: string): TerminalClient;
   start(args: StartArgs): Promise<StartResult>;
   read(args: ReadArgs): Promise<ReadResult>;
   wait(args: WaitArgs): Promise<WaitResult>;

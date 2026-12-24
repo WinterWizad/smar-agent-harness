@@ -356,15 +356,20 @@ class EngineSupervisor(
 
   private fun start(params: JsonObject): JsonElement {
     val commandElement = params.get("command")
-    val command = if (commandElement != null && commandElement.isJsonArray) {
-      commandElement.asJsonArray.map {
-        if (!it.isJsonPrimitive || !it.asJsonPrimitive.isString) {
-          throw CallException(ErrorCode.FAILED, "command must be an array of strings.")
+    val command = when {
+      commandElement != null && commandElement.isJsonArray -> {
+        commandElement.asJsonArray.map {
+          if (!it.isJsonPrimitive || !it.asJsonPrimitive.isString) {
+            throw CallException(ErrorCode.FAILED, "command must be an array of strings.")
+          }
+          it.asString
         }
-        it.asString
       }
-    } else {
-      emptyList()
+      commandElement != null && commandElement.isJsonPrimitive && commandElement.asJsonPrimitive.isString -> {
+        val raw = commandElement.asString.trim()
+        if (raw.isEmpty()) emptyList() else listOf("/bin/bash", "-lc", raw)
+      }
+      else -> emptyList()
     }
     val input = StartInput(
       command = command,
@@ -380,6 +385,7 @@ class EngineSupervisor(
         audit("session.start", "Started ${input.mode.name} session ${outcome.sessionId}", outcome.sessionId)
         JsonObject().apply {
           addProperty("sessionId", outcome.sessionId)
+          addProperty("mode", input.mode.name)
           addProperty("cursor", outcome.cursor)
           addProperty("status", outcome.status.name)
         }
@@ -431,7 +437,10 @@ class EngineSupervisor(
   private fun input(params: JsonObject): JsonElement {
     val sessionId = params.string("session_id")
       ?: throw CallException(ErrorCode.NOT_FOUND, "session_id is required.")
-    return action(sessions.input(sessionId, params.string("text") ?: "", params.string("agentId")))
+    val rawText = params.string("text") ?: ""
+    val newline = params.get("newline")?.takeIf { it.isJsonPrimitive && it.asJsonPrimitive.isBoolean }?.asBoolean == true
+    val text = if (newline && !rawText.endsWith("\n") && !rawText.endsWith("\r")) "$rawText\n" else rawText
+    return action(sessions.input(sessionId, text, params.string("agentId")))
   }
 
   private fun signal(params: JsonObject, interrupt: Boolean): JsonElement {
@@ -456,6 +465,7 @@ class EngineSupervisor(
       ?: throw CallException(ErrorCode.NOT_FOUND, "session_id is required.")
     val result = action(sessions.close(sessionId, params.string("agentId")))
     if (result is JsonObject) {
+      result.addProperty("closed", true)
       audit("session.close", "Closed session $sessionId", sessionId)
       emit("session", JsonObject().apply {
         addProperty("sessionId", sessionId)

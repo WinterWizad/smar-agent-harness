@@ -615,4 +615,50 @@ class EngineSupervisorTest {
     val acked = json(supervisor.dispatch("bridge.ackOutbox", request("op-3", """{"importIds":["a","b"]}""")))
     assertEquals(2, acked.getAsJsonObject("result").get("acked").asInt)
   }
+
+  @Test
+  fun `agent string command, newline input, scoped list, and close response`() {
+    val pty = FakePty(mutableListOf("ok\n".toByteArray()))
+    val supervisor = EngineSupervisor({ pty })
+
+    // 1. User session (no agentId) + Agent session with string command
+    supervisor.dispatch("session.start", request("op-u", """{"mode":"interactive"}"""))
+    val agentStart = json(
+      supervisor.dispatch(
+        "session.start",
+        request("op-a", """{"command":"uname -a","mode":"command","agentId":"builder"}"""),
+      ),
+    )
+    assertEquals(true, agentStart.get("ok").asBoolean)
+    val startResult = agentStart.getAsJsonObject("result")
+    assertEquals("s2", startResult.get("sessionId").asString)
+    assertEquals("command", startResult.get("mode").asString)
+
+    // 2. Interactive session with newline: true appends '\n'
+    supervisor.dispatch(
+      "session.start",
+      request("op-i", """{"mode":"interactive","agentId":"builder"}"""),
+    )
+    val typed = json(
+      supervisor.dispatch(
+        "session.input",
+        request("op-in", """{"session_id":"s3","text":"echo hi","newline":true,"agentId":"builder"}"""),
+      ),
+    )
+    assertEquals(true, typed.get("ok").asBoolean)
+    assertTrue(pty.written.last().endsWith("\n"))
+
+    // 3. List with agentId returns only that agent's sessions
+    val listed = json(supervisor.dispatch("session.list", request("op-l", """{"agentId":"builder"}""")))
+    val sessions = listed.getAsJsonArray("result")
+    assertEquals(2, sessions.size())
+    assertTrue(sessions.all { it.asJsonObject.getAsJsonObject("owner").get("agentId").asString == "builder" })
+
+    // 4. Close includes closed=true
+    val closed = json(
+      supervisor.dispatch("session.close", request("op-c", """{"session_id":"s3","agentId":"builder"}""")),
+    )
+    assertEquals(true, closed.get("ok").asBoolean)
+    assertEquals(true, closed.getAsJsonObject("result").get("closed").asBoolean)
+  }
 }

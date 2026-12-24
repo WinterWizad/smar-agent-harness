@@ -1575,10 +1575,13 @@ export function createToolRunner(params: {
         }
         case 'terminal_list': {
           const result = await terminal.list();
-          if (!result.sessions.length) {
+          const owned = result.sessions.filter(
+            (item) => item.owner.kind === 'agent' && item.owner.agentId === agent.id,
+          );
+          if (!owned.length) {
             return { content: 'No terminal sessions you own.', step: { name, label: 'Listed 0 sessions', ok: true } };
           }
-          const lines = result.sessions.map(
+          const lines = owned.map(
             (item) =>
               `${item.sessionId} — ${item.owner.kind === 'user' ? 'user' : item.owner.agentId}; ${item.mode}; ${item.status}; cwd ${item.cwd}${item.label ? `; ${item.label}` : ''}${item.control === 'user' ? '; user in control' : ''}`,
           );
