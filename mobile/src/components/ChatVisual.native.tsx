@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { View, StyleSheet, Text, Pressable } from 'react-native';
 import WebView from 'react-native-webview';
+import { useTheme } from '../theme';
 const RNWebView = WebView as any;
 
 export interface ChatVisualProps {
@@ -23,6 +24,7 @@ import { forwardRef, useImperativeHandle } from 'react';
 
 export const ChatVisual = forwardRef<any, ChatVisualProps>(function ChatVisual(props, ref) {
   const { visualId, title, document, height = 240, busy, ack, onMessage, onHeight, onReady, onTimeout, onReload } = props;
+  const { colors } = useTheme();
   const webRef = useRef<WebView>(null);
   const [timedOut, setTimedOut] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -88,13 +90,13 @@ export const ChatVisual = forwardRef<any, ChatVisualProps>(function ChatVisual(p
 
   if (timedOut) {
     return (
-      <View style={[styles.card, { height }]}>
-        <Text style={styles.label}>Generated visual</Text>
-        <Text style={styles.title}>{title}</Text>
-        <Text style={styles.fallback}>Visual did not load.</Text>
+      <View style={[styles.card, { height, backgroundColor: colors.soft, borderColor: colors.line }]}>
+        <Text style={[styles.label, { color: colors.muted }]}>Generated visual</Text>
+        <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
+        <Text style={[styles.fallback, { color: colors.muted }]}>Visual did not load.</Text>
         {onReload && (
           <Pressable onPress={onReload} style={styles.reload}>
-            <Text style={styles.reloadText}>Reload visual</Text>
+            <Text style={[styles.reloadText, { color: colors.accent }]}>Reload visual</Text>
           </Pressable>
         )}
       </View>
@@ -102,10 +104,10 @@ export const ChatVisual = forwardRef<any, ChatVisualProps>(function ChatVisual(p
   }
 
   return (
-    <View style={[styles.card, busy && styles.busy]}>
-      <View style={styles.header}>
-        <Text style={styles.label}>Generated visual</Text>
-        <Text style={styles.title} numberOfLines={1}>{title}</Text>
+    <View style={[styles.card, { backgroundColor: colors.canvas, borderColor: colors.line }, busy && styles.busy]}>
+      <View style={[styles.header, { backgroundColor: colors.soft, borderBottomColor: colors.line }]}>
+        <Text style={[styles.label, { color: colors.muted }]}>Generated visual</Text>
+        <Text style={[styles.title, { color: colors.text }]} numberOfLines={1}>{title}</Text>
       </View>
       <RNWebView
         ref={webRef}
@@ -132,13 +134,13 @@ export const ChatVisual = forwardRef<any, ChatVisualProps>(function ChatVisual(p
 (ChatVisual as any).displayName = 'ChatVisual';
 
 const styles = StyleSheet.create({
-  card: { width: '100%', borderRadius: 12, overflow: 'hidden', backgroundColor: '#fff', marginVertical: 8 },
-  header: { paddingHorizontal: 10, paddingTop: 8, paddingBottom: 4 },
-  label: { fontSize: 11, color: '#6b7280', textTransform: 'uppercase' },
-  title: { fontSize: 13, fontWeight: '600', color: '#111' },
+  card: { width: '100%', borderRadius: 12, overflow: 'hidden', borderWidth: StyleSheet.hairlineWidth, marginVertical: 8 },
+  header: { paddingHorizontal: 10, paddingTop: 8, paddingBottom: 6, borderBottomWidth: StyleSheet.hairlineWidth },
+  label: { fontSize: 11, textTransform: 'uppercase' },
+  title: { fontSize: 13, fontWeight: '600' },
   busy: { opacity: 0.6 },
   overlay: { ...StyleSheet.absoluteFill, backgroundColor: 'rgba(0,0,0,0.25)' },
-  fallback: { padding: 12, color: '#6b7280' },
+  fallback: { padding: 12 },
   reload: { padding: 12 },
-  reloadText: { color: '#2563eb' },
+  reloadText: { fontWeight: '600' },
 });

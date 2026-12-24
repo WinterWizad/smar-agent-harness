@@ -65,18 +65,29 @@ export function HiddenVisualProbe({ probe, onResult }: HiddenVisualProbeProps): 
 
   useEffect(() => {
     if (!probe) return;
+    const probeId = probe.id;
     settledRef.current = null;
     timerRef.current = setTimeout(() => {
-      if (settledRef.current === probe.id) return;
-      settledRef.current = probe.id;
+      if (settledRef.current === probeId) return;
+      settledRef.current = probeId;
       onResult({
-        id: probe.id,
+        id: probeId,
         ok: false,
         errors: ['Visual timed out during off-screen WebView render check.'],
       });
-    }, 2800);
+    }, 4000);
     return () => {
       if (timerRef.current) clearTimeout(timerRef.current);
+      // If the probe is swapped or the host unmounts before this WebView
+      // reports, settle the old probe so the awaiting turn cannot hang.
+      if (settledRef.current !== probeId) {
+        settledRef.current = probeId;
+        onResult({
+          id: probeId,
+          ok: false,
+          errors: ['Visual render check was interrupted.'],
+        });
+      }
     };
   }, [probe?.id]);
 

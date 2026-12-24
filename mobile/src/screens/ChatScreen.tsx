@@ -102,6 +102,7 @@ import { VisualCard } from '../components/VisualCard';
 import { VisualActionValidator } from '../visual/validateAction';
 import { parseVisualSegments } from '../visual/uiBlocks';
 import { groupToolSteps, toolGroupLines } from '../lib/toolLog';
+import { plainToolStep, summarizeToolWork } from '../lib/toolCopy';
 import type { Attachment, Draft, Message, WorkspaceFile } from '../types';
 import type { RootStackParamList } from '../navigation';
 import {
@@ -133,42 +134,6 @@ const QUICK: Record<string, string[]> = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** Plain-language summary of a single tool step for the everyday Chat view. */
-function plainToolStep(raw: string): string {
-  const cleaned = raw
-    .replace(/^[·×•]\s*/, '')
-    .replace(/\s*×\d+$/, '')
-    .replace(/\bmcp__\w+__/gi, '')
-    .trim();
-  if (!cleaned) return 'Used a tool';
-  const lower = cleaned.toLowerCase();
-  if (lower.includes('web') || lower.includes('search') || lower.includes('exa')) {
-    return 'Searched the web';
-  }
-  if (lower.includes('browser')) {
-    return 'Used the browser';
-  }
-  if (lower.includes('context') || lower.includes('memory')) {
-    const match = cleaned.match(/([A-Za-z0-9_-]+)'s context/i);
-    if (match) return `Read ${match[1]}'s context`;
-    return cleaned.replace(/^read\b/i, 'Read');
-  }
-  if (lower.startsWith('read ') || lower.startsWith('list ') || lower.startsWith('view ')) {
-    return `Looked at ${cleaned.replace(/^(read|list|view)\s+/i, '')}`;
-  }
-  return cleaned;
-}
-
-function summarizeToolWork(items: string[], stepCount: number): string {
-  const countLabel = `${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`;
-  if (!items.length) return `Worked with tools · ${countLabel}`;
-  const first = plainToolStep(items[0]).replace(/^(Looked at|Read|Searched the web|Used the browser)\s*/i, '').trim();
-  if (items.length === 1 && first) {
-    return `Worked with ${first} · ${countLabel}`;
-  }
-  return `Worked with ${items.length} items · ${countLabel}`;
-}
-
 function isHelperWorkFile(file: WorkspaceFile): boolean {
   const p = filePath(file);
   return /^tool-output\//i.test(p) || /-\d{10,}\.md$/i.test(file.name);
@@ -195,7 +160,20 @@ export default function ChatScreen() {
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [expandedVisual, setExpandedVisual] = useState<{ visualId: string; title: string } | null>(null);
   const [visualProbe, setVisualProbe] = useState<VisualProbeRequest | null>(null);
-  const probeResolverRef = useRef<((res: VisualProbeResult) => void) | null>(null);
+  // One pending resolver per probe id: overlapping probes never overwrite or
+  // clear each other, and every probe is bounded by its own watchdog timer.
+  const probeResolversRef = useRef<
+    Map<string, { resolve: (res: VisualProbeResult) => void; timer: ReturnType<typeof setTimeout> }>
+  >(new Map());
+  const cancelPendingProbes = useCallback((reason = 'Visual check cancelled.') => {
+    const pending = probeResolversRef.current;
+    probeResolversRef.current = new Map();
+    pending.forEach((entry, id) => {
+      clearTimeout(entry.timer);
+      entry.resolve({ id, ok: false, errors: [reason] });
+    });
+    setVisualProbe(null);
+  }, []);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toolSteps, setToolSteps] = useState<ToolStep[]>([]);
@@ -249,7 +227,32 @@ export default function ChatScreen() {
     error: string;
   } | null>(null);
   const autoRetryRef = useRef(0);
+  // Monotonic turn identity: switching chat/session (or starting a new turn)
+  // invalidates any older in-flight turn so its UI updates are ignored.
+  const turnSeqRef = useRef(0);
   const [renaming, setRenaming] = useState<{ id: string; title: string } | null>(null);
+
+  // Switches the chat into a clean turn context: any in-flight turn from the
+  // previous chat is invalidated and aborted, pending visual probes settle, and
+  // the UI state resets so no stale "Replying." banner or steps can stick.
+  const resetTurnContext = useCallback(
+    (reason = 'Visual check cancelled.') => {
+      turnSeqRef.current += 1;
+      abortRef.current?.abort();
+      abortRef.current = null;
+      cancelPendingProbes(reason);
+      sendingRef.current = false;
+      setSending(false);
+      toolStepsRef.current = [];
+      setToolSteps([]);
+      setError(null);
+      setAttachments([]);
+      retryRef.current = null;
+      autoRetryRef.current = 0;
+      setExpandedVisual(null);
+    },
+    [cancelPendingProbes],
+  );
 
   const sessionId = activeSessionId(state, agentId);
   const messages = sessionMessages(state, agentId);
@@ -291,6 +294,27 @@ export default function ChatScreen() {
       void sendRef.current?.(undefined, { retry: true, auto: true });
     }, 15000);
     return () => clearInterval(timer);
+  }, []);
+
+  // Switching helpers or sessions is a new turn context: abort any in-flight
+  // turn from the previous chat and clear its UI state immediately so the new
+  // chat cannot show a stuck "Replying..." banner or stale steps. Unmounting
+  // aborts as well.
+  useEffect(() => {
+    resetTurnContext('Switched chats.');
+  }, [agentId, sessionId, resetTurnContext]);
+
+  useEffect(() => {
+    return () => {
+      turnSeqRef.current += 1;
+      abortRef.current?.abort();
+      const pending = probeResolversRef.current;
+      probeResolversRef.current = new Map();
+      pending.forEach((entry, id) => {
+        clearTimeout(entry.timer);
+        entry.resolve({ id, ok: false, errors: ['Leaving the chat.'] });
+      });
+    };
   }, []);
 
   // Reopening a chat or the app must not lose the Retry action: rebuild the
@@ -375,8 +399,62 @@ export default function ChatScreen() {
     [agent, agentId, apiKeys, configured, sessionId, state, update],
   );
 
-  // Below every hook: an early return above useCallback would change hook
-  // order if the agent is deleted while this chat is open.
+  // Browser panel snapshot and private-origin confirmation.
+  const [browserSnap, setBrowserSnap] = useState<BrowserStoreSnapshot>(() => browserStore.getSnapshot());
+
+  useEffect(() => {
+    const unsub = browserStore.subscribe(() => setBrowserSnap(browserStore.getSnapshot()));
+    browserStore.setResumeHandler(() => {
+      if (!sendingRef.current) {
+        void sendRef.current?.("I've given control back - continue");
+      }
+    });
+    return () => {
+      unsub();
+      browserStore.setResumeHandler(null);
+    };
+  }, []);
+
+  const confirmPrivateOrigin = useCallback((origin: string): Promise<boolean> => {
+    if (browserStore.confirmedOrigins.has(origin)) return Promise.resolve(true);
+    return new Promise((resolve) => {
+      Alert.alert('Open a local address?', `Allow the helper to open ${origin} in the in-app browser?`, [
+        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
+        {
+          text: 'Open',
+          onPress: () => {
+            browserStore.confirmedOrigins.add(origin);
+            resolve(true);
+          },
+        },
+      ]);
+    });
+  }, []);
+
+  // Visual action validator and scroll/viewport tracking used by the message list.
+  const validatorRef = useRef<VisualActionValidator | null>(null);
+  if (!validatorRef.current) {
+    validatorRef.current = new VisualActionValidator();
+  }
+  useEffect(() => {
+    validatorRef.current?.reset();
+  }, [agentId, sessionId]);
+
+  const [scrollViewport, setScrollViewport] = useState({ y: 0, height: 0 });
+  const messageYRef = useRef<Record<string, number>>({});
+  const visualYRef = useRef<Record<string, number>>({});
+
+  useEffect(() => {
+    if (!expandedVisual || Platform.OS === 'web') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setExpandedVisual(null);
+      return true;
+    });
+    return () => sub.remove();
+  }, [expandedVisual]);
+
+  // Below every hook: an early return above any hook would change hook order
+  // if the agent is deleted while this chat is open (issue 34).
   if (!agent) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.canvas, alignItems: 'center', justifyContent: 'center' }}>
@@ -423,6 +501,10 @@ export default function ChatScreen() {
       showToast('Photos are off for this helper (Photo input). Edit the helper plan to turn them on.');
       return;
     }
+    // Per-turn identity: if the chat/session changes or a draft is approved
+    // mid-turn, this turn becomes stale and must not touch shared UI state.
+    const turnId = ++turnSeqRef.current;
+    const isStale = () => turnSeqRef.current !== turnId;
     sendingRef.current = true;
     if (!retrying) setInput('');
     // Attachments stay in the composer until the reply succeeds, so a failed
@@ -535,6 +617,13 @@ export default function ChatScreen() {
     if (needsCompaction(history, overhead, modelContextWindow, measured, state.settings.maxTokens)) {
       history = await compactSession(history);
     }
+    if (isStale()) {
+      setPlaceholder((message) => {
+        message.text = '';
+        message.status = 'stopped';
+      });
+      return;
+    }
 
     // Kept outside the try so the finally block can persist whatever the
     // tools changed even when the turn is stopped or the provider errors.
@@ -544,11 +633,14 @@ export default function ChatScreen() {
     let traceText = '';
     let toolExchanges: Message['toolMessages'] = [];
     let reasoningState: { details?: unknown[]; opaque?: string } | undefined;
+    let turnSteps: ToolStep[] = [];
+    let turnController: AbortController | null = null;
 
     try {
       if (configured) {
         working = JSON.parse(JSON.stringify(state)) as typeof state;
         const controller = new AbortController();
+        turnController = controller;
         abortRef.current = controller;
         let draftedThisTurn = 0;
         let autoOpenedBrowser = false;
@@ -788,11 +880,27 @@ export default function ChatScreen() {
         const runVisualProbe = (doc: string): Promise<VisualProbeResult> => {
           const id = uid('probe');
           return new Promise((resolve) => {
-            probeResolverRef.current = resolve;
+            // Per-probe resolver map + own watchdog: overlapping probes never
+            // clobber each other and a lost WebView message cannot hang a turn.
+            const timer = setTimeout(() => {
+              const entry = probeResolversRef.current.get(id);
+              if (!entry) return;
+              probeResolversRef.current.delete(id);
+              setVisualProbe((curr) => (curr?.id === id ? null : curr));
+              entry.resolve({ id, ok: false, errors: ['Visual render check timed out.'] });
+            }, 5000);
+            probeResolversRef.current.set(id, { resolve, timer });
             setVisualProbe({ id, document: doc });
           });
         };
 
+        const ensureActive = () => {
+          if (controller.signal.aborted) {
+            const stopped = new Error('Stopped');
+            stopped.name = 'AbortError';
+            throw stopped;
+          }
+        };
         const preTrigger = shouldVerifyTurn({
           userText: text,
           visualReplies: state.settings.visualReplies,
@@ -809,6 +917,8 @@ export default function ChatScreen() {
             agent,
             messages: buildCriteriaPrompt(text, preTrigger.expectVisual),
             maxTokens: 450,
+            signal: controller.signal,
+            timeoutMs: 15_000,
           })
             .then(parseCriteriaResult)
             .catch(() => [] as string[]);
@@ -823,6 +933,8 @@ export default function ChatScreen() {
           visionImages,
           tools: runner,
           onToolSteps: (steps) => {
+            turnSteps = steps;
+            if (isStale()) return;
             if (steps.length > toolStepsRef.current.length) playSound('tick');
             toolStepsRef.current = steps;
             setToolSteps(steps);
@@ -834,6 +946,7 @@ export default function ChatScreen() {
             });
           },
           onNotice: (note) => {
+            if (isStale()) return;
             showToast('Tools were turned off for this turn');
             update((draft) => {
               const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
@@ -848,6 +961,7 @@ export default function ChatScreen() {
             });
           },
           onDelta: (delta) => {
+            if (isStale()) return;
             streamed += delta;
             if (preTrigger.verify) {
               setPlaceholder((message) => {
@@ -879,6 +993,7 @@ export default function ChatScreen() {
             reasoningState = reasoning;
           },
           onUsage: (usage) => {
+            if (isStale()) return;
             usageRef.current = {
               sessionId,
               provider: state.settings.provider,
@@ -913,14 +1028,27 @@ export default function ChatScreen() {
               agent,
               messages: buildCriteriaPrompt(text, postTrigger.expectVisual),
               maxTokens: 450,
+              signal: controller.signal,
+              timeoutMs: 15_000,
             })
               .then(parseCriteriaResult)
               .catch(() => [] as string[])
           );
+          ensureActive();
 
           const MAX_REPAIRS = 2;
+          const verifyStarted = Date.now();
           for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
-            if (controller.signal.aborted) break;
+            ensureActive();
+            if (Date.now() - verifyStarted > 80_000) {
+              verificationMeta = {
+                passed: false,
+                warnings: ['Verification timed out.'],
+                criteriaCount: criteria.length,
+                repairAttempts: attempt,
+              };
+              break;
+            }
             const norm = normalizeVisualResponse(candidateText, postTrigger.expectVisual);
             candidateText = norm.normalizedText;
 
@@ -938,6 +1066,7 @@ export default function ChatScreen() {
                   source: vis.source,
                 });
                 const probeRes = await runVisualProbe(probeDoc);
+                ensureActive();
                 if (!probeRes.ok) {
                   for (const err of probeRes.errors) {
                     allFailures.push(`Visual "${vis.title}": ${err}`);
@@ -953,7 +1082,10 @@ export default function ChatScreen() {
                 agent,
                 messages: buildEvaluationPrompt(text, candidateText, criteria, traceText),
                 maxTokens: 450,
+                signal: controller.signal,
+                timeoutMs: 15_000,
               }).catch(() => '');
+              ensureActive();
               const evalRes = parseEvaluationResult(evalRaw);
               if (!evalRes.passed) {
                 allFailures.push(...evalRes.failed);
@@ -981,7 +1113,10 @@ export default function ChatScreen() {
                 }),
                 maxTokens: Math.min(state.settings.maxTokens || 4096, 4096),
                 useMainModel: true,
+                signal: controller.signal,
+                timeoutMs: 20_000,
               }).catch(() => '');
+              ensureActive();
               if (repaired.trim()) {
                 candidateText = repaired.trim();
                 continue;
@@ -1275,7 +1410,15 @@ export default function ChatScreen() {
           item.status = 'stopped';
           item.error = undefined;
         });
-        retryRef.current = null;
+        if (!isStale()) retryRef.current = null;
+      } else if (isStale()) {
+        // The chat/turn context changed mid-flight: settle the old bubble
+        // without arming retries or touching the new chat's state.
+        setPlaceholder((item) => {
+          item.text = partial.replace(/```smar-ui[\s\S]*$/i, '').trim();
+          item.status = 'stopped';
+          item.error = undefined;
+        });
       } else {
         // Keep partial text, but mark the turn as failed. Never persist partial
         // HTML from an unclosed visual fence.
@@ -1307,8 +1450,8 @@ export default function ChatScreen() {
         persistToolWrites(working.files, working.agents, working.mcpServers, working.scheduledJobs, working.reminders);
         persistedWorking = true;
       }
-      if (toolStepsRef.current.length) {
-        const steps = toolStepsRef.current;
+      if (turnSteps.length) {
+        const steps = turnSteps;
         // The card shows one line per tool with a count; the full log stays
         // behind a tap instead of flooding the chat.
         const groups = groupToolSteps(steps);
@@ -1343,43 +1486,17 @@ export default function ChatScreen() {
           });
         });
       }
-      abortRef.current = null;
-      sendingRef.current = false;
-      setSending(false);
-      scrollToEnd();
+      if (!isStale()) {
+        abortRef.current = null;
+        sendingRef.current = false;
+        setSending(false);
+        scrollToEnd();
+      } else if (abortRef.current === turnController) {
+        abortRef.current = null;
+      }
     }
   };
   sendRef.current = send;
-  const [browserSnap, setBrowserSnap] = useState<BrowserStoreSnapshot>(() => browserStore.getSnapshot());
-
-  useEffect(() => {
-    const unsub = browserStore.subscribe(() => setBrowserSnap(browserStore.getSnapshot()));
-    browserStore.setResumeHandler(() => {
-      if (!sendingRef.current) {
-        void sendRef.current?.("I've given control back - continue");
-      }
-    });
-    return () => {
-      unsub();
-      browserStore.setResumeHandler(null);
-    };
-  }, []);
-
-  const confirmPrivateOrigin = useCallback((origin: string): Promise<boolean> => {
-    if (browserStore.confirmedOrigins.has(origin)) return Promise.resolve(true);
-    return new Promise((resolve) => {
-      Alert.alert('Open a local address?', `Allow the helper to open ${origin} in the in-app browser?`, [
-        { text: 'Cancel', style: 'cancel', onPress: () => resolve(false) },
-        {
-          text: 'Open',
-          onPress: () => {
-            browserStore.confirmedOrigins.add(origin);
-            resolve(true);
-          },
-        },
-      ]);
-    });
-  }, []);
 
   const takePhoto = async () => {
     const permission = await ImagePicker.requestCameraPermissionsAsync();
@@ -1480,6 +1597,9 @@ export default function ChatScreen() {
   const attachMenu = () => setSheet('attach');
 
   const approveDraft = (draft: Draft) => {
+    // Approving opens another helper's chat. The screen may be reused with the
+    // same route params, so explicitly close out the current turn (issue 32).
+    resetTurnContext('Plan approved.');
     if (draft.status === 'approved' && draft.agentId) {
       setSheet(null);
       navigation.navigate('Chat', { agentId: draft.agentId });
@@ -1609,6 +1729,7 @@ export default function ChatScreen() {
     autoRetryRef.current = 0;
     retryRef.current = null;
     abortRef.current?.abort();
+    cancelPendingProbes('Stopped.');
   };
 
   const confirmClipboardCard = async (message: Message) => {
@@ -1773,17 +1894,6 @@ export default function ChatScreen() {
     ]);
   };
 
-  const validatorRef = useRef<VisualActionValidator | null>(null);
-  if (!validatorRef.current) {
-    validatorRef.current = new VisualActionValidator();
-  }
-  useEffect(() => {
-    validatorRef.current?.reset();
-  }, [agentId, sessionId]);
-
-  const [scrollViewport, setScrollViewport] = useState({ y: 0, height: 0 });
-  const messageYRef = useRef<Record<string, number>>({});
-  const visualYRef = useRef<Record<string, number>>({});
   const isVisualVisible = (messageId: string, visualId: string, h = 240): boolean => {
     if (scrollViewport.height <= 0) return false;
     const msgY = messageYRef.current[messageId];
@@ -1829,15 +1939,6 @@ export default function ChatScreen() {
 
   const activeSession = sessions.find((item) => item.id === sessionId);
 
-  useEffect(() => {
-    if (!expandedVisual || Platform.OS === 'web') return;
-    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
-      setExpandedVisual(null);
-      return true;
-    });
-    return () => sub.remove();
-  }, [expandedVisual]);
-
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvas }}>
       <KeyboardAvoidingView
@@ -1862,6 +1963,9 @@ export default function ChatScreen() {
               {sending ? 'Replying…' : activeSession?.title ?? agent.role}
             </Text>
           </Pressable>
+          {sending ? (
+            <IconButton icon="stop-circle-outline" label="Stop the turn" onPress={stopTurn} color={colors.accent} />
+          ) : null}
           <IconButton icon="ellipsis-horizontal" label="Helper menu" onPress={() => setSheet('agent')} />
         </View>
       </View>
@@ -2943,9 +3047,11 @@ export default function ChatScreen() {
         probe={visualProbe}
         onResult={(res) => {
           setVisualProbe((curr) => (curr?.id === res.id ? null : curr));
-          const resolver = probeResolverRef.current;
-          probeResolverRef.current = null;
-          resolver?.(res);
+          const entry = probeResolversRef.current.get(res.id);
+          if (!entry) return;
+          probeResolversRef.current.delete(res.id);
+          clearTimeout(entry.timer);
+          entry.resolve(res);
         }}
       />
       </KeyboardAvoidingView>

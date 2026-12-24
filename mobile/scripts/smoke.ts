@@ -7974,7 +7974,117 @@ async function main() {
     console.log('VISUAL UPGRADES CHECKS OK');
   }
 
-  console.log('SMOKE OK —', {
+  // ---- Tool copy, execution-side gates, and dark-theme visual readability ----
+  {
+    const { plainToolStep, summarizeToolWork } = await import('../src/lib/toolCopy');
+    assert.equal(plainToolStep('Drafted Sprout'), 'Planned a helper');
+    assert.equal(plainToolStep('Updated scout/chart.md'), 'Updated a file');
+    assert.equal(plainToolStep('Updated Sprout'), 'Updated a helper');
+    assert.equal(plainToolStep('USER_IN_CONTROL'), 'Paused: you were in control');
+    assert.equal(plainToolStep('Some unfamiliar label'), 'Used a tool');
+    assert.ok(!summarizeToolWork(['Updated scout/chart.md'], 1).includes('scout/'));
+    assert.ok(summarizeToolWork(['Drafted Sprout'], 2).startsWith('Planned a helper'));
+
+    // Issue 30: execution-side gate even when definitions/calls are stale.
+    const gateState = createSeedState();
+    const builder = gateState.agents.find((item) => item.id === 'builder')!;
+    const other = gateState.agents.find((item) => item.id !== 'builder' && item.id !== 'senku')!;
+    let terminalCalls = 0;
+    const gateTerminal: any = {
+      list: async () => {
+        terminalCalls += 1;
+        return { sessions: [] };
+      },
+    };
+    const offState = {
+      ...gateState,
+      settings: { ...gateState.settings, terminalEnabled: false },
+    };
+    const offRunner = createToolRunner({
+      state: offState,
+      agent: builder,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      terminal: gateTerminal,
+    });
+    assert.equal(offRunner.definitions.some((d) => d.function.name.startsWith('terminal_')), false);
+    const blockedOff = await offRunner.run({ id: 'g1', name: 'terminal_list', arguments: '{}' });
+    assert.equal(blockedOff.step.ok, false);
+    assert.match(blockedOff.content, /on-device computer is turned off/i);
+    assert.equal(terminalCalls, 0, 'terminal off never reaches the engine');
+
+    const noAccessRunner = createToolRunner({
+      state: gateState,
+      agent: other,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      terminal: gateTerminal,
+    });
+    assert.equal(noAccessRunner.definitions.some((d) => d.function.name.startsWith('terminal_')), false);
+    const blockedAccess = await noAccessRunner.run({ id: 'g2', name: 'terminal_list', arguments: '{}' });
+    assert.equal(blockedAccess.step.ok, false);
+    assert.match(blockedAccess.content, /does not have shell access/i);
+    assert.equal(terminalCalls, 0, 'no-access terminal call never reaches the engine');
+
+    let browserCalls = 0;
+    const gateBrowser: any = {
+      open: async () => {
+        browserCalls += 1;
+        return { generation: 1, url: 'https://example.com', note: 'Opened' };
+      },
+    };
+    const browserOffState = createSeedState();
+    browserOffState.settings.terminalBrowserAutomation = false;
+    const browserOffRunner = createToolRunner({
+      state: browserOffState,
+      agent: browserOffState.agents.find((item) => item.id === 'builder')!,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      browser: gateBrowser,
+    });
+    assert.equal(browserOffRunner.definitions.some((d) => d.function.name.startsWith('browser_')), false);
+    const blockedBrowser = await browserOffRunner.run({
+      id: 'g3',
+      name: 'browser_open',
+      arguments: JSON.stringify({ url: 'https://example.com' }),
+    });
+    assert.equal(blockedBrowser.step.ok, false);
+    assert.match(blockedBrowser.content, /Browser automation is turned off/i);
+    assert.equal(browserCalls, 0, 'browser automation off never opens a page');
+
+    // Issue 27/36: dark theme remaps dark-on-dark model colors; light theme untouched.
+    const { buildVisualDocument: buildDoc } = await import('../src/visual/visualDocument');
+    const darkDoc = buildDoc({
+      title: 'Sales',
+      visualId: 'v-dark',
+      source:
+        '<div style="background:#ffffff"><svg><rect fill="#1f2937" width="10" height="10"/><text fill="#6b7280">Q1</text></svg></div>',
+      theme: {
+        bg: '#000000',
+        surface: '#1f1f1f',
+        text: '#f5f5f5',
+        muted: '#99a1af',
+        accent: '#e42b0c',
+        line: '#364153',
+      },
+    });
+    assert.ok(!darkDoc.includes('#1f2937'), 'dark bar color remapped in dark theme');
+    assert.ok(!darkDoc.includes('#6b7280'), 'dark label color remapped in dark theme');
+    assert.ok(darkDoc.includes('background:var(--surface)'), 'white source background maps to dark surface');
+    assert.ok(darkDoc.includes('#f5f5f5') && darkDoc.includes('#99a1af'));
+    const lightDoc = buildDoc({
+      title: 'Sales',
+      visualId: 'v-light',
+      source: '<rect fill="#1f2937"/>',
+    });
+    assert.ok(lightDoc.includes('#1f2937'), 'light theme leaves source colors untouched');
+    console.log('TOOL-COPY + GATE + DARK-VISUAL CHECKS OK');
+  }
+
+  console.log('SMOKE OK -', {
     agents: state.agents.length,
     files: state.files.length,
     cleared: removed,

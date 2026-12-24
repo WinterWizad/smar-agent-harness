@@ -62,8 +62,96 @@ export function lintVisualSource(src: string): { ok: boolean; issues: string[] }
   return { ok: issues.length === 0, issues };
 }
 
+function parseCssColor(value: string): [number, number, number] | null {
+  const raw = value.trim().toLowerCase();
+  if (raw === 'white') return [255, 255, 255];
+  if (raw === 'black') return [0, 0, 0];
+  const hex = raw.match(/^#([0-9a-f]{3}|[0-9a-f]{6})(?:[0-9a-f]{2})?$/);
+  if (hex) {
+    let digits = hex[1];
+    if (digits.length === 3) digits = digits.split('').map((c) => c + c).join('');
+    return [
+      parseInt(digits.slice(0, 2), 16),
+      parseInt(digits.slice(2, 4), 16),
+      parseInt(digits.slice(4, 6), 16),
+    ];
+  }
+  const rgb = raw.match(/^rgba?\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*,\s*([0-9.]+)/);
+  if (rgb) return [Number(rgb[1]), Number(rgb[2]), Number(rgb[3])];
+  return null;
+}
+
+function luminance([r, g, b]: [number, number, number]): number {
+  return (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+}
+
+function toHex(value: number): string {
+  return Math.max(0, Math.min(255, Math.round(value))).toString(16).padStart(2, '0');
+}
+
+function themeIsDark(vars: ThemeVars): boolean {
+  const rgb = parseCssColor(vars.bg);
+  return rgb ? luminance(rgb) < 0.5 : false;
+}
+
+/**
+ * Model-generated HTML/SVG usually assumes a light page (e.g. dark slate bars
+ * and grey labels). In the app's dark theme those colours become dark-on-dark.
+ * Remap literal colours in the generated source so every element keeps
+ * contrast against the active theme, without touching layout or logic.
+ */
+function adaptSourceForDarkTheme(source: string, vars: ThemeVars): string {
+  const mapColor = (token: string, isBackground: boolean): string => {
+    const alpha = token.match(/^rgba\([^)]*,\s*([0-9.]+)\s*\)$/i);
+    if (alpha && Number(alpha[1]) < 0.5) return token;
+    const rgb = parseCssColor(token);
+    if (!rgb) return token;
+    const lum = luminance(rgb);
+    const max = Math.max(...rgb) / 255;
+    const min = Math.min(...rgb) / 255;
+    const chroma = max - min;
+    if (lum > 0.78) {
+      // Near-white fills/backgrounds: backgrounds become the dark surface,
+      // light fills/strokes become a readable light neutral.
+      return isBackground ? vars.surface : '#d7dbe2';
+    }
+    if (chroma > 0.14) {
+      // Saturated colours keep their hue but get lightened for a dark canvas.
+      const amount = lum < 0.45 ? 0.62 : 0.35;
+      return `#${toHex(rgb[0] + (255 - rgb[0]) * amount)}${toHex(rgb[1] + (255 - rgb[1]) * amount)}${toHex(rgb[2] + (255 - rgb[2]) * amount)}`;
+    }
+    if (lum < 0.08) return vars.text;
+    if (lum < 0.35) return vars.muted;
+    if (lum < 0.6) return vars.text;
+    return '#d7dbe2';
+  };
+
+  let out = source;
+  // CSS background declarations first so white page/panel backgrounds use the
+  // theme surface rather than becoming a bright card.
+  out = out.replace(
+    /(background(?:-color)?\s*:\s*)(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)|white\b)/g,
+    (match, prefix: string, color: string) => {
+      const rgb = parseCssColor(color);
+      if (rgb && luminance(rgb) > 0.78) return `${prefix}var(--surface)`;
+      return `${prefix}${mapColor(color, true)}`;
+    },
+  );
+  // Every remaining literal colour (SVG attributes, inline styles, CSS rules).
+  out = out.replace(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g, (token) => mapColor(token, false));
+  out = out.replace(
+    /(fill|stroke|color)(\s*[:=]\s*["']?)(white|black)\b/gi,
+    (match, prop: string, sep: string, name: string) =>
+      `${prop}${sep}${mapColor(name, false)}`,
+  );
+  return out;
+}
+
 function themeCss(vars: ThemeVars): string {
-  return `:root{--bg:${vars.bg};--surface:${vars.surface};--text:${vars.text};--muted:${vars.muted};--accent:${vars.accent};--line:${vars.line};}body{margin:0;padding:8px;background:var(--bg);color:var(--text);font-family:system-ui,-apple-system,sans-serif;font-size:14px;}`;
+  const dark = themeIsDark(vars);
+  return `:root{--bg:${vars.bg};--surface:${vars.surface};--text:${vars.text};--muted:${vars.muted};--accent:${vars.accent};--line:${vars.line};}html,body{margin:0;padding:0;background:var(--bg);color:var(--text);color-scheme:${dark ? 'dark' : 'light'};}body{padding:8px;font-family:system-ui,-apple-system,sans-serif;font-size:14px;}${
+    dark ? 'svg text{fill:var(--text);}' : ''
+  }`;
 }
 
 const RUNTIME = `
@@ -228,6 +316,9 @@ export function buildVisualDocument(opts: BuildOptions): string {
       ? bodyMatch[1]
       : safeSource.replace(/<!DOCTYPE[^>]*>/gi, '').replace(/<\/?(?:html|head|body)\b[^>]*>/gi, '');
     safeSource = `${headStyles}\n${bodyInner}`.trim();
+  }
+  if (themeIsDark(theme)) {
+    safeSource = adaptSourceForDarkTheme(safeSource, theme);
   }
   return `<!DOCTYPE html>
 <html>

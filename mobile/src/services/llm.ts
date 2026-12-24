@@ -1304,6 +1304,7 @@ async function complete(
   messages: ApiMessage[],
   maxTokens: number,
   model?: string,
+  signal?: AbortSignal,
 ): Promise<string> {
   const effectiveModel = model || state.settings.model;
   const profile = modelProfileFor(state.settings.provider, effectiveModel);
@@ -1314,7 +1315,7 @@ async function complete(
     [profile.tokenField]: maxTokens,
     stream: false,
   };
-  return nonStreaming(state, keys, payload);
+  return nonStreaming(state, keys, payload, signal);
 }
 
 export async function runVerifierCompletion(params: {
@@ -1324,19 +1325,42 @@ export async function runVerifierCompletion(params: {
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   maxTokens?: number;
   useMainModel?: boolean;
+  /** Aborted when the user stops the turn or switches chats. */
+  signal?: AbortSignal;
+  /** Hard overall cap for this check (default 25s) so a slow provider cannot hang a turn. */
+  timeoutMs?: number;
 }): Promise<string> {
   const verifierModel = params.state.settings.verifierModel?.trim();
   const model =
     !params.useMainModel && verifierModel
       ? verifierModel
       : effectiveModelFor(params.state.settings, params.agent);
-  return complete(
-    params.state,
-    params.keys,
-    params.messages,
-    params.maxTokens ?? 1200,
-    model,
-  );
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  if (params.signal?.aborted) controller.abort();
+  params.signal?.addEventListener('abort', onAbort);
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 25_000);
+  try {
+    return await complete(
+      params.state,
+      params.keys,
+      params.messages,
+      params.maxTokens ?? 1200,
+      model,
+      controller.signal,
+    );
+  } catch (error) {
+    if (controller.signal.aborted) {
+      if (params.signal?.aborted) throw abortError();
+      const timeout = new Error('Verifier check timed out.');
+      timeout.name = 'VerifierTimeout';
+      throw timeout;
+    }
+    throw error;
+  } finally {
+    clearTimeout(timer);
+    params.signal?.removeEventListener('abort', onAbort);
+  }
 }
 
 export async function extractMemory(

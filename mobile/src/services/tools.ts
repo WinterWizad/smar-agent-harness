@@ -1849,9 +1849,44 @@ export function createToolRunner(params: {
 
     try {
       if ((TERMINAL_TOOL_NAMES as readonly string[]).includes(call.name)) {
+        // Enforce at execution time too: definitions/prompt may be stale in an
+        // in-flight turn after the user turns the computer off or edits access.
+        if (state.settings.terminalEnabled === false) {
+          return {
+            content: toolError(
+              'blocked',
+              'The on-device computer is turned off, so no shell command was run.',
+              'Tell the user plainly; they can turn "On-device computer" on in Settings > Advanced if they want shell access.',
+            ),
+            step: { name: call.name, label: 'Computer off', ok: false },
+          };
+        }
+        if (agent.terminalAccess !== true) {
+          return {
+            content: toolError(
+              'blocked',
+              'This helper does not have shell access, so no shell command was run.',
+              'Tell the user plainly; they can allow shell access for this helper in its plan settings.',
+            ),
+            step: { name: call.name, label: 'No shell access', ok: false },
+          };
+        }
         return await runTerminal(call.name as TerminalToolName, call.arguments ?? '');
       }
       if ((BROWSER_TOOL_NAMES as readonly string[]).includes(call.name)) {
+        if (
+          state.settings.terminalEnabled === false ||
+          state.settings.terminalBrowserAutomation === false
+        ) {
+          return {
+            content: toolError(
+              'blocked',
+              'Browser automation is turned off, so the browser action was not run.',
+              'Tell the user plainly; they can enable the on-device computer and browser automation in Settings > Advanced.',
+            ),
+            step: { name: call.name, label: 'Browser off', ok: false },
+          };
+        }
         return await runBrowser(call.name as BrowserToolName, call.arguments ?? '');
       }
       if (call.name === 'list_workspace') {

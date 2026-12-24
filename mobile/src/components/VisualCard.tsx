@@ -118,7 +118,7 @@ export function VisualCard(props: VisualCardProps) {
 
   if (status !== 'ready' || failed || !visualId) {
     return (
-      <View style={[styles.fallback, { backgroundColor: colors.soft }]}>
+      <View style={[styles.fallback, { backgroundColor: colors.soft, borderColor: colors.line }]}>
         <Text style={[styles.label, { color: colors.muted }]}>Generated visual</Text>
         <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
         <Text style={[styles.reason, { color: colors.muted }]}>
@@ -143,7 +143,7 @@ export function VisualCard(props: VisualCardProps) {
 
   if (!doc) {
     return (
-      <View style={[styles.fallback, { height, backgroundColor: colors.soft }]}>
+      <View style={[styles.fallback, { height, backgroundColor: colors.soft, borderColor: colors.line }]}>
         <Text style={[styles.label, { color: colors.muted }]}>Generated visual</Text>
         <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
         <Text style={[styles.reason, { color: colors.muted }]}>Loading…</Text>
@@ -163,7 +163,7 @@ export function VisualCard(props: VisualCardProps) {
 
   if (!allowed) {
     return (
-      <View style={[styles.fallback, { backgroundColor: colors.soft }]}>
+      <View style={[styles.fallback, { backgroundColor: colors.soft, borderColor: colors.line }]}>
         <Text style={[styles.label, { color: colors.muted }]}>Generated visual</Text>
         <Text style={[styles.title, { color: colors.text }]}>{title}</Text>
         <Text style={[styles.reason, { color: colors.muted }]}>Visual paused (too many active).</Text>
@@ -214,8 +214,8 @@ export function VisualCard(props: VisualCardProps) {
 }
 
 const styles = StyleSheet.create({
-  fallback: { width: '100%', borderRadius: 12, padding: 12, backgroundColor: '#f4f4f5', marginVertical: 8 },
-  label: { fontSize: 11, color: '#6b7280', textTransform: 'uppercase' },
-  title: { fontSize: 13, fontWeight: '600', color: '#111', marginTop: 2 },
-  reason: { fontSize: 12, color: '#6b7280', marginTop: 4 },
+  fallback: { width: '100%', borderRadius: 12, padding: 12, borderWidth: StyleSheet.hairlineWidth, marginVertical: 8 },
+  label: { fontSize: 11, textTransform: 'uppercase' },
+  title: { fontSize: 13, fontWeight: '600', marginTop: 2 },
+  reason: { fontSize: 12, marginTop: 4 },
 });
