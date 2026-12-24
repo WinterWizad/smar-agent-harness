@@ -111,7 +111,8 @@ export const ChatVisual = forwardRef<any, ChatVisualProps>(function ChatVisual(p
         ref={webRef}
         originWhitelist={['*']}
         source={{ html: document, baseUrl: 'about:blank' }}
-        style={{ height }}
+        style={{ width: '100%', height }}
+        androidLayerType="hardware"
         javaScriptEnabled
         domStorageEnabled={false}
         allowFileAccess={false}

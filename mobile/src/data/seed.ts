@@ -151,7 +151,7 @@ export function createSeedAgents(): Agent[] {
     {
       id: 'builder',
       name: 'Senku',
-      role: 'General agent — builds and changes agents, runs the workspace',
+      role: 'General helper — builds and updates helpers, runs the workspace',
       tone: 'Scientist — direct, curious, explains the why',
       art: 'flask',
       portrait: 'portrait-senku.jpg',
@@ -285,9 +285,9 @@ export function createSeedFiles(): WorkspaceFile[] {
         ['Name', 'You'],
         ['Timezone', 'Asia/Kolkata'],
         ['Units', 'Metric, with imperial alongside'],
-        ['Default agent', 'Fashion Helper'],
+        ['Default helper', 'Fashion Helper'],
       ],
-      notes: 'Written by hand. Agents read this first.',
+      notes: 'Written by hand. Helpers read this first.',
       demo: true,
     },
     {
@@ -333,7 +333,7 @@ export function createSeedMessages(): Record<string, Message[]> {
       msg(
         'b1',
         'agent',
-        'Describe the agent you need. I draft the spec — you approve it before it goes live.',
+        'Describe the helper you need. I draft the plan — you approve it before it goes live.',
         now - 3 * DAY,
       ),
       msg(

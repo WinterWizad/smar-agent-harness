@@ -15,7 +15,7 @@ export function DemoBanner() {
   const confirmClear = () => {
     Alert.alert(
       'Clear demo data?',
-      'This removes the sample agents, files and chats. Your own agents, files and chats stay.',
+      'This removes the sample helpers, files and chats. Your own helpers, files and chats stay.',
       [
         { text: 'Cancel', style: 'cancel' },
         {

@@ -19,6 +19,16 @@ function redactError(text?: string): string | undefined {
   return text.replace(/https?:\/\/\S+/gi, '[url]');
 }
 
+const SAFE_INFO_LABELS = new Set([
+  'Tool activity',
+  'Plan approved',
+  'Spec approved',
+  'Helper created',
+  'Saved',
+  'Notice',
+  'Info',
+]);
+
 function redactCard(card: Card): Card {
   switch (card.type) {
     case 'draft':
@@ -26,7 +36,7 @@ function redactCard(card: Card): Card {
         type: 'draft',
         draft: {
           ...card.draft,
-          name: 'Agent spec',
+          name: 'Helper plan',
           role: '[redacted]',
           tone: '[redacted]',
           description: '[redacted]',
@@ -40,9 +50,11 @@ function redactCard(card: Card): Card {
     case 'memory':
       return {
         ...card,
+        title: '[redacted]',
         fileName: 'file.md',
         rows: card.rows.map(() => ['[redacted]', '[redacted]'] as [string, string]),
         notes: card.notes ? '[redacted]' : undefined,
+        appendToNotes: card.appendToNotes ? '[redacted]' : undefined,
         chips: card.chips?.map(() => '[redacted]'),
         agentPatch: card.agentPatch
           ? {
@@ -54,13 +66,34 @@ function redactCard(card: Card): Card {
           : undefined,
       };
     case 'info':
-      return { ...card, label: card.label, text: '[redacted]', chips: card.chips?.map(() => '[redacted]') };
+      return {
+        ...card,
+        label: SAFE_INFO_LABELS.has(card.label) ? card.label : 'Info',
+        title: card.title ? '[redacted]' : undefined,
+        text: '[redacted]',
+        chips: card.chips?.map(() => '[redacted]'),
+        details: card.details?.map(() => '[redacted]'),
+      };
     case 'file':
       return { ...card, name: 'file', path: 'file', uri: '' };
     case 'delete':
       return { ...card, path: 'file' };
-    default:
-      return card;
+    case 'open':
+      return {
+        ...card,
+        url: '[redacted]',
+        title: card.title ? '[redacted]' : undefined,
+      };
+    case 'clipboard':
+      return {
+        ...card,
+        text: '[redacted]',
+      };
+    default: {
+      const _exhaustive: never = card;
+      void _exhaustive;
+      return { type: 'info', label: 'Info', text: '[redacted]' };
+    }
   }
 }
 
@@ -71,9 +104,17 @@ function redactMessage(message: Message): Message {
   if (next.toolMessages) {
     next.toolMessages = next.toolMessages.map((entry) => ({
       ...entry,
+      name: 'tool',
       arguments: '{}',
       result: '[redacted]',
     }));
+  }
+  if (next.providerState) next.providerState = undefined;
+  if (next.verification?.warnings?.length) {
+    next.verification = {
+      ...next.verification,
+      warnings: next.verification.warnings.map(() => '[redacted]'),
+    };
   }
   if (next.error) next.error = redactError(next.error);
   if (next.attachments) {
@@ -105,7 +146,7 @@ export function redactState(state: AppState): AppState {
   copy.settings = { ...copy.settings, baseUrl: '' };
   copy.agents = copy.agents.map((agent, index) => ({
     ...agent,
-    name: `Agent ${index + 1}`,
+    name: `Helper ${index + 1}`,
     role: '[redacted]',
     tone: agent.tone ? '[redacted]' : undefined,
     avatarSvg: undefined,
@@ -157,7 +198,7 @@ export function redactState(state: AppState): AppState {
   }));
   copy.auditLog = (copy.auditLog ?? []).map((entry) => ({
     ...entry,
-    actorName: 'Agent',
+    actorName: 'Helper',
     summary: '[redacted]',
   }));
   return copy;

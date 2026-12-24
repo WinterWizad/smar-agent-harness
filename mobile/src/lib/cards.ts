@@ -16,7 +16,7 @@ export function sanitizeMessageCards(messages: Record<string, Message[]>): void 
         card.draft = {
           ...(card.draft ?? ({} as Draft)),
           id: draft.id ?? message.id,
-          name: draft.name ?? 'New agent',
+          name: draft.name ?? 'New helper',
           role: draft.role ?? '',
           tone: draft.tone ?? '',
           access: draft.access ?? '',

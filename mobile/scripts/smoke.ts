@@ -6981,7 +6981,7 @@ async function main() {
     assert.deepEqual(memory.card.rows, []);
     assert.equal(memory.card.status, 'suggested');
     assert.ok(draftCard.card?.type === 'draft');
-    assert.equal(draftCard.card.draft.name, 'New agent');
+    assert.equal(draftCard.card.draft.name, 'New helper');
     assert.deepEqual(draftCard.card.draft.tools, []);
     assert.deepEqual(draftCard.card.draft.memoryFiles, []);
     assert.equal(draftCard.card.draft.status, 'draft');
@@ -7727,6 +7727,170 @@ async function main() {
     }
 
     console.log('SHELL-AGENT CHECKS OK');
+  }
+
+  // ---- ISSUES 28-29 CHECKS (BACKUP REDACTION + HELPER/PLAN COPY) ----
+  {
+    const { exportBackup, parseBackup } = await import('../src/lib/backup');
+    const redState = createSeedState();
+    const aId = redState.agents[1].id;
+    redState.messages[aId] = [
+      {
+        id: 'r_open',
+        from: 'agent',
+        kind: 'card',
+        at: Date.now(),
+        card: { type: 'open', url: 'https://secret.example.com/login', title: 'Secret Login Page', status: 'opened' },
+      },
+      {
+        id: 'r_clip',
+        from: 'agent',
+        kind: 'card',
+        at: Date.now(),
+        card: { type: 'clipboard', text: 'super-secret-clipboard-token', status: 'copied' },
+      },
+      {
+        id: 'r_info',
+        from: 'agent',
+        kind: 'card',
+        at: Date.now(),
+        card: {
+          type: 'info',
+          label: 'Custom Private Label',
+          title: 'Private Info Title',
+          text: 'Fetched private page',
+          chips: ['secret-chip'],
+          details: ['… Fetched https://secret.example.com/api'],
+        },
+      },
+      {
+        id: 'r_mem',
+        from: 'agent',
+        kind: 'card',
+        at: Date.now(),
+        card: {
+          type: 'memory',
+          title: 'Secret Memory Title',
+          fileName: 'private-notes.md',
+          rows: [['SecretKey', 'SecretValue']],
+          notes: 'Private note body',
+          appendToNotes: 'Secret appended note',
+          chips: ['mem-chip'],
+          status: 'saved',
+          agentPatch: { agentId: aId, role: 'Secret role', tone: 'Secret tone', avatarSvg: '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="10"/></svg>' },
+        },
+      },
+      {
+        id: 'r_file',
+        from: 'agent',
+        kind: 'card',
+        at: Date.now(),
+        card: { type: 'file', fileId: 'f1', name: 'passport.pdf', path: 'docs/passport.pdf', mime: 'application/pdf', uri: 'file:///secret/passport.pdf' },
+      },
+      {
+        id: 'r_del',
+        from: 'agent',
+        kind: 'card',
+        at: Date.now(),
+        card: { type: 'delete', fileId: 'f2', path: 'docs/secret-delete.md', status: 'suggested' },
+      },
+      {
+        id: 'r_sum',
+        from: 'agent',
+        kind: 'card',
+        at: Date.now(),
+        card: { type: 'summary', text: 'Secret conversation summary', archivedCount: 5 },
+      },
+      {
+        id: 'r_draft',
+        from: 'agent',
+        kind: 'card',
+        at: Date.now(),
+        card: {
+          type: 'draft',
+          draft: {
+            id: 'd1',
+            name: 'Secret Helper Name',
+            role: 'Secret draft role',
+            tone: 'Secret draft tone',
+            access: 'workspace',
+            tools: ['Browser'],
+            memoryFiles: ['secret-file.md'],
+            description: 'Secret draft description',
+            knowledge: 'Secret draft knowledge',
+          },
+        },
+      },
+      {
+        id: 'r_tools',
+        from: 'agent',
+        kind: 'text',
+        text: 'Done',
+        trace: 'Secret trace line',
+        toolMessages: [
+          { id: 'tc1', name: 'browser_open', arguments: '{"url":"https://secret.example.com"}', result: 'Navigated to Secret' },
+          { id: 'tc2', name: 'browser_click', arguments: '{"ref":"e1:1"}', result: 'Clicked button' },
+        ],
+        providerState: { provider: 'openai', model: 'gpt-4o', opaque: 'secret-opaque' },
+        verification: { passed: false, warnings: ['Secret verification warning'] },
+        at: Date.now(),
+      },
+    ];
+
+    const redactedJson = exportBackup(redState, true);
+    for (const leaked of [
+      'secret.example.com',
+      'Secret Login Page',
+      'super-secret-clipboard-token',
+      'Custom Private Label',
+      'Private Info Title',
+      'Fetched private page',
+      'secret-chip',
+      'Secret Memory Title',
+      'private-notes.md',
+      'SecretKey',
+      'SecretValue',
+      'Private note body',
+      'Secret appended note',
+      'mem-chip',
+      'Secret role',
+      'Secret tone',
+      'passport.pdf',
+      'secret-delete.md',
+      'Secret conversation summary',
+      'Secret Helper Name',
+      'Secret draft role',
+      'Secret draft description',
+      'Secret draft knowledge',
+      'Secret trace line',
+      'browser_open',
+      'browser_click',
+      'secret-opaque',
+      'Secret verification warning',
+    ]) {
+      assert.ok(!redactedJson.includes(leaked), `redacted backup leaked: ${leaked}`);
+    }
+    const parsedBack = parseBackup(redactedJson);
+    assert.equal(parsedBack.redacted, true);
+    assert.equal(parsedBack.state.messages[aId].length, 9);
+
+    // Issue 29: createAgentFromDraft uses Plan approved / saved its plan to files
+    const created = createAgentFromDraft(redState, {
+      id: 'd_copy',
+      name: 'Copy Tester',
+      role: 'Tester',
+      tone: 'Direct',
+      access: 'workspace',
+      tools: [],
+      memoryFiles: ['notes.md'],
+      description: 'Tests copy',
+    });
+    const welcomeCard = redState.messages[created.id]?.find((m) => m.card?.type === 'info')?.card;
+    assert.equal(welcomeCard?.type === 'info' ? welcomeCard.label : '', 'Plan approved');
+    const builderReply = redState.messages.builder?.[redState.messages.builder.length - 1]?.text ?? '';
+    assert.ok(builderReply.includes('saved its plan to files') && !builderReply.includes('spec'));
+
+    console.log('ISSUES 28-29 CHECKS OK');
   }
 
   console.log('SMOKE OK —', {

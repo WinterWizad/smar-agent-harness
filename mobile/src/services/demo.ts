@@ -13,12 +13,12 @@ export function demoReply(agentId: string, text: string, history: Message[]): st
 
   if (agentId === 'builder') {
     if (/casual|shorter|brief/.test(value)) {
-      return 'I will loosen the tone: shorter answers, less polish, same memory rules. Tap Edit spec to review the change.';
+      return 'I will loosen the tone: shorter answers, less polish, same memory rules. Tap Edit plan to review the change.';
     }
     if (/memory|remember/.test(value)) {
-      return 'Memory rule noted: the agent reads only the files you approve and writes only when you say so.';
+      return 'Memory rule noted: the helper reads only the files you approve and writes only when you say so.';
     }
-    return 'Tell me what the agent should do and how it should sound. I will turn that into a draft spec you can edit before approving, with its own folder in the workspace.';
+    return 'Tell me what the helper should do and how it should sound. I will turn that into a draft plan you can edit before approving, with its own folder in the workspace.';
   }
   if (/friday|outfit|wear/.test(value)) {
     return `Mild day — 28°C and bright after noon. Keep it light: ecru tee, olive overshirt worn open, straight-leg chino. I would hold the brown derby.${attach}`;

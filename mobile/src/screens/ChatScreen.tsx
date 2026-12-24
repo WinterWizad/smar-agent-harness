@@ -3,6 +3,7 @@ import {
   Alert,
   Animated,
   AppState as NativeAppState,
+  BackHandler,
   Image,
   KeyboardAvoidingView,
   Linking,
@@ -124,7 +125,7 @@ type ChatRoute = RouteProp<RootStackParamList, 'Chat'>;
 type Nav = NativeStackNavigationProp<RootStackParamList>;
 
 const QUICK: Record<string, string[]> = {
-  builder: ['What can you do?', 'Make it more casual', 'Fix my agents'],
+  builder: ['What can you do?', 'Make it more casual', 'Fix my helpers'],
   fashion: ['Outfit for Friday', 'What did you save?', 'Check this photo'],
   trip: ['What is pending?', 'Pack the bag', 'Change the dates'],
   fitness: ['Log a session', 'Next week', 'Show the plan'],
@@ -708,7 +709,7 @@ export default function ChatScreen() {
                 card: {
                   type: 'info',
                   label: `Delegated to ${target.name}`,
-                  text: summary || 'The agent returned no text.',
+                  text: summary || 'The helper returned no text.',
                 },
               });
             });
@@ -1097,7 +1098,7 @@ export default function ChatScreen() {
               card: {
                 type: 'info',
                 label: 'No draft card yet',
-                text: 'Senku described a spec but did not create the draft card. Ask him to draft it again.',
+                text: 'Senku described a helper plan but did not create the plan card. Ask him to draft it again.',
               },
             });
           });
@@ -1658,7 +1659,7 @@ export default function ChatScreen() {
     });
     setSheet(null);
     setEditingDraft(null);
-    showToast('Spec updated');
+    showToast('Plan updated');
     playSound('spec');
   };
 
@@ -1733,7 +1734,7 @@ export default function ChatScreen() {
           );
           update((draft) => deleteAgent(draft, agentId));
           deleteChatPhotos(photoUrisIn(state.messages[agentId] ?? []));
-          showToast('Agent deleted');
+          showToast('Helper deleted');
           navigation.popToTop();
         },
       },
@@ -1829,12 +1830,22 @@ export default function ChatScreen() {
 
   const activeSession = sessions.find((item) => item.id === sessionId);
 
+  useEffect(() => {
+    if (!expandedVisual || Platform.OS === 'web') return;
+    const sub = BackHandler.addEventListener('hardwareBackPress', () => {
+      setExpandedVisual(null);
+      return true;
+    });
+    return () => sub.remove();
+  }, [expandedVisual]);
+
   return (
-    <KeyboardAvoidingView
-      style={{ flex: 1, backgroundColor: colors.canvas }}
-      behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
-      keyboardVerticalOffset={0}
-    >
+    <View style={{ flex: 1, backgroundColor: colors.canvas }}>
+      <KeyboardAvoidingView
+        style={{ flex: 1, backgroundColor: colors.canvas }}
+        behavior={Platform.OS === 'ios' ? 'padding' : 'height'}
+        keyboardVerticalOffset={0}
+      >
       <View style={{ paddingTop: insets.top, backgroundColor: colors.canvas }}>
         <View style={styles.chatHeader}>
           <IconButton icon="chevron-back" label="Back to chats" onPress={() => navigation.goBack()} />
@@ -1843,7 +1854,7 @@ export default function ChatScreen() {
             style={{ flex: 1 }}
             onPress={() => setSheet('agent')}
             accessibilityRole="button"
-            accessibilityLabel="Agent details"
+            accessibilityLabel="Helper details"
           >
             <Text style={{ fontSize: 16, fontWeight: '600', color: colors.text }} numberOfLines={1}>
               {agent.name}
@@ -2923,7 +2934,7 @@ export default function ChatScreen() {
             </View>
             <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.lg, marginBottom: space.sm }}>
               <Button label="Cancel" onPress={() => setSheet(null)} style={{ flex: 1 }} />
-              <Button label="Save spec" variant="primary" onPress={saveDraftEdits} style={{ flex: 1 }} />
+              <Button label="Save plan" variant="primary" onPress={saveDraftEdits} style={{ flex: 1 }} />
             </View>
           </ScrollView>
         ) : null}
@@ -2938,32 +2949,59 @@ export default function ChatScreen() {
           resolver?.(res);
         }}
       />
-      <Modal visible={!!expandedVisual} transparent animationType="fade" onRequestClose={() => setExpandedVisual(null)}>
-        <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', padding: 16 }}>
-          <View style={{ backgroundColor: colors.canvas, borderRadius: 12, padding: 8, maxHeight: '90%', width: '100%' }}>
-            <View style={{ flexDirection: 'row', justifyContent: 'space-between', marginBottom: 8 }}>
-              <Text style={{ fontWeight: '600', color: colors.text }}>{expandedVisual?.title}</Text>
-              <Pressable onPress={() => setExpandedVisual(null)}>
-                <Text style={{ color: colors.accent }}>Close</Text>
+      </KeyboardAvoidingView>
+      {expandedVisual ? (
+        <View
+          style={[
+            StyleSheet.absoluteFill,
+            {
+              zIndex: 50,
+              elevation: 24,
+              backgroundColor: 'rgba(0,0,0,0.8)',
+              justifyContent: 'center',
+              alignItems: 'center',
+              padding: 16,
+            },
+          ]}
+        >
+          <Pressable
+            style={StyleSheet.absoluteFill}
+            onPress={() => setExpandedVisual(null)}
+            accessibilityRole="button"
+            accessibilityLabel="Close expanded visual"
+          />
+          <View
+            style={{
+              backgroundColor: colors.canvas,
+              borderRadius: 12,
+              padding: 12,
+              width: '100%',
+              maxHeight: '90%',
+            }}
+          >
+            <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 8 }}>
+              <Text style={{ fontWeight: '600', color: colors.text, flex: 1, marginRight: 12 }} numberOfLines={1}>
+                {expandedVisual.title}
+              </Text>
+              <Pressable onPress={() => setExpandedVisual(null)} hitSlop={8}>
+                <Text style={{ color: colors.accent, fontWeight: '600' }}>Close</Text>
               </Pressable>
             </View>
-            {expandedVisual && (
-              <VisualCard
-                key={`expanded-${expandedVisual.visualId}`}
-                visualId={expandedVisual.visualId}
-                title={expandedVisual.title}
-                status="ready"
-                height={500}
-                bypassSlotCap
-                busy={sendingRef.current}
-                onGesture={() => validatorRef.current?.recordGesture()}
-                onAction={handleVisualAction}
-              />
-            )}
+            <VisualCard
+              key={`expanded-${expandedVisual.visualId}`}
+              visualId={expandedVisual.visualId}
+              title={expandedVisual.title}
+              status="ready"
+              height={500}
+              bypassSlotCap
+              busy={sendingRef.current}
+              onGesture={() => validatorRef.current?.recordGesture()}
+              onAction={handleVisualAction}
+            />
           </View>
         </View>
-      </Modal>
-    </KeyboardAvoidingView>
+      ) : null}
+    </View>
   );
 }
 

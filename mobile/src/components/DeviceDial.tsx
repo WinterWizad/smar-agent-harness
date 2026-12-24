@@ -1006,7 +1006,7 @@ export function DeviceDial({ agents, query, onSelect, onOpen }: Props) {
             <Pressable
               onPress={openWheel}
               accessibilityRole="button"
-              accessibilityLabel="Choose an agent"
+              accessibilityLabel="Choose a helper"
               style={{
                 position: 'absolute',
                 left: core * 0.05,
@@ -1279,7 +1279,7 @@ export function DeviceDial({ agents, query, onSelect, onOpen }: Props) {
             <Pressable
               onPress={closeWheel}
               accessibilityRole="button"
-              accessibilityLabel="Close agent dial"
+              accessibilityLabel="Close helper dial"
               style={{ position: 'absolute', left: 0, top: 0, right: 0, bottom: 0 }}
             />
 
@@ -1698,7 +1698,7 @@ export function DeviceDial({ agents, query, onSelect, onOpen }: Props) {
                     if (sel) onOpen(sel);
                   }}
                   accessibilityRole="button"
-                  accessibilityLabel={sel ? `Open ${sel.name}` : 'Open agent'}
+                  accessibilityLabel={sel ? `Open ${sel.name}` : 'Open helper'}
                   style={{
                     width: hub,
                     height: hub,
@@ -1788,7 +1788,7 @@ export function DeviceDial({ agents, query, onSelect, onOpen }: Props) {
               <Pressable
                 onPress={closeWheel}
                 accessibilityRole="button"
-                accessibilityLabel="Close agent dial"
+                accessibilityLabel="Close helper dial"
                 hitSlop={10}
                 style={{
                   width: 30,

@@ -366,7 +366,7 @@ export function createAgentFromDraft(state: AppState, draft: Draft): Agent {
   const avatarSvg = normalizeAvatarSvg(draft.avatarSvg);
   const agent: Agent = {
     id,
-    name: draft.name.trim() || 'New agent',
+    name: draft.name.trim() || 'New helper',
     role: draft.role.trim() || 'Personal assistant',
     tone: draft.tone,
     art,
@@ -396,13 +396,13 @@ export function createAgentFromDraft(state: AppState, draft: Draft): Agent {
   const contextFile = ensureFile(state, 'context.md', agent);
   if (!contextFile.rows.length && !contextFile.notes?.trim()) {
     contextFile.rows = [
-      ['Agent', agent.name],
+      ['Helper', agent.name],
       ['Role', agent.role],
       ['Tone', draft.tone],
     ];
     contextFile.notes =
       draft.knowledge?.split('\n')[0]?.slice(0, 160) ||
-      'Standing brief, loaded every turn: how this agent works, what the user expects, lessons from corrections. Keep it short and current.';
+      'Standing brief, loaded every turn: how this helper works, what the user expects, lessons from corrections. Keep it short and current.';
     contextFile.updatedAt = Date.now();
   }
 
@@ -455,7 +455,7 @@ export function createAgentFromDraft(state: AppState, draft: Draft): Agent {
     sessionId,
     card: {
       type: 'info',
-      label: 'Spec approved',
+      label: 'Plan approved',
       text: `${agent.name} was built by Senku from your description.`,
       chips: [
         draft.tone,
@@ -470,7 +470,7 @@ export function createAgentFromDraft(state: AppState, draft: Draft): Agent {
     id: uid('msg'),
     from: 'agent',
     kind: 'text',
-    text: `${agent.name} is live. I wrote its spec to the workspace and opened a chat for it.`,
+    text: `${agent.name} is live. I saved its plan to files and opened a chat for it.`,
     at: Date.now(),
     sessionId: state.activeSessions.builder,
   });
