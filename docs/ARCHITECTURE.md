@@ -264,4 +264,5 @@ After a model reply, if writes are enabled and memory mode is not `off`:
   `read_workspace_file`, `fetch_url` (jsonplaceholder) and automatic memory extraction.
   A local CORS-forwarding proxy is used only by the browser harness.
 - `npx expo export --platform android` — Hermes bundle produced, no missing modules/assets.
-- Remaining: native device visual/gesture QA (no emulator available in this environment).
+- Pre-output verification gates (`services/verification/responseGates.ts`, `components/HiddenVisualProbe.*`, `ChatScreen.tsx`, `SettingsScreen.tsx`): smart-triggered on visual/complex turns (or all turns via `alwaysVerifyResponses`), running parallel criteria generation, `html`/`svg` → `smar-ui` normalization, deterministic fence/tag checks, off-screen WebView render/overflow probing, LLM criteria evaluation, and up to 2 auto-repairs before reveal (verified in `tsc --noEmit` and `smoke.ts` `VERIFICATION GATES OK`).
+- Remaining: native device visual/gesture QA and on-device verification-gate run (no emulator available in this environment).

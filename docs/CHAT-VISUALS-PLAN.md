@@ -1,6 +1,6 @@
 # Chat visuals - agent-generated UI in the chat page
 
-Status: slices A/B/C implemented and hardened in code (2026-12-23); off-device gates green (typecheck, smoke, terminal:check, compaction:test); full-doc normalization injects trusted CSP/runtime first; quota throws 'quota' and marks visual unavailable without failing the turn; device QA (real WebView adversarial suite, watchdog, mount gating, expand/reload, backup restore) pending. Rev 2 (2026-12-19): rewritten after a backend and a principal-engineer review of Rev 1.
+Status: slices A/B/C implemented and hardened in code (2026-12-23); pre-output verification gates (`responseGates.ts`) and off-screen WebView visual probe (`HiddenVisualProbe.native.tsx`) added (2026-12-24, commit `3e8ee01` on `power-terminal-bridge`); off-device gates green (`tsc --noEmit`, `smoke.ts` including `VERIFICATION GATES OK`); full-doc normalization injects trusted CSP/runtime first; quota throws 'quota' and marks visual unavailable without failing the turn; device QA (real WebView adversarial suite, watchdog, mount gating, expand/reload, backup restore, verification gates) pending. Rev 2 (2026-12-19): rewritten after a backend and a principal-engineer review of Rev 1.
 
 ## Goal
 
@@ -322,6 +322,13 @@ Smoke / unit:
   rate limit, duplicate requestId.
 - State: old snapshot loads; visual-only message survives normalize; backup
   redaction; GC on delete/compaction/reset/boot; quota eviction.
+- Verification gates (`VERIFICATION GATES OK` in `smoke.ts`): smart trigger
+  (`visual` / `complex` / `always` / `skip`), `normalizeVisualResponse`
+  (converting `html`/`htm`/`svg` fences or bare HTML/SVG docs to `smar-ui`),
+  `runDeterministicGates` (fence closure, tag balance, visual presence),
+  criteria/evaluation JSON parsing, and repair prompt generation. On native,
+  `HiddenVisualProbe.native.tsx` also checks rendered WebView JS errors,
+  non-zero content height, and horizontal overflow before reveal.
 
 Web (Playwright):
 - Chart renders and auto-sizes; local JS tabs/toggle work.
