@@ -748,6 +748,10 @@ const MCP_MANAGE_DEFINITIONS: ToolDef[] = [
       },
     },
   },
+];
+
+/** Notifications, reminders, and daily background jobs — available to every agent. */
+const SCHEDULE_TOOL_DEFINITIONS: ToolDef[] = [
   {
     type: 'function',
     function: {
@@ -1021,8 +1025,8 @@ export function toolSchemaTokens(state: AppState, agent: Agent, manageAgents = f
     const chars = (manage: boolean) =>
       JSON.stringify(
         manage
-          ? [...BASE_TOOL_DEFINITIONS, ...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS]
-          : BASE_TOOL_DEFINITIONS,
+          ? [...BASE_TOOL_DEFINITIONS, ...SCHEDULE_TOOL_DEFINITIONS, ...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS]
+          : [...BASE_TOOL_DEFINITIONS, ...SCHEDULE_TOOL_DEFINITIONS],
       ).length;
     baseToolChars = { normal: chars(false), manage: chars(true) };
   }
@@ -1443,7 +1447,9 @@ export function createToolRunner(params: {
       }
     }
     return [
-      ...(manageAgents ? [...BASE_TOOL_DEFINITIONS, ...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS] : BASE_TOOL_DEFINITIONS),
+      ...BASE_TOOL_DEFINITIONS,
+      ...SCHEDULE_TOOL_DEFINITIONS,
+      ...(manageAgents ? [...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS] : []),
       // Terminal tools exist only when the feature is on, the agent is
       // allowed, and an engine client is actually connected. Without a client
       // they would always fail, so they are not advertised; a stale call is

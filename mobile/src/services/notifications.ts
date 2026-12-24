@@ -16,6 +16,27 @@ import type { ScheduledReminder } from '../types';
 const CHANNEL_ID = 'smar';
 const SILENT_CHANNEL_ID = 'smar-silent';
 
+// Show local notifications and reminders even when SMAR is in the foreground;
+// without a handler, expo-notifications suppresses foreground alerts.
+if (typeof Notifications.setNotificationHandler === 'function') {
+  Notifications.setNotificationHandler({
+    handleNotification: async (notification) => {
+      const content = notification.request.content as { channelId?: string; sound?: unknown } | undefined;
+      const trigger = notification.request.trigger as { channelId?: string } | null | undefined;
+      const muted =
+        content?.sound === false ||
+        content?.channelId === SILENT_CHANNEL_ID ||
+        trigger?.channelId === SILENT_CHANNEL_ID;
+      return {
+        shouldShowBanner: true,
+        shouldShowList: true,
+        shouldPlaySound: !muted,
+        shouldSetBadge: false,
+      };
+    },
+  });
+}
+
 /** Android 8+ requires a channel before anything can be shown. The silent
  *  channel has no sound and no vibration, so Mute all sounds also covers
  *  reminder notifications. */
@@ -40,19 +61,16 @@ async function ensureChannel(muted: boolean): Promise<void> {
   }
 }
 
-let granted: boolean | null = null;
+let askedPermission = false;
 
 async function ensurePermission(): Promise<boolean> {
-  if (granted !== null) return granted;
   try {
     const current = await Notifications.getPermissionsAsync();
-    let allowed = current.granted;
-    if (!allowed) {
-      const asked = await Notifications.requestPermissionsAsync();
-      allowed = asked.granted;
-    }
-    granted = allowed;
-    return allowed;
+    if (current.granted) return true;
+    if (askedPermission || current.canAskAgain === false) return false;
+    askedPermission = true;
+    const asked = await Notifications.requestPermissionsAsync();
+    return asked.granted;
   } catch {
     return false;
   }

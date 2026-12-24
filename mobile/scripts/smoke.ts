@@ -32,7 +32,7 @@ import {
 } from '../src/lib/sessions';
 import { isJobDue, jobStatus, parseTimeOfDay, recordAttempt, MAX_ATTEMPTS } from '../src/lib/jobs';
 import { draftFromSpec, heuristicSpec } from '../src/services/builder';
-import { mergeReasoning, parseChunk, reasoningReplayFields, streamReply } from '../src/services/llm';
+import { mergeReasoning, parseChunk, reasoningReplayFields, streamReply, systemPrompt } from '../src/services/llm';
 import { modelProfileFor, requestProfileLine } from '../src/lib/modelProfile';
 import { filePhotoIntoWorkspace } from '../src/lib/photoWorkspace';
 import { createWalkAccumulator } from '../src/lib/walk';
@@ -453,6 +453,31 @@ async function main() {
     assert.equal(del.deletes.length, 1, 'confirmation card requested');
     assert.ok(fileAtPath(state, `${agentFolder(agent)}/profile-copy.md`), 'file still present until user approves');
     assert.match(del.content, /NOT deleted/);
+    // Notifications & scheduling: must be advertised to regular (non-builder)
+    // agents too, not gated behind manageAgents.
+    const nonBuilderRunner = createToolRunner({
+      state,
+      agent,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      manageAgents: false,
+    });
+    const nonBuilderNames = new Set(nonBuilderRunner.definitions.map((d) => d.function.name));
+    for (const toolName of [
+      'send_notification',
+      'schedule_reminder',
+      'schedule_daily_job',
+      'list_scheduled_jobs',
+      'cancel_scheduled_job',
+      'update_scheduled_job',
+    ]) {
+      assert.ok(nonBuilderNames.has(toolName), `non-builder agent definitions include ${toolName}`);
+    }
+    assert.ok(!nonBuilderNames.has('list_mcp_servers'), 'non-builder agent definitions omit MCP management');
+    assert.ok(!nonBuilderNames.has('draft_agent'), 'non-builder agent definitions omit agent management');
+    const regularPrompt = systemPrompt(state, agent);
+    assert.match(regularPrompt, /send_notification.*schedule_reminder.*schedule_daily_job/);
     // Notifications: immediate send and a scheduled reminder (native module
     // stubbed). A bad date is refused instead of scheduling nonsense.
     const notified = await runTool('send_notification', { title: 'Build finished', body: 'The APK is ready.' });

@@ -35,13 +35,13 @@ function timeLine(): string {
 }
 
 const BASE_CAPABILITY_TOOLS =
-  'list_workspace, read_workspace_file, write_workspace_file, fetch_url, move_workspace_file, copy_workspace_file, search_workspace, delete_workspace_file, view_workspace_image, append_workspace_log, update_self, download_file';
+  'list_workspace, read_workspace_file, write_workspace_file, fetch_url, move_workspace_file, copy_workspace_file, search_workspace, delete_workspace_file, view_workspace_image, append_workspace_log, update_self, download_file, send_notification, schedule_reminder, schedule_daily_job, list_scheduled_jobs, cancel_scheduled_job, update_scheduled_job';
 
 /** Real tool names this agent has, stated plainly so the model does not guess. */
 function capabilityLine(state: AppState, agent: Agent, builder: boolean): string {
   const builderExtra = builder
-    ? ' Plus Senku-only tools: agent tools (list_agents, update_agent, draft_agent, delegate_task) and tools for servers, notifications, reminders and daily jobs. All agents, including you, have download_file and view_workspace_image.'
-    : ' Agent-management tools (draft_agent, update_agent, list_agents, delegate_task) belong only to Senku; you do not have them.';
+    ? ' Plus Senku-only tools: agent tools (list_agents, update_agent, draft_agent, delegate_task) and MCP server tools. All agents, including you, have download_file, view_workspace_image, notifications, reminders, and daily jobs.'
+    : ' Agent-management tools (draft_agent, update_agent, list_agents, delegate_task) and MCP server management belong only to Senku; you do not have them.';
   return `Your real tools are the function definitions sent with this request. Always available base tools: ${BASE_CAPABILITY_TOOLS}.${builderExtra} If a tool is not in the definitions, you do not have it.`;
 }
 
