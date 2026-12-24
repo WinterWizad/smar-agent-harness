@@ -49,9 +49,13 @@ export async function bootTerminal(): Promise<void> {
         } else {
           engine = 'not-provisioned';
         }
+      } else if (rootfs.state === 'unavailable') {
+        // Engine doesn't report rootfs status - assume not provisioned.
+        engine = 'not-provisioned';
       }
     } catch {
-      // An engine without rootfs status keeps the previous ready behaviour.
+      // If rootfs status check fails entirely, assume not provisioned.
+      engine = 'not-provisioned';
     }
     configureTerminalRuntime({ engine, client, ...(detail ? { detail } : {}) });
   } catch (error) {

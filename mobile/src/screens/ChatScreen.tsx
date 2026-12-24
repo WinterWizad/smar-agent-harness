@@ -69,9 +69,25 @@ import {
   extractMemory,
   isConfigured,
   requestOverheadTokens,
+  runVerifierCompletion,
   streamReply,
   summarizeHistory,
 } from '../services/llm';
+import {
+  buildCriteriaPrompt,
+  buildEvaluationPrompt,
+  buildRepairPrompt,
+  normalizeVisualResponse,
+  parseCriteriaResult,
+  parseEvaluationResult,
+  runDeterministicGates,
+  shouldVerifyTurn,
+} from '../services/verification/responseGates';
+import {
+  HiddenVisualProbe,
+  type VisualProbeRequest,
+  type VisualProbeResult,
+} from '../components/HiddenVisualProbe';
 import { draftFromSpec, heuristicSpec } from '../services/builder';
 import { demoReply, demoSpecReply } from '../services/demo';
 import { createToolRunner, type ToolStep } from '../services/tools';
@@ -116,6 +132,52 @@ const QUICK: Record<string, string[]> = {
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Plain-language summary of a single tool step for the everyday Chat view. */
+function plainToolStep(raw: string): string {
+  const cleaned = raw
+    .replace(/^[·×•]\s*/, '')
+    .replace(/\s*×\d+$/, '')
+    .replace(/\bmcp__\w+__/gi, '')
+    .trim();
+  if (!cleaned) return 'Used a tool';
+  const lower = cleaned.toLowerCase();
+  if (lower.includes('web') || lower.includes('search') || lower.includes('exa')) {
+    return 'Searched the web';
+  }
+  if (lower.includes('browser')) {
+    return 'Used the browser';
+  }
+  if (lower.includes('context') || lower.includes('memory')) {
+    const match = cleaned.match(/([A-Za-z0-9_-]+)'s context/i);
+    if (match) return `Read ${match[1]}'s context`;
+    return cleaned.replace(/^read\b/i, 'Read');
+  }
+  if (lower.startsWith('read ') || lower.startsWith('list ') || lower.startsWith('view ')) {
+    return `Looked at ${cleaned.replace(/^(read|list|view)\s+/i, '')}`;
+  }
+  return cleaned;
+}
+
+function summarizeToolWork(items: string[], stepCount: number): string {
+  const countLabel = `${stepCount} ${stepCount === 1 ? 'step' : 'steps'}`;
+  if (!items.length) return `Worked with tools · ${countLabel}`;
+  const first = plainToolStep(items[0]).replace(/^(Looked at|Read|Searched the web|Used the browser)\s*/i, '').trim();
+  if (items.length === 1 && first) {
+    return `Worked with ${first} · ${countLabel}`;
+  }
+  return `Worked with ${items.length} items · ${countLabel}`;
+}
+
+function isHelperWorkFile(file: WorkspaceFile): boolean {
+  const p = filePath(file);
+  return /^tool-output\//i.test(p) || /-\d{10,}\.md$/i.test(file.name);
+}
+
+function displayFileTitle(file: WorkspaceFile): string {
+  const raw = file.name || filePath(file).split('/').pop() || 'Note';
+  return raw.replace(/\.md$/i, '');
+}
+
 /** Errors worth retrying automatically when the app returns or the network recovers. */
 const AUTO_RETRYABLE = /network|reach|timeout|60s|stalled|rate-limit|try again|connection|empty reply|429|502|503|504/i;
 
@@ -131,11 +193,16 @@ export default function ChatScreen() {
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [expandedVisual, setExpandedVisual] = useState<{ visualId: string; title: string } | null>(null);
+  const [visualProbe, setVisualProbe] = useState<VisualProbeRequest | null>(null);
+  const probeResolverRef = useRef<((res: VisualProbeResult) => void) | null>(null);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toolSteps, setToolSteps] = useState<ToolStep[]>([]);
   // Which grouped tool entries are expanded in the live "Working" card.
   const [openToolGroups, setOpenToolGroups] = useState<Record<string, boolean>>({});
+  const [workingExpanded, setWorkingExpanded] = useState(false);
+  const [readsExpanded, setReadsExpanded] = useState(false);
+  const [showWorkFilesInReads, setShowWorkFilesInReads] = useState(false);
   const [sheet, setSheet] = useState<'agent' | 'sessions' | 'edit' | 'attach' | null>(null);
   const [editingDraft, setEditingDraft] = useState<Draft | null>(null);
   const [compactBusy, setCompactBusy] = useState(false);
@@ -187,7 +254,7 @@ export default function ChatScreen() {
   const messages = sessionMessages(state, agentId);
   const sessions = sessionsFor(state, agentId);
   const configured = isConfigured(state.settings, apiKeys);
-  const quick = QUICK[agentId] ?? [];
+  const quick = QUICK[agentId] ?? ['What can you help me with?', 'What notes do you have?', 'Start a plan'];
 
   useEffect(() => {
     if (agent && agent.unread) {
@@ -706,6 +773,35 @@ export default function ChatScreen() {
           },
         });
 
+        const runVisualProbe = (doc: string): Promise<VisualProbeResult> => {
+          const id = uid('probe');
+          return new Promise((resolve) => {
+            probeResolverRef.current = resolve;
+            setVisualProbe({ id, document: doc });
+          });
+        };
+
+        const preTrigger = shouldVerifyTurn({
+          userText: text,
+          visualReplies: state.settings.visualReplies,
+          alwaysVerify: state.settings.alwaysVerifyResponses,
+        });
+        let criteriaPromise: Promise<string[]> | null = null;
+        if (preTrigger.verify) {
+          setPlaceholder((message) => {
+            message.text = 'Planning checks & generating…';
+          });
+          criteriaPromise = runVerifierCompletion({
+            state,
+            keys: apiKeys,
+            agent,
+            messages: buildCriteriaPrompt(text, preTrigger.expectVisual),
+            maxTokens: 450,
+          })
+            .then(parseCriteriaResult)
+            .catch(() => [] as string[]);
+        }
+
         const reply = await streamReply({
           state,
           keys: apiKeys,
@@ -741,6 +837,14 @@ export default function ChatScreen() {
           },
           onDelta: (delta) => {
             streamed += delta;
+            if (preTrigger.verify) {
+              setPlaceholder((message) => {
+                if (message.text !== 'Generating response…') {
+                  message.text = 'Generating response…';
+                }
+              });
+              return;
+            }
             const segs = parseVisualSegments(streamed, { streaming: true });
             let display = '';
             for (const seg of segs) {
@@ -772,11 +876,119 @@ export default function ChatScreen() {
           },
         });
 
-        const finalText = (reply || streamed || '').trim();
-        // Parse any visual blocks in the reply, store their blobs, and build
-        // the structured parts. No partial HTML is ever persisted.
+        let candidateText = (reply || streamed || '').trim();
+        const usedTools = Boolean(traceText || (toolExchanges && toolExchanges.length > 0));
+        const postTrigger = shouldVerifyTurn({
+          userText: text,
+          draftText: candidateText,
+          usedTools,
+          visualReplies: state.settings.visualReplies,
+          alwaysVerify: state.settings.alwaysVerifyResponses,
+        });
+        let verificationMeta: Message['verification'] | undefined;
         const { parseVisualSegments } = await import('../visual/uiBlocks');
         const { buildVisualDocument } = await import('../visual/visualDocument');
+
+        if (postTrigger.verify && candidateText && !controller.signal.aborted) {
+          setPlaceholder((message) => {
+            message.text = 'Running verification gates…';
+          });
+          const criteria = await (
+            criteriaPromise ??
+            runVerifierCompletion({
+              state,
+              keys: apiKeys,
+              agent,
+              messages: buildCriteriaPrompt(text, postTrigger.expectVisual),
+              maxTokens: 450,
+            })
+              .then(parseCriteriaResult)
+              .catch(() => [] as string[])
+          );
+
+          const MAX_REPAIRS = 2;
+          for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
+            if (controller.signal.aborted) break;
+            const norm = normalizeVisualResponse(candidateText, postTrigger.expectVisual);
+            candidateText = norm.normalizedText;
+
+            const det = runDeterministicGates(candidateText, {
+              expectVisual: postTrigger.expectVisual,
+              visualReplies: state.settings.visualReplies,
+            });
+            const allFailures = [...det.failures];
+
+            if (det.visuals.length > 0 && Platform.OS !== 'web') {
+              for (const vis of det.visuals) {
+                const probeDoc = buildVisualDocument({
+                  visualId: uid('probe'),
+                  title: vis.title,
+                  source: vis.source,
+                });
+                const probeRes = await runVisualProbe(probeDoc);
+                if (!probeRes.ok) {
+                  for (const err of probeRes.errors) {
+                    allFailures.push(`Visual "${vis.title}": ${err}`);
+                  }
+                }
+              }
+            }
+
+            if (allFailures.length === 0 && criteria.length > 0) {
+              const evalRaw = await runVerifierCompletion({
+                state,
+                keys: apiKeys,
+                agent,
+                messages: buildEvaluationPrompt(text, candidateText, criteria, traceText),
+                maxTokens: 450,
+              }).catch(() => '');
+              const evalRes = parseEvaluationResult(evalRaw);
+              if (!evalRes.passed) {
+                allFailures.push(...evalRes.failed);
+              }
+            }
+
+            if (allFailures.length === 0) {
+              verificationMeta = undefined;
+              break;
+            }
+
+            if (attempt < MAX_REPAIRS && !controller.signal.aborted) {
+              setPlaceholder((message) => {
+                message.text = `Repairing output (${attempt + 1}/${MAX_REPAIRS})…`;
+              });
+              const repaired = await runVerifierCompletion({
+                state,
+                keys: apiKeys,
+                agent,
+                messages: buildRepairPrompt({
+                  userText: text,
+                  draftText: candidateText,
+                  failures: allFailures,
+                  expectVisual: postTrigger.expectVisual,
+                }),
+                maxTokens: Math.min(state.settings.maxTokens || 4096, 4096),
+                useMainModel: true,
+              }).catch(() => '');
+              if (repaired.trim()) {
+                candidateText = repaired.trim();
+                continue;
+              }
+            }
+
+            verificationMeta = {
+              passed: false,
+              warnings: allFailures.slice(0, 4),
+              criteriaCount: criteria.length,
+              repairAttempts: attempt,
+            };
+            break;
+          }
+        }
+
+        const finalText = candidateText;
+        // Parse any visual blocks in the reply, store their blobs, and build
+        // the structured parts. No partial HTML is ever persisted.
         const storeModule =
           Platform.OS === 'web'
             ? await import('../visual/visualStore.web')
@@ -838,6 +1050,7 @@ export default function ChatScreen() {
         setPlaceholder((message) => {
           message.text = cleanedText;
           if (hasVisual) message.parts = orderedParts as any;
+          message.verification = verificationMeta;
           message.status = undefined;
           message.error = undefined;
           // Replayed on later turns so the model remembers what actually ran.
@@ -1623,18 +1836,8 @@ export default function ChatScreen() {
               {sending ? 'Replying…' : activeSession?.title ?? agent.role}
             </Text>
           </Pressable>
-          <IconButton icon="ellipsis-horizontal" label="Agent menu" onPress={() => setSheet('agent')} />
+          <IconButton icon="ellipsis-horizontal" label="Helper menu" onPress={() => setSheet('agent')} />
         </View>
-        {!configured ? (
-          <Pressable
-            onPress={() => navigation.navigate('Tabs', { screen: 'Settings' })}
-            style={{ backgroundColor: colors.soft, paddingHorizontal: space.md, paddingVertical: 7 }}
-          >
-            <Text style={{ fontSize: 12, color: colors.text2 }}>
-              Demo mode · {configHint(state.settings, apiKeys)}
-            </Text>
-          </Pressable>
-        ) : null}
       </View>
 
       {omni && drainVisible ? (
@@ -1665,7 +1868,7 @@ export default function ChatScreen() {
           <View style={{ alignItems: 'center', paddingTop: space.xl, paddingHorizontal: space.lg }}>
             <Avatar agent={agent} size={60} />
             <Text style={{ fontSize: 18, fontWeight: '600', color: colors.text, marginTop: 12 }}>
-              New session
+              New chat
             </Text>
             <Text
               style={{
@@ -1676,7 +1879,7 @@ export default function ChatScreen() {
                 lineHeight: 20,
               }}
             >
-              Memory carries over. This conversation starts fresh.
+              Notes carry over. This chat starts fresh.
             </Text>
           </View>
         ) : null}
@@ -1926,19 +2129,40 @@ export default function ChatScreen() {
                     }}
                   />
                 ) : null}
+                {!mine && message.verification && !message.verification.passed && message.verification.warnings.length > 0 ? (
+                  <View
+                    style={{
+                      marginTop: 8,
+                      padding: 8,
+                      borderRadius: 8,
+                      backgroundColor: 'rgba(245, 158, 11, 0.12)',
+                      borderWidth: 1,
+                      borderColor: 'rgba(245, 158, 11, 0.35)',
+                    }}
+                  >
+                    <Text style={{ fontSize: 11, fontWeight: '600', color: '#b45309', marginBottom: 2 }}>
+                      Verification warning
+                    </Text>
+                    {message.verification.warnings.map((w, wIdx) => (
+                      <Text key={wIdx} style={{ fontSize: 11, lineHeight: 15, color: colors.muted }}>
+                        • {w}
+                      </Text>
+                    ))}
+                  </View>
+                ) : null}
                 {!mine && message.status === 'failed' ? (
                   <View style={{ marginTop: message.text ? 6 : 0 }}>
                     <Text style={{ fontSize: 12, lineHeight: 17, color: colors.accent }}>
-                      {message.error ?? 'The reply failed.'}
+                      {`${agent.name} could not reach your AI service. Check the connection or try again.`}
                     </Text>
                     {retryRef.current?.placeholderId === message.id ? (
                       <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel="Retry reply"
+                        accessibilityLabel="Try again"
                         onPress={() => void send(undefined, { retry: true })}
                         style={{ marginTop: 6 }}
                       >
-                        <Text style={{ fontSize: 12, fontWeight: '700', color: colors.accent }}>Retry</Text>
+                        <Text style={{ fontSize: 12, fontWeight: '700', color: colors.accent }}>Try again</Text>
                       </Pressable>
                     ) : null}
                   </View>
@@ -1998,92 +2222,55 @@ export default function ChatScreen() {
               },
             ]}
           >
-            <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
-              WORKING
-            </Text>
-            <View style={{ marginTop: 6 }}>
-              {toolSteps.length > 1 ? (
-                <View
-                  style={{
-                    position: 'absolute',
-                    left: 5,
-                    top: 8,
-                    bottom: 8,
-                    width: 1,
-                    backgroundColor: omni ? energy : colors.line,
-                    opacity: omni ? 0.35 : 1,
-                  }}
-                />
-              ) : null}
-              {groupToolSteps(toolSteps).map((group, index, groups) => {
-                const running = index === groups.length - 1;
-                const tone = group.ok ? (omni ? energy : colors.success) : colors.accent;
-                const expanded = !!openToolGroups[group.name];
-                return (
-                  <View key={group.name}>
-                    <Pressable
-                      accessibilityRole={group.count > 1 ? 'button' : undefined}
-                      onPress={() =>
-                        group.count > 1 &&
-                        setOpenToolGroups((current) => ({ ...current, [group.name]: !current[group.name] }))
-                      }
-                      style={{
-                        flexDirection: 'row',
-                        alignItems: 'center',
-                        marginTop: index === 0 ? 6 : 8,
-                      }}
-                    >
-                      <View
-                        style={{
-                          width: 11,
-                          height: 11,
-                          borderRadius: 6,
-                          marginRight: 9,
-                          borderWidth: 1,
-                          borderColor: tone,
-                          backgroundColor: running ? 'transparent' : tone,
-                        }}
-                      />
-                      <Text style={{ flex: 1, fontSize: 13, color: colors.text2 }}>{group.label}</Text>
-                      {group.count > 1 ? (
-                        <Text style={{ fontSize: 12, color: colors.muted, marginLeft: 8 }}>
-                          ×{group.count} {expanded ? '▾' : '▸'}
-                        </Text>
-                      ) : null}
-                    </Pressable>
-                    {expanded
-                      ? group.labels.slice(0, -1).map((label, labelIndex) => (
-                          <Text
-                            key={`${group.name}-${labelIndex}`}
-                            style={{ fontSize: 11, color: colors.muted, marginLeft: 20, marginTop: 3 }}
-                            numberOfLines={2}
-                          >
-                            {label}
-                          </Text>
-                        ))
-                      : null}
-                  </View>
-                );
-              })}
-            </View>
+            <Pressable
+              accessibilityRole="button"
+              onPress={() => setWorkingExpanded((current) => !current)}
+              style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+            >
+              <Text style={{ fontSize: 13, color: colors.text2, flex: 1 }} numberOfLines={1}>
+                {summarizeToolWork(
+                  toolSteps.map((s) => s.label),
+                  toolSteps.length,
+                )}
+              </Text>
+              <Ionicons
+                name={workingExpanded ? 'chevron-down' : 'chevron-forward'}
+                size={15}
+                color={colors.muted}
+              />
+            </Pressable>
+            {workingExpanded ? (
+              <View style={{ marginTop: 8 }}>
+                {toolSteps.map((step, index) => (
+                  <Text
+                    key={`${step.name}-${index}`}
+                    style={{ fontSize: 12, color: colors.muted, lineHeight: 18, marginTop: index === 0 ? 0 : 4 }}
+                  >
+                    {plainToolStep(step.label)}
+                  </Text>
+                ))}
+              </View>
+            ) : null}
           </View>
         ) : null}
 
         {error ? (
           <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: 8, marginTop: space.md }}>
             <Ionicons name="alert-circle-outline" size={16} color={colors.accent} />
-            <Text style={{ flex: 1, fontSize: 12, color: colors.text2, lineHeight: 17 }}>{error}</Text>
+            <Text style={{ flex: 1, fontSize: 12, color: colors.text2, lineHeight: 17 }}>
+              {`${agent.name} could not reach your AI service. Check the connection or try again.`}
+            </Text>
             {retryRef.current ? (
               <Text
                 onPress={() => void send(undefined, { retry: true })}
                 style={{ fontSize: 12, color: colors.accent, fontWeight: '600' }}
               >
-                Retry
+                Try again
               </Text>
             ) : null}
             <Text
               onPress={() => setError(null)}
-              style={{ fontSize: 12, color: colors.accent, fontWeight: '600' }}
+              style={{ fontSize: 12, color: colors.muted, fontWeight: '600' }}
             >
               Dismiss
             </Text>
@@ -2176,6 +2363,31 @@ export default function ChatScreen() {
             <Ionicons name="stop-circle-outline" size={18} color={colors.text} />
             <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text }}>Stop</Text>
           </Pressable>
+        </View>
+      ) : null}
+
+      {!configured ? (
+        <View
+          style={{
+            backgroundColor: colors.soft,
+            paddingHorizontal: space.md,
+            paddingVertical: 8,
+            flexDirection: 'row',
+            alignItems: 'center',
+            gap: 8,
+            borderTopWidth: StyleSheet.hairlineWidth,
+            borderTopColor: colors.line,
+          }}
+        >
+          <Text style={{ flex: 1, fontSize: 12, color: colors.text2, lineHeight: 17 }}>
+            Sample data — replies are not from your AI service. Set it up.
+          </Text>
+          <Button
+            label="Set up"
+            variant="ghost"
+            small
+            onPress={() => navigation.navigate('Tabs', { screen: 'Settings' })}
+          />
         </View>
       ) : null}
 
@@ -2278,30 +2490,24 @@ export default function ChatScreen() {
         ) : (
           <Text style={{ fontSize: 14, color: colors.text2, lineHeight: 20 }}>{agent.role}</Text>
         )}
-        <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
-          <Button label="New session" icon="add" onPress={newSession} style={{ flex: 1 }} />
+        <SectionLabel>1. This chat</SectionLabel>
+        <View style={{ flexDirection: 'row', gap: space.sm }}>
+          <Button label="New chat" icon="add" onPress={newSession} style={{ flex: 1 }} />
           <Button
-            label={`Sessions (${sessions.length})`}
+            label={`Chats (${sessions.length})`}
             icon="albums-outline"
             onPress={() => setSheet('sessions')}
             style={{ flex: 1 }}
           />
         </View>
 
-        <SectionLabel>Memory</SectionLabel>
-        <Text style={{ fontSize: 13, color: colors.muted, marginBottom: 8 }}>
-          {agent.memoryMode === 'off'
-            ? 'This agent cannot read or write the workspace.'
-            : agent.memoryMode === 'ask'
-              ? 'Reads its files automatically; saves wait for your approval.'
-              : 'Reads shared and owned files; saves after each turn when enabled.'}
-        </Text>
+        <SectionLabel>2. What it remembers</SectionLabel>
         <PanelChoice
           colors={colors}
           options={[
-            { value: 'workspace', label: 'Workspace-backed', note: 'Keeps what it saves' },
-            { value: 'ask', label: 'Ask every time', note: 'Approval card before saving' },
-            { value: 'off', label: 'No memory', note: 'Do not read or write files' },
+            { value: 'workspace', label: 'On', note: 'Saves notes between chats' },
+            { value: 'ask', label: 'Ask me first', note: 'Asks before saving a note' },
+            { value: 'off', label: 'Off', note: 'Forgets everything after each chat' },
           ]}
           value={agent.memoryMode}
           onChange={(value) => {
@@ -2312,16 +2518,175 @@ export default function ChatScreen() {
           }}
         />
 
-        <SectionLabel>Working mode</SectionLabel>
-        <Text style={{ fontSize: 13, color: colors.muted, marginBottom: 8 }}>
-          Enforced by the harness, not the prompt. Plan only inspects; Auto still confirms deletes and cannot write outside its folder.
-        </Text>
+        <SectionLabel>3. What it can read</SectionLabel>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setReadsExpanded((current) => !current)}
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            backgroundColor: colors.soft,
+            borderRadius: radius,
+            paddingHorizontal: 14,
+            paddingVertical: 12,
+          }}
+        >
+          <Text style={{ fontSize: 14, color: colors.text, flex: 1 }}>
+            Shared files and its own files
+          </Text>
+          <Ionicons
+            name={readsExpanded ? 'chevron-up' : 'chevron-down'}
+            size={18}
+            color={colors.muted}
+          />
+        </Pressable>
+        {readsExpanded ? (
+          <View style={{ marginTop: 8 }}>
+            {(() => {
+              const ownFolder = agentFolder(agent).toLowerCase();
+              const folders = [...new Set(state.files.map((f) => pathTopFolder(filePath(f))).filter(Boolean))]
+                .filter((folder) => folder.toLowerCase() !== ownFolder)
+                .sort();
+              const granted = new Set((agent.readFolders ?? []).map((f) => f.toLowerCase()));
+              return folders.length ? (
+                <>
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginTop: 4 }}>
+                    Read folders
+                  </Text>
+                  {folders.map((folder) => {
+                    const on = granted.has(folder.toLowerCase());
+                    return (
+                      <Pressable
+                        key={folder}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: on }}
+                        onPress={() => {
+                          update((draft) => {
+                            const target = draft.agents.find((entry) => entry.id === agentId);
+                            if (!target) return;
+                            const current = new Set((target.readFolders ?? []).map((f) => f.toLowerCase()));
+                            if (current.has(folder.toLowerCase())) current.delete(folder.toLowerCase());
+                            else current.add(folder.toLowerCase());
+                            target.readFolders = [...current];
+                          });
+                        }}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 8,
+                          paddingVertical: 8,
+                          borderTopWidth: StyleSheet.hairlineWidth,
+                          borderTopColor: colors.line,
+                        }}
+                      >
+                        <Ionicons name={on ? 'checkbox' : 'square-outline'} size={18} color={on ? colors.accent : colors.muted} />
+                        <Text style={{ fontSize: 14, color: colors.text, flex: 1 }}>{folder}/</Text>
+                        {omni ? (
+                          <View
+                            style={{
+                              width: 30,
+                              height: 12,
+                              borderWidth: 1.5,
+                              borderRadius: 3,
+                              padding: 2,
+                              borderColor: on ? energy : colors.lineStrong,
+                            }}
+                          >
+                            <View style={{ flex: 1, borderRadius: 1, backgroundColor: on ? energy : 'transparent' }} />
+                          </View>
+                        ) : null}
+                      </Pressable>
+                    );
+                  })}
+                </>
+              ) : null;
+            })()}
+            <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginTop: 8 }}>Files</Text>
+            {(() => {
+              const otherFiles = state.files.filter((item) => item.agent !== agentId);
+              if (otherFiles.length === 0) {
+                return <Text style={{ fontSize: 13, color: colors.muted }}>No other files yet.</Text>;
+              }
+              const regularFiles = otherFiles.filter((item) => !isHelperWorkFile(item));
+              const workFiles = otherFiles.filter((item) => isHelperWorkFile(item));
+              const visibleFiles = showWorkFilesInReads ? [...regularFiles, ...workFiles] : regularFiles;
+              const fallback = state.files.filter((file) => file.agent === null).map((file) => file.id);
+              return (
+                <>
+                  {visibleFiles.map((item) => {
+                    const loaded = (agent.reads ?? fallback).includes(item.id);
+                    const owner = item.agent ? agentById(state, item.agent)?.name : undefined;
+                    return (
+                      <Pressable
+                        key={item.id}
+                        accessibilityRole="checkbox"
+                        accessibilityState={{ checked: loaded }}
+                        onPress={() => {
+                          update((draft) => {
+                            const target = draft.agents.find((entry) => entry.id === agentId);
+                            if (!target) return;
+                            const current =
+                              target.reads ??
+                              draft.files.filter((file) => file.agent === null).map((file) => file.id);
+                            target.reads = current.includes(item.id)
+                              ? current.filter((id) => id !== item.id)
+                              : [...current, item.id];
+                          });
+                        }}
+                        style={{
+                          flexDirection: 'row',
+                          alignItems: 'center',
+                          gap: 8,
+                          paddingVertical: 8,
+                          borderTopWidth: StyleSheet.hairlineWidth,
+                          borderTopColor: colors.line,
+                        }}
+                      >
+                        <Ionicons
+                          name={loaded ? 'checkbox' : 'square-outline'}
+                          size={18}
+                          color={loaded ? colors.accent : colors.muted}
+                        />
+                        <View style={{ flex: 1 }}>
+                          <Text style={{ fontSize: 14, color: colors.text }}>{displayFileTitle(item)}</Text>
+                          <Text style={{ fontSize: 12, color: colors.muted }}>
+                            {owner ? `${owner}'s note` : 'Shared'}
+                          </Text>
+                        </View>
+                      </Pressable>
+                    );
+                  })}
+                  {workFiles.length > 0 ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      onPress={() => setShowWorkFilesInReads((current) => !current)}
+                      style={{
+                        paddingVertical: 10,
+                        borderTopWidth: StyleSheet.hairlineWidth,
+                        borderTopColor: colors.line,
+                      }}
+                    >
+                      <Text style={{ fontSize: 13, color: colors.muted }}>
+                        {showWorkFilesInReads
+                          ? 'Hide helper work files'
+                          : `Show ${workFiles.length} helper work file${workFiles.length === 1 ? '' : 's'}`}
+                      </Text>
+                    </Pressable>
+                  ) : null}
+                </>
+              );
+            })()}
+          </View>
+        ) : null}
+
+        <SectionLabel>4. How much it may do</SectionLabel>
         <PanelChoice
           colors={colors}
           options={[
-            { value: 'plan', label: 'Plan', note: 'Inspect only, no changes' },
-            { value: 'build', label: 'Build', note: 'Normal rules and approvals' },
-            { value: 'auto', label: 'Auto', note: 'Acts without per-save approval' },
+            { value: 'plan', label: 'Look only', note: 'Reads files, makes no changes' },
+            { value: 'build', label: 'Normal', note: 'Asks before big changes' },
+            { value: 'auto', label: 'Automatic', note: 'Acts without asking each time' },
           ]}
           value={agent.mode ?? 'build'}
           onChange={(value) => {
@@ -2332,135 +2697,27 @@ export default function ChatScreen() {
           }}
         />
 
-        <SectionLabel>Files it loads</SectionLabel>
-        <Text style={{ fontSize: 13, color: colors.muted, marginBottom: 6 }}>
-          Files this agent owns are always loaded. Shared files are opt-in. Tapping a file here replaces the default shared reading; use the folders below to grant a whole folder instead.
-        </Text>
-        {(() => {
-          const ownFolder = agentFolder(agent).toLowerCase();
-          const folders = [...new Set(state.files.map((f) => pathTopFolder(filePath(f))).filter(Boolean))]
-            .filter((folder) => folder.toLowerCase() !== ownFolder)
-            .sort();
-          const granted = new Set((agent.readFolders ?? []).map((f) => f.toLowerCase()));
-          return folders.length ? (
-            <>
-              <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginTop: 4 }}>READ FOLDERS (read-only)</Text>
-              {folders.map((folder) => {
-                const on = granted.has(folder.toLowerCase());
-                return (
-                  <Pressable
-                    key={folder}
-                    accessibilityRole="checkbox"
-                    accessibilityState={{ checked: on }}
-                    onPress={() => {
-                      update((draft) => {
-                        const target = draft.agents.find((entry) => entry.id === agentId);
-                        if (!target) return;
-                        const current = new Set((target.readFolders ?? []).map((f) => f.toLowerCase()));
-                        if (current.has(folder.toLowerCase())) current.delete(folder.toLowerCase());
-                        else current.add(folder.toLowerCase());
-                        target.readFolders = [...current];
-                      });
-                    }}
-                    style={{
-                      flexDirection: 'row', alignItems: 'center', gap: 8, paddingVertical: 8,
-                      borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line,
-                    }}
-                  >
-                    <Ionicons name={on ? 'checkbox' : 'square-outline'} size={18} color={on ? colors.accent : colors.muted} />
-                    <Text style={{ fontSize: 14, color: colors.text, flex: 1 }}>{folder}/</Text>
-                    {omni ? (
-                      <View
-                        style={{
-                          width: 30,
-                          height: 12,
-                          borderWidth: 1.5,
-                          borderRadius: 3,
-                          padding: 2,
-                          borderColor: on ? energy : colors.lineStrong,
-                        }}
-                      >
-                        <View style={{ flex: 1, borderRadius: 1, backgroundColor: on ? energy : 'transparent' }} />
-                      </View>
-                    ) : null}
-                  </Pressable>
-                );
-              })}
-            </>
-          ) : null;
-        })()}
-        <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted, marginTop: 8 }}>FILES BY NAME</Text>
-        {state.files.filter((item) => item.agent !== agentId).length === 0 ? (
-          <Text style={{ fontSize: 13, color: colors.muted }}>No other files in the workspace yet.</Text>
-        ) : (
-          state.files
-            .filter((item) => item.agent !== agentId)
-            .map((item) => {
-              const fallback = state.files.filter((file) => file.agent === null).map((file) => file.id);
-              const loaded = (agent.reads ?? fallback).includes(item.id);
-              const owner = item.agent ? agentById(state, item.agent)?.name : undefined;
-              return (
-                <Pressable
-                  key={item.id}
-                  accessibilityRole="checkbox"
-                  accessibilityState={{ checked: loaded }}
-                  onPress={() => {
-                    update((draft) => {
-                      const target = draft.agents.find((entry) => entry.id === agentId);
-                      if (!target) return;
-                      const current =
-                        target.reads ??
-                        draft.files.filter((file) => file.agent === null).map((file) => file.id);
-                      target.reads = current.includes(item.id)
-                        ? current.filter((id) => id !== item.id)
-                        : [...current, item.id];
-                    });
-                  }}
-                  style={{
-                    flexDirection: 'row',
-                    alignItems: 'center',
-                    gap: 8,
-                    paddingVertical: 8,
-                    borderTopWidth: StyleSheet.hairlineWidth,
-                    borderTopColor: colors.line,
-                  }}
-                >
-                  <Ionicons
-                    name={loaded ? 'checkbox' : 'square-outline'}
-                    size={18}
-                    color={loaded ? colors.accent : colors.muted}
-                  />
-                  <View style={{ flex: 1 }}>
-                    <Text style={{ fontSize: 14, color: colors.text }}>{filePath(item)}</Text>
-                    <Text style={{ fontSize: 12, color: colors.muted }}>
-                      {owner ? `owned by ${owner}` : 'shared'}
-                    </Text>
-                  </View>
-                </Pressable>
-              );
-            })
-        )}
-
-        <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
-          <Button label="Compact context" icon="contract-outline" onPress={() => void compactNow()} style={{ flex: 1 }} />
-          <Button label="Clear memory" variant="danger" onPress={confirmClearMemory} style={{ flex: 1 }} />
+        <SectionLabel>More</SectionLabel>
+        <View style={{ flexDirection: 'row', gap: space.sm }}>
+          <Button label="Shorten chat" icon="contract-outline" onPress={() => void compactNow()} style={{ flex: 1 }} />
+          <Button label="Forget saved notes" variant="danger" onPress={confirmClearMemory} style={{ flex: 1 }} />
         </View>
         <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.sm }}>
           <Button
-            label="Open workspace"
+            label="Open files"
             icon="folder-open-outline"
             onPress={() => navigation.navigate('Tabs', { screen: 'Workspace' })}
             style={{ flex: 1 }}
           />
           {agent.type === 'system' ? null : (
-            <Button label="Delete agent" variant="danger" onPress={confirmDelete} style={{ flex: 1 }} />
+            <Button label="Delete helper" variant="danger" onPress={confirmDelete} style={{ flex: 1 }} />
           )}
         </View>
       </Sheet>
 
-      <Sheet visible={sheet === 'sessions'} onClose={() => setSheet(null)} title="Sessions">
+      <Sheet visible={sheet === 'sessions'} onClose={() => setSheet(null)} title="Chats">
         <Text style={{ fontSize: 13, color: colors.muted, lineHeight: 19 }}>
-          Memory carries across sessions. Conversation context does not.
+          Notes carry across chats. Earlier messages stay in each chat.
         </Text>
         {renaming ? (
           <View style={{ flexDirection: 'row', gap: 8, alignItems: 'center', marginTop: space.md }}>
@@ -2468,14 +2725,14 @@ export default function ChatScreen() {
               value={renaming.title}
               onChangeText={(title) => setRenaming({ ...renaming, title })}
               style={[styles.input, { flex: 1, color: colors.text, backgroundColor: colors.soft }]}
-              accessibilityLabel="Session name"
+              accessibilityLabel="Chat name"
               maxLength={60}
             />
             <Button label="Save" variant="primary" onPress={applyRename} />
             <Button label="Cancel" onPress={() => setRenaming(null)} />
           </View>
         ) : null}
-        <Button label="Start a new session" icon="add" variant="primary" onPress={newSession} style={{ marginTop: space.md }} />
+        <Button label="New chat" icon="add" variant="primary" onPress={newSession} style={{ marginTop: space.md }} />
         <View style={{ marginTop: space.md }}>
           {sessions.map((session) => {
             const active = session.id === sessionId;
@@ -2637,6 +2894,15 @@ export default function ChatScreen() {
         ) : null}
       </Sheet>
       <ImageViewer uri={viewer?.uri ?? null} title={viewer?.title} onClose={() => setViewer(null)} />
+      <HiddenVisualProbe
+        probe={visualProbe}
+        onResult={(res) => {
+          setVisualProbe((curr) => (curr?.id === res.id ? null : curr));
+          const resolver = probeResolverRef.current;
+          probeResolverRef.current = null;
+          resolver?.(res);
+        }}
+      />
       <Modal visible={!!expandedVisual} transparent animationType="fade" onRequestClose={() => setExpandedVisual(null)}>
         <View style={{ flex: 1, backgroundColor: 'rgba(0,0,0,0.8)', justifyContent: 'center', padding: 16 }}>
           <View style={{ backgroundColor: colors.canvas, borderRadius: 12, padding: 8, maxHeight: '90%', width: '100%' }}>
@@ -2894,10 +3160,49 @@ function InfoCardView({
 }) {
   const [open, setOpen] = useState(false);
   const details = card.details ?? [];
+  const rawLines = card.text
+    .split('\n')
+    .map((line) => line.trim())
+    .filter(Boolean);
+  const isToolActivity = card.label === 'Tool activity';
+
+  if (isToolActivity) {
+    const stepItems = details.length ? details : rawLines;
+    const summary = summarizeToolWork(rawLines, stepItems.length);
+    return (
+      <View style={[styles.infoCard, { backgroundColor: colors.soft }]}>
+        <Pressable
+          accessibilityRole="button"
+          onPress={() => setOpen((current) => !current)}
+          style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}
+        >
+          <Text style={{ fontSize: 13, color: colors.text2, flex: 1 }} numberOfLines={1}>
+            {summary}
+          </Text>
+          <Ionicons
+            name={open ? 'chevron-down' : 'chevron-forward'}
+            size={15}
+            color={colors.muted}
+          />
+        </Pressable>
+        {open
+          ? stepItems.map((line, index) => (
+              <Text
+                key={`detail-${index}`}
+                style={{ fontSize: 12, color: colors.muted, lineHeight: 18, marginTop: index === 0 ? 8 : 4 }}
+              >
+                {plainToolStep(line)}
+              </Text>
+            ))
+          : null}
+      </View>
+    );
+  }
+
   return (
     <View style={[styles.infoCard, { backgroundColor: colors.soft }]}>
-      <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
-        {(card.label ?? 'Info').toUpperCase()}
+      <Text style={{ fontSize: 12, fontWeight: '600', color: colors.muted }}>
+        {card.label ?? 'Info'}
       </Text>
       <Text style={{ fontSize: 14, color: colors.text, lineHeight: 21, marginTop: 4 }}>
         {card.text}
@@ -2915,7 +3220,7 @@ function InfoCardView({
             onPress={() => setOpen((current) => !current)}
             style={{ fontSize: 12, fontWeight: '600', color: colors.accent, marginTop: 8 }}
           >
-            {open ? 'Hide full log' : `Show all ${details.length} steps`}
+            {open ? 'Hide details' : `Show all ${details.length} steps`}
           </Text>
           {open
             ? details.map((line, index) => (

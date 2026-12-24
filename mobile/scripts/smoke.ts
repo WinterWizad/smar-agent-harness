@@ -7313,6 +7313,77 @@ async function main() {
     console.log('VISUAL CHECKS OK');
   }
 
+  // ---- Response verification & visual format gates ----
+  {
+    const {
+      shouldVerifyTurn,
+      normalizeVisualResponse,
+      runDeterministicGates,
+      parseCriteriaResult,
+      parseEvaluationResult,
+      buildRepairPrompt,
+    } = await import('../src/services/verification/responseGates');
+
+    // Triggering: visual, complex, simple skip, alwaysVerify
+    const tDiag = shouldVerifyTurn({ userText: 'Show me a diagram of a computer' });
+    assert.equal(tDiag.verify, true);
+    assert.equal(tDiag.expectVisual, true);
+    assert.equal(tDiag.reason, 'visual');
+
+    const tComplex = shouldVerifyTurn({ userText: 'Compare React Native and Flutter step by step' });
+    assert.equal(tComplex.verify, true);
+    assert.equal(tComplex.expectVisual, false);
+    assert.equal(tComplex.reason, 'complex');
+
+    const tSimple = shouldVerifyTurn({ userText: 'hi' });
+    assert.equal(tSimple.verify, false);
+    assert.equal(tSimple.reason, 'skip');
+
+    const tAlways = shouldVerifyTurn({ userText: 'hi', alwaysVerify: true });
+    assert.equal(tAlways.verify, true);
+    assert.equal(tAlways.reason, 'always');
+
+    // Normalization: ```html fence -> ```smar-ui when visual expected
+    const rawHtmlReply = 'Here is the diagram:\n```html\n<title>Computer</title>\n<div>CPU -> RAM</div>\n```';
+    const norm = normalizeVisualResponse(rawHtmlReply, true);
+    assert.equal(norm.converted, true);
+    assert.ok(norm.normalizedText.includes('```smar-ui title="Computer"'));
+
+    const detPass = runDeterministicGates(norm.normalizedText, { expectVisual: true, visualReplies: true });
+    assert.equal(detPass.ok, true, detPass.failures.join('; '));
+    assert.equal(detPass.visuals.length, 1);
+
+    // Fails when visual expected but only plain text returned
+    const detMissingVis = runDeterministicGates('CPU, RAM, Disk.', { expectVisual: true, visualReplies: true });
+    assert.equal(detMissingVis.ok, false);
+
+    // Fails on unclosed fence / unclosed <script>
+    const detUnclosed = runDeterministicGates('```smar-ui title="Bad"\n<script>console.log(1)\n```', {
+      expectVisual: true,
+      visualReplies: true,
+    });
+    assert.equal(detUnclosed.ok, false);
+
+    // Criteria + Evaluation + Repair prompt parsing
+    const criteria = parseCriteriaResult('```json\n{"criteria":["Includes smar-ui block","Labels CPU and RAM"]}\n```');
+    assert.deepEqual(criteria, ['Includes smar-ui block', 'Labels CPU and RAM']);
+
+    const evalFail = parseEvaluationResult('{"passed":false,"failed":["Missing RAM label"]}');
+    assert.equal(evalFail.passed, false);
+    assert.deepEqual(evalFail.failed, ['Missing RAM label']);
+
+    const repairMsgs = buildRepairPrompt({
+      userText: 'Diagram of computer',
+      draftText: 'CPU only',
+      failures: ['Missing RAM label'],
+      expectVisual: true,
+    });
+    assert.ok(repairMsgs[0].content.includes('smar-ui'));
+    assert.ok(repairMsgs[1].content.includes('Missing RAM label'));
+
+    console.log('VERIFICATION GATES OK');
+  }
+
   console.log('SMOKE OK —', {
     agents: state.agents.length,
     files: state.files.length,

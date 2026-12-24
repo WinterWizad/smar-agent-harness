@@ -229,6 +229,13 @@ export interface Message {
   };
   /** Structured parts of an agent reply; visuals live as blobs, not text. */
   parts?: MessagePart[];
+  /** Present only when verification ran and failed after retries (silent on pass). */
+  verification?: {
+    passed: boolean;
+    warnings: string[];
+    criteriaCount?: number;
+    repairAttempts?: number;
+  };
   /** Seed/demo message that can be removed with "Clear demo data". */
   demo?: boolean;
 }
@@ -264,6 +271,10 @@ export interface Settings {
   customModels: string[];
   /** Render agent-generated visuals in chat. Off shows compact placeholders. */
   visualReplies: boolean;
+  /** Force pre-output test-case & visual verification gates on every chat turn. */
+  alwaysVerifyResponses?: boolean;
+  /** Optional faster/cheaper model ID for criteria generation & verification judging. */
+  verifierModel?: string;
   /** Power-only Linux terminal feature. Off hides the Terminal/Browser UI. */
   terminalEnabled: boolean;
   /** Soft storage budget for the Linux environment, in MB. */

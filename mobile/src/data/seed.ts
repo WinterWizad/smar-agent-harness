@@ -488,6 +488,8 @@ export function createSeedState(): AppState {
       agentModels: {},
       customModels: [],
       visualReplies: true,
+      alwaysVerifyResponses: false,
+      verifierModel: '',
       terminalEnabled: true,
       terminalStorageBudgetMB: 2048,
       terminalMaxSessions: 4,

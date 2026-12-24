@@ -1301,6 +1301,28 @@ async function complete(
   return nonStreaming(state, keys, payload);
 }
 
+export async function runVerifierCompletion(params: {
+  state: AppState;
+  keys: ApiKeyMap;
+  agent: Agent;
+  messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
+  maxTokens?: number;
+  useMainModel?: boolean;
+}): Promise<string> {
+  const verifierModel = params.state.settings.verifierModel?.trim();
+  const model =
+    !params.useMainModel && verifierModel
+      ? verifierModel
+      : effectiveModelFor(params.state.settings, params.agent);
+  return complete(
+    params.state,
+    params.keys,
+    params.messages,
+    params.maxTokens ?? 1200,
+    model,
+  );
+}
+
 export async function extractMemory(
   state: AppState,
   keys: ApiKeyMap,
