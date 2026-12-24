@@ -2,8 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { View, Text, Pressable, StyleSheet, Platform } from 'react-native';
 import { MAX_ACTIVE_WEBVIEWS, VISUAL_HEIGHT_MAX, VISUAL_HEIGHT_MIN } from '../visual/contract';
 import { ChatVisual } from './ChatVisual';
+import { NativeVisualCard } from './NativeVisualCard';
 import { buildVisualDocument } from '../visual/visualDocument';
 import { canAcquireVisualSlot } from '../visual/parts';
+import { parseDeclarativeVisual, type DeclarativeVisual } from '../visual/declarative';
+import { getVisualState, setVisualState } from '../visual/visualState';
 import { useTheme } from '../theme';
 
 let activeVisuals = 0;
@@ -32,6 +35,7 @@ export function VisualCard(props: VisualCardProps) {
   const [allowed, setAllowed] = useState(false);
   const [slotTick, setSlotTick] = useState(0);
   const [revision, setRevision] = useState(0);
+  const [nativeSpec, setNativeSpec] = useState<DeclarativeVisual | null>(null);
 
   useEffect(() => {
     const bump = () => setSlotTick((t) => t + 1);
@@ -42,7 +46,7 @@ export function VisualCard(props: VisualCardProps) {
   }, []);
 
   useEffect(() => {
-    if (!canAcquireVisualSlot(visible, status, activeVisuals, MAX_ACTIVE_WEBVIEWS, bypassSlotCap)) {
+    if (nativeSpec || !canAcquireVisualSlot(visible, status, activeVisuals, MAX_ACTIVE_WEBVIEWS, bypassSlotCap)) {
       setAllowed(false);
       return;
     }
@@ -54,7 +58,7 @@ export function VisualCard(props: VisualCardProps) {
         notifySlotListeners();
       }
     };
-  }, [visible, status, slotTick, bypassSlotCap]);
+  }, [nativeSpec, visible, status, slotTick, bypassSlotCap]);
   const [doc, setDoc] = useState<string | null>(null);
   const [height, setHeight] = useState(initialHeight ?? 240);
   const [failed, setFailed] = useState(false);
@@ -62,6 +66,7 @@ export function VisualCard(props: VisualCardProps) {
 
   useEffect(() => {
     if (status !== 'ready' || !visualId) {
+      setNativeSpec(null);
       setDoc(null);
       return;
     }
@@ -79,11 +84,19 @@ export function VisualCard(props: VisualCardProps) {
           setFailed(true);
           return;
         }
+        const parsedNative = parseDeclarativeVisual(source);
+        if (parsedNative) {
+          setNativeSpec(parsedNative);
+          setDoc(null);
+          return;
+        }
+        setNativeSpec(null);
         setDoc(
           buildVisualDocument({
             title,
             source,
             visualId,
+            initialState: getVisualState(visualId),
             theme: {
               bg: colors.canvas,
               surface: colors.soft,
@@ -112,6 +125,19 @@ export function VisualCard(props: VisualCardProps) {
           {reason ? `Unavailable: ${reason}` : 'Visual unavailable.'}
         </Text>
       </View>
+    );
+  }
+
+  if (nativeSpec) {
+    return (
+      <NativeVisualCard
+        visualId={visualId}
+        title={title}
+        spec={nativeSpec}
+        busy={busy}
+        onAction={props.onAction}
+        onGesture={props.onGesture}
+      />
     );
   }
 
@@ -166,6 +192,10 @@ export function VisualCard(props: VisualCardProps) {
         onHeight={(h) => setHeight(Math.max(VISUAL_HEIGHT_MIN, Math.min(VISUAL_HEIGHT_MAX, h)))}
         onReload={() => setRevision((r) => r + 1)}
         onMessage={(msg: any) => {
+          if (msg?.type === 'smar-state' && msg.state && typeof msg.state === 'object') {
+            setVisualState(visualId, msg.state);
+            return;
+          }
           if (msg && (msg.action === 'send' || msg.action === 'open')) {
             const res = props.onAction?.(msg);
             if (res && typeof msg.requestId === 'string') {

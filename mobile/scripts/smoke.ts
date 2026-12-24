@@ -7893,6 +7893,62 @@ async function main() {
     console.log('ISSUES 28-29 CHECKS OK');
   }
 
+  // ---- VISUAL UPGRADES CHECKS (LINT + WIDGET STATE + DECLARATIVE NATIVE UI) ----
+  {
+    const { buildVisualDocument, lintVisualSource, sanitizeVisualSource } = await import(
+      '../src/visual/visualDocument'
+    );
+    const { clearVisualState, getVisualState, setVisualState } = await import('../src/visual/visualState');
+    const { parseDeclarativeVisual } = await import('../src/visual/declarative');
+
+    // 1. Pre-render lint & external script stripping
+    const badHtml = '<script src="https://cdn.example/x.js"></script><img src="https://a.com/x.png"><svg><circle/>';
+    const lintBad = lintVisualSource(badHtml);
+    assert.equal(lintBad.ok, false);
+    assert.ok(lintBad.issues.includes('external-script'));
+    assert.ok(lintBad.issues.includes('external-url'));
+    assert.ok(lintBad.issues.includes('unbalanced-svg'));
+    assert.ok(!sanitizeVisualSource(badHtml).includes('cdn.example'));
+    assert.equal(lintVisualSource('<svg viewBox="0 0 10 10"><circle cx="5" cy="5" r="2"/></svg>').ok, true);
+
+    // 2. Persistent widget state + buildVisualDocument injection
+    clearVisualState();
+    assert.equal(setVisualState('v-state-1', { tab: 'b', count: 2 }), true);
+    assert.deepEqual(getVisualState('v-state-1'), { tab: 'b', count: 2 });
+    assert.equal(setVisualState('v-state-bad', ['not-object'] as any), false);
+    const statefulDoc = buildVisualDocument({
+      title: 'Tabs',
+      source: '<p>ok</p>',
+      visualId: 'v-state-1',
+      initialState: getVisualState('v-state-1'),
+    });
+    assert.ok(statefulDoc.includes('window.__SMAR_STATE__ = {"tab":"b","count":2}'));
+    assert.ok(statefulDoc.includes('getState:') && statefulDoc.includes('setState:'));
+    assert.ok(statefulDoc.includes('safeKey'));
+    clearVisualState('v-state-1');
+    assert.equal(getVisualState('v-state-1'), undefined);
+
+    // 3. Declarative JSON UI parser
+    const dec = parseDeclarativeVisual(
+      JSON.stringify({
+        title: 'Weekly Summary',
+        blocks: [
+          { type: 'metrics', items: [{ label: 'Spend', value: '$42', note: '-10%' }] },
+          { type: 'list', items: [{ label: 'Top', value: 'Coffee' }] },
+          { type: 'table', columns: ['Day', 'Total'], rows: [['Mon', '$12']] },
+          { type: 'checklist', items: [{ id: 'c1', label: 'Review receipts', checked: true }] },
+          { type: 'actions', items: [{ label: 'Refresh', send: 'Refresh summary', primary: true }] },
+        ],
+      }),
+    );
+    assert.ok(dec && dec.blocks.length === 5);
+    assert.equal(dec.title, 'Weekly Summary');
+    assert.equal(parseDeclarativeVisual('<div>Not JSON</div>'), null);
+    assert.equal(parseDeclarativeVisual('{bad json'), null);
+
+    console.log('VISUAL UPGRADES CHECKS OK');
+  }
+
   console.log('SMOKE OK —', {
     agents: state.agents.length,
     files: state.files.length,

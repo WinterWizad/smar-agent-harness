@@ -23,9 +23,10 @@ export const CSP =
   "script-src 'unsafe-inline'; connect-src 'none'; frame-src 'none'; object-src 'none'; " +
   "form-action 'none'; base-uri 'none'; worker-src 'none';";
 
-/** Defensive strip of dangerous structural tags. Scripts/styles/forms stay. */
 export function sanitizeVisualSource(src: string): string {
   let out = src;
+  // Strip external <script src="..."> blocks since CSP blocks network scripts.
+  out = out.replace(/<script\b[^>]*\bsrc\s*=[^>]*>[\s\S]*?<\/script>/gi, '');
   const tags = ['iframe', 'object', 'embed', 'link', 'meta', 'base'];
   for (const tag of tags) {
     const re = new RegExp(`<${tag}\\b[^>]*>`, 'gi');
@@ -34,6 +35,31 @@ export function sanitizeVisualSource(src: string): string {
     out = out.replace(closeRe, '');
   }
   return out;
+}
+
+/** Pre-render lint check for patterns blocked by CSP or broken HTML structure. */
+export function lintVisualSource(src: string): { ok: boolean; issues: string[] } {
+  const issues: string[] = [];
+  if (/<script\b[^>]*\bsrc\s*=/i.test(src)) {
+    issues.push('external-script');
+  }
+  if (/(?:src|href)\s*=\s*["']https?:\/\//i.test(src) || /url\(\s*["']?https?:\/\//i.test(src)) {
+    issues.push('external-url');
+  }
+  if (/\b(?:fetch|XMLHttpRequest|WebSocket|EventSource)\s*\(/i.test(src)) {
+    issues.push('network-api');
+  }
+  if (/\beval\s*\(|new\s+Function\s*\(/i.test(src)) {
+    issues.push('dynamic-eval');
+  }
+  for (const tag of ['script', 'style', 'svg']) {
+    const opens = (src.match(new RegExp(`<${tag}\\b[^>]*>`, 'gi')) ?? []).filter((t) => !t.endsWith('/>')).length;
+    const closes = (src.match(new RegExp(`</${tag}>`, 'gi')) ?? []).length;
+    if (opens !== closes) {
+      issues.push(`unbalanced-${tag}`);
+    }
+  }
+  return { ok: issues.length === 0, issues };
 }
 
 function themeCss(vars: ThemeVars): string {
@@ -61,9 +87,16 @@ const RUNTIME = `
   }
 
   var pending = {};
+  var widgetState = (window.__SMAR_STATE__ && typeof window.__SMAR_STATE__ === 'object') ? window.__SMAR_STATE__ : {};
   window.SMAR = {
     send: function(text){ var rid = sendEnvelope('send', text, null); pending[rid] = {el:null}; return rid; },
-    open: function(url){ var rid = sendEnvelope('open', null, url); pending[rid] = {el:null}; return rid; }
+    open: function(url){ var rid = sendEnvelope('open', null, url); pending[rid] = {el:null}; return rid; },
+    getState: function(){ try { return JSON.parse(JSON.stringify(widgetState)); } catch(e){ return {}; } },
+    setState: function(next){
+      if (!next || typeof next !== 'object' || Array.isArray(next)) return;
+      widgetState = Object.assign({}, widgetState, next);
+      post({type:'smar-state', visualId:visualId, state:widgetState});
+    }
   };
 
   // declarative: data-smar-send / data-smar-open on any element
@@ -102,7 +135,8 @@ const RUNTIME = `
     var data = new FormData(form);
     var text = tmpl;
     data.forEach(function(val, key){
-      text = text.replace(new RegExp('\\{\\{\\s*'+key+'\\s*\\}\\}', 'g'), String(val));
+      var safeKey = String(key).replace(/[.*+?^\${}()|[\]\\]/g, '\\$&');
+      text = text.replace(new RegExp('\\{\\{\\s*'+safeKey+'\\s*\\}\\}', 'g'), String(val));
     });
     var rid = sendEnvelope('send', text, null);
     markPendingControl(form, rid);
@@ -180,6 +214,7 @@ export interface BuildOptions {
   source: string;
   visualId: string;
   theme?: Partial<ThemeVars>;
+  initialState?: Record<string, unknown>;
 }
 
 export function buildVisualDocument(opts: BuildOptions): string {
@@ -201,7 +236,7 @@ export function buildVisualDocument(opts: BuildOptions): string {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="${CSP}">
 <style>${themeCss(theme)}</style>
-<script>window.__VISUAL_ID__ = ${JSON.stringify(opts.visualId)};</script>
+<script>window.__VISUAL_ID__ = ${JSON.stringify(opts.visualId)};window.__SMAR_STATE__ = ${JSON.stringify(opts.initialState ?? {})};</script>
 ${RUNTIME}
 <script>
 window.addEventListener('message', function(e) {

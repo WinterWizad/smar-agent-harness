@@ -456,7 +456,7 @@ export function systemPrompt(state: AppState, agent: Agent): string {
       ? [
           '',
           'Visual replies (optional):',
-          '- At most one compact ```smar-ui title="..."``` HTML/CSS/SVG (+ optional inline JS) block (320-600px; no external URLs, fonts, images, scripts, libraries, eval, or network) only when a visual genuinely helps. Use theme CSS vars (--bg, --surface, --text, --muted, --accent, --line). Use real <button>/<select>/<input> controls with data-smar-send, data-smar-open, window.SMAR.send(), or window.SMAR.open() so taps send a normal user message; prose must still make sense if JS/visual fails.',
+          '- At most one compact ```smar-ui title="..."``` block when a visual genuinely helps. Prefer declarative JSON (`{"blocks":[{"type":"metrics"|"list"|"table"|"checklist"|"actions"|"text",...}]}`) for structured cards/tables/checklists/buttons (renders natively). For custom diagrams/calculators, use inline HTML/CSS/SVG (+ optional inline JS, 320-600px, no external URLs/scripts/eval/network), theme CSS vars (--bg, --surface, --text, --muted, --accent, --line), data-smar-send, data-smar-open, window.SMAR.send(), window.SMAR.open(), and window.SMAR.getState()/setState(). Prose must still make sense if the visual fails.',
         ]
       : []),
     `\n${timeLine()}`,
