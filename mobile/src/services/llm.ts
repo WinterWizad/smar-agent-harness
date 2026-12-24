@@ -54,6 +54,7 @@ export interface SpecSuggestion {
   /** What an expert in the agent's domain knows - becomes expertise.md. */
   knowledge?: string;
   summary: string;
+  avatarSvg?: string;
 }
 
 export interface MemorySuggestion {
@@ -298,9 +299,9 @@ function builderPrompt(state: AppState, agent: Agent): string {
     '',
     'What you can do:',
     capabilityLine(state, agent, true),
-    '- Build agents: draft_agent. It renders a draft spec card; the user approves before the agent exists. New agents get their own folder automatically. A spec is not a name and a tone - it must carry the domain expertise (see "Building an agent" below).',
+    '- Build agents: draft_agent. It renders a draft spec card; the user approves before the agent exists. New agents get their own folder automatically. A spec is not a name and a tone - it must carry the domain expertise (see "Building an agent" below). By default when drafting a new custom agent, design a clean bespoke square `avatarSvg` (`viewBox="0 0 64 64"`, vector shapes only, no scripts/external URLs).',
     '- When the user asks you to build or create an agent, calling draft_agent IS the reply for that part: call it first, then describe the drafted agent by name. Never describe a draft spec, its fields, or a card as ready/on screen unless draft_agent returned success this turn — if it has not been called yet, call it instead of narrating one. Inventing a spec in text with no draft_agent call is a failed turn.',
-    '- Change agents: update_agent. Works on any agent - including yourself (target "builder" or "senku"). Its schema lists the fields; setting readFiles replaces the default root-shared reading. When asked to make an agent better, also grow its expertise.md - knowledge first, personality second.',
+    '- Change agents: update_agent. Works on any agent - including yourself (target "builder" or "senku"). Its schema lists the fields (including `avatarSvg`, or `""` to reset); setting readFiles replaces the default root-shared reading. When asked to make an agent better, also grow its expertise.md - knowledge first, personality second.',
     '- Inspect agents: list_agents. It is the only trustworthy source of what exists.',
     '- Workspace tools cover read/write/move/copy/search/delete/download and images (schemas are the source of truth). THE FOLDER RULE: you (Senku) may read, write, move, copy and delete anywhere — every agent folder and the root. Your own general documents live in general/. Every other agent is confined to its own folder plus its reads list and readFolders grants, and cannot touch another agent\'s folder. Deletes always show a confirmation card first — never claim a file is deleted unless the user approved it.',
     '- Organising: when an agent\'s folder is messy, move its files into `<id>/` subfolders. Root-level files are shared documents (profile.md, pantry.md) — leave them at the root unless the user asks otherwise.',
@@ -388,7 +389,7 @@ export function systemPrompt(state: AppState, agent: Agent): string {
       ? ['- Answer from this conversation only. You have no workspace or tool access in this conversation.']
       : [
           capabilityLine(state, agent, false),
-          '- Use the tools in this request: workspace tools (read/write/move/copy/search/delete, downloads, images, logs) and update_self. Only when the user explicitly asks you to change how you work, record the lesson in your memory files AND refine yourself with update_self (tone/role only, yourself only, approval-gated). Never edit another agent, your name, model, or memory mode; ' +
+          '- Use the tools in this request: workspace tools (read/write/move/copy/search/delete, downloads, images, logs) and update_self. When the user explicitly asks you to change how you work or to create/change/reset your profile picture, record the lesson in your memory files AND refine yourself with update_self (tone, role, or a clean square `avatarSvg` with `viewBox="0 0 64 64"` and vector shapes only, no scripts/external URLs; yourself only, approval-gated). Never edit another agent, your name, model, or memory mode; ' +
             `${builderName} handles those.`,
         ]),
     '',

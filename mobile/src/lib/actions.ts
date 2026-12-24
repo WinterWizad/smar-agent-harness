@@ -2,6 +2,7 @@ import type { Agent, AppState, Draft, Message, WorkspaceFile } from '../types';
 import { pick, slugify, uid, uniqueId } from './id';
 import { hasVisualParts, messagePreview } from '../visual/parts';
 import { defaultTerminalAccess } from './terminalState';
+import { normalizeAvatarSvg } from './avatarSvg';
 import { ID_THEMES, TEMPLATES } from '../data/seed';
 
 export function agentById(state: AppState, id: string | null | undefined): Agent | undefined {
@@ -362,6 +363,7 @@ export function createAgentFromDraft(state: AppState, draft: Draft): Agent {
   const theme =
     template?.theme ?? pick(ID_THEMES.filter((name) => name !== 'slate'), `${id}-theme`);
   const art = template?.art ?? (draft.tools.includes('Photo input') ? 'magnifier' : 'person');
+  const avatarSvg = normalizeAvatarSvg(draft.avatarSvg);
   const agent: Agent = {
     id,
     name: draft.name.trim() || 'New agent',
@@ -369,6 +371,7 @@ export function createAgentFromDraft(state: AppState, draft: Draft): Agent {
     tone: draft.tone,
     art,
     portrait: template?.portrait,
+    ...(avatarSvg ? { avatarSvg } : {}),
     theme,
     time: 'Now',
     unread: 0,

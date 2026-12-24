@@ -7,6 +7,7 @@ import type { Agent, AppState, McpServerConfig, MemoryMode, ScheduledJob, Worksp
 import { uid } from '../lib/id';
 import { formatJobTime, jobStatus, parseTimeOfDay } from '../lib/jobs';
 import { readTextWindow } from '../lib/textWindow';
+import { validateAndSanitizeAvatarSvg } from '../lib/avatarSvg';
 import {
   MCP_PRESETS,
   McpClient,
@@ -110,6 +111,7 @@ export interface AgentDraftInput {
   /** Expert domain knowledge; saved as expertise.md when the agent is created. */
   knowledge?: string;
   description: string;
+  avatarSvg?: string;
 }
 
 const MAX_FETCH_CHARS = 8000;
@@ -161,6 +163,19 @@ const MUTATING_TOOLS = new Set([
 const MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const DOWNLOAD_MIME = /^(image\/(png|jpe?g|gif|webp)|application\/(pdf|json)|text\/(plain|csv|markdown))/i;
+
+/** Validate an optional `avatarSvg` tool argument; `allowClear` permits `""` to reset. */
+function parseAvatarSvgArg(
+  raw: unknown,
+  allowClear: boolean,
+): { ok: true; value: string | undefined } | { ok: false; error: string } {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (typeof raw !== 'string') return { ok: false, error: 'avatarSvg must be a string.' };
+  if (raw.trim() === '') return { ok: true, value: allowClear ? '' : undefined };
+  const res = validateAndSanitizeAvatarSvg(raw);
+  if (!res.ok) return { ok: false, error: res.error };
+  return { ok: true, value: res.svg };
+}
 
 /** Saved under the app's own documents directory; never outside the sandbox. */
 function workspaceDir(): Directory {
@@ -400,12 +415,17 @@ const BASE_TOOL_DEFINITIONS: ToolDef[] = [
     function: {
       name: 'update_self',
       description:
-        "Refine YOUR OWN persona — only tone and role, only for yourself, only when the user asks you to change how you work (e.g. 'be more concise', 'focus more on budgets'). Sends a save card for approval when confirmation is on; never edits other agents (that is Senku's job via update_agent) and never changes your name, model, or memory mode. Only send the fields that change. Keep tone to 2-4 words and role to one short fragment.",
+        "Refine YOUR OWN persona — tone, role, or avatarSvg, only for yourself, only when the user asks you to change how you work or look (e.g. 'be more concise', 'focus more on budgets', 'change your profile picture'). Sends a save card for approval when confirmation is on; never edits other agents (that is Senku's job via update_agent) and never changes your name, model, or memory mode. Only send the fields that change. Keep tone to 2-4 words and role to one short fragment.",
       parameters: {
         type: 'object',
         properties: {
           role: { type: 'string', description: 'One short sentence fragment refining your role' },
           tone: { type: 'string', description: '2-4 words refining your tone/voice' },
+          avatarSvg: {
+            type: 'string',
+            description:
+              'Optional square SVG avatar (<svg viewBox="0 0 64 64">...</svg>, vector shapes only, no scripts/external URLs/foreignObject, <= 12 KB). Pass "" to reset to default portrait/initials.',
+          },
           reason: { type: 'string', description: 'Why this change, logged to your learning log (e.g. what the user corrected)' },
         },
         additionalProperties: false,
@@ -539,13 +559,18 @@ const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
     function: {
       name: 'update_agent',
       description:
-        'Change an existing agent in place: role, tone, memory mode, per-agent model, or the workspace files it owns. Only send the fields that change.',
+        'Change an existing agent in place: role, tone, avatarSvg, memory mode, per-agent model, or the workspace files it owns. Only send the fields that change.',
       parameters: {
         type: 'object',
         properties: {
           agent: { type: 'string', description: 'Agent id or exact name from list_agents' },
           role: { type: 'string', description: 'One short sentence fragment' },
           tone: { type: 'string', description: '2-4 words' },
+          avatarSvg: {
+            type: 'string',
+            description:
+              'Optional square SVG avatar (<svg viewBox="0 0 64 64">...</svg>, vector shapes only, no scripts/external URLs/foreignObject, <= 12 KB). Pass "" to reset to default portrait/initials.',
+          },
           memoryMode: {
             type: 'string',
             enum: ['workspace', 'ask', 'off'],
@@ -610,6 +635,11 @@ const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
             type: 'string',
             description:
               'What an expert in this domain knows and how they reason: concepts, methods, numbers/thresholds, common mistakes, safety limits. 8-20 dense lines. Saved as expertise.md in the agent folder and loaded every turn. Always research this before drafting.',
+          },
+          avatarSvg: {
+            type: 'string',
+            description:
+              'Optional bespoke square SVG avatar (<svg viewBox="0 0 64 64">...</svg>, vector shapes only, no scripts/external URLs/foreignObject, <= 12 KB).',
           },
           summary: { type: 'string', description: 'One sentence on what it does' },
         },
@@ -1307,7 +1337,7 @@ export function createToolRunner(params: {
     /** When set, the approved card appends this line to notes instead of merging rows. */
     appendToNotes?: string;
     /** When set, approving the card also applies this change to the agent. */
-    agentPatch?: { agentId: string; tone?: string; role?: string };
+    agentPatch?: { agentId: string; tone?: string; role?: string; avatarSvg?: string };
   }) => void;
   /**
    * Destructive deletes go through a confirmation card: the runner shows it
@@ -2399,9 +2429,17 @@ export function createToolRunner(params: {
         }
         const role = typeof args.role === 'string' ? args.role.trim().slice(0, 120) : '';
         const tone = typeof args.tone === 'string' ? args.tone.trim().slice(0, 60) : '';
-        if (!role && !tone) {
+        const avatarRes = parseAvatarSvgArg(args.avatarSvg, true);
+        if (!avatarRes.ok) {
           return {
-            content: 'No role or tone change was supplied, so nothing changed. Do not retry this call; reply to the user.',
+            content: JSON.stringify({ ok: false, error: avatarRes.error }),
+            step: { name: call.name, label: 'Invalid avatarSvg', ok: false },
+          };
+        }
+        const avatarPatch = avatarRes.value;
+        if (!role && !tone && avatarPatch === undefined) {
+          return {
+            content: 'No role, tone, or avatarSvg change was supplied, so nothing changed. Do not retry this call; reply to the user.',
             step: { name: call.name, label: 'Nothing to change', ok: false },
           };
         }
@@ -2409,15 +2447,23 @@ export function createToolRunner(params: {
         const changes: string[] = [];
         if (tone) changes.push(`tone: ${tone}`);
         if (role) changes.push(`role: ${role}`);
+        if (avatarPatch !== undefined) {
+          changes.push(avatarPatch === '' ? 'avatar: reset to default' : 'avatar: updated custom SVG');
+        }
         if (confirmWrites) {
           suggestSave({
             fileName: `${agentFolder(agent)}/learning-log.md`,
             rows: changes.map((c) => ['Self-change', c] as [string, string]),
             notes: reason || undefined,
-            agentPatch: { agentId: agent.id, tone: tone || undefined, role: role || undefined },
+            agentPatch: {
+              agentId: agent.id,
+              tone: tone || undefined,
+              role: role || undefined,
+              ...(avatarPatch !== undefined ? { avatarSvg: avatarPatch } : {}),
+            },
           });
           return {
-            content: `A save card proposing this change to yourself (${changes.join('; ')}) was shown to the user for approval. Nothing has changed yet — do not claim the new tone/role is live.`,
+            content: `A save card proposing this change to yourself (${changes.join('; ')}) was shown to the user for approval. Nothing has changed yet — do not claim the new persona is live.`,
             step: { name: call.name, label: 'Asked to refine self', ok: true, pending: true },
           };
         }
@@ -2427,6 +2473,10 @@ export function createToolRunner(params: {
         const self = state.agents.find((item) => item.id === agent.id) ?? agent;
         if (tone) self.tone = tone;
         if (role) self.role = role;
+        if (avatarPatch !== undefined) {
+          if (avatarPatch === '') delete self.avatarSvg;
+          else self.avatarSvg = avatarPatch;
+        }
         // Continuous-improvement trail: every self-change is dated in the
         // agent's own learning log so the user can audit how it evolved.
         const log = ensureFile(state, 'learning-log.md', self);
@@ -2547,6 +2597,13 @@ export function createToolRunner(params: {
             step: { name: call.name, label: 'Agent not found', ok: false },
           };
         }
+        const avatarRes = parseAvatarSvgArg(args.avatarSvg, true);
+        if (!avatarRes.ok) {
+          return {
+            content: JSON.stringify({ ok: false, error: avatarRes.error }),
+            step: { name: call.name, label: 'Invalid avatarSvg', ok: false },
+          };
+        }
         const changes: string[] = [];
         if (typeof args.role === 'string' && args.role.trim()) {
           target.role = args.role.trim().slice(0, 120);
@@ -2555,6 +2612,15 @@ export function createToolRunner(params: {
         if (typeof args.tone === 'string' && args.tone.trim()) {
           target.tone = args.tone.trim().slice(0, 60);
           changes.push(`tone: ${target.tone}`);
+        }
+        if (avatarRes.value !== undefined) {
+          if (avatarRes.value === '') {
+            delete target.avatarSvg;
+            changes.push('avatar: reset to default');
+          } else {
+            target.avatarSvg = avatarRes.value;
+            changes.push('avatar: updated custom SVG');
+          }
         }
         if (['workspace', 'ask', 'off'].includes(String(args.memoryMode))) {
           target.memoryMode = args.memoryMode as MemoryMode;
@@ -2707,6 +2773,13 @@ export function createToolRunner(params: {
               .map((tool: unknown) => String(tool))
               .filter((tool: string) => ['Workspace memory', 'Photo input'].includes(tool))
           : [];
+        const avatarRes = parseAvatarSvgArg(args.avatarSvg, false);
+        if (!avatarRes.ok) {
+          return {
+            content: JSON.stringify({ ok: false, error: avatarRes.error }),
+            step: { name: call.name, label: 'Invalid avatarSvg', ok: false },
+          };
+        }
         const access = ACCESS_OPTIONS.includes(String(args.access))
           ? String(args.access)
           : ACCESS_OPTIONS[0];
@@ -2722,6 +2795,7 @@ export function createToolRunner(params: {
               ? args.knowledge.trim().slice(0, 4000)
               : undefined,
           description: String(args.summary ?? name).slice(0, 240),
+          ...(avatarRes.value ? { avatarSvg: avatarRes.value } : {}),
         });
         return {
           content: `A draft spec for ${name} is on screen. It is not created until the user taps Approve & create. Tell them what it does and stop.`,

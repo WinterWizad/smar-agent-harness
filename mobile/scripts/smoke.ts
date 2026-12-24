@@ -7384,6 +7384,244 @@ async function main() {
     console.log('VERIFICATION GATES OK');
   }
 
+  // ---- AVATAR-SVG CHECKS ----
+  {
+    const {
+      MAX_AVATAR_SVG_BYTES,
+      normalizeAvatarSvg,
+      validateAndSanitizeAvatarSvg,
+    } = await import('../src/lib/avatarSvg');
+    const { exportBackup, parseBackup, redactState } = await import('../src/lib/backup');
+    const { systemPrompt } = await import('../src/services/llm');
+
+    // a) validateAndSanitizeAvatarSvg & normalizeAvatarSvg
+    const rawValidSvg =
+      '<?xml version="1.0" encoding="UTF-8"?>\n' +
+      '<!-- avatar comment -->\n' +
+      '<svg viewBox="0 0 64 64" width="128" height="128">' +
+      '<defs><linearGradient id="g1" x1="0" y1="0" x2="1" y2="1"><stop offset="0%" stop-color="#112233"/><stop offset="100%" stop-color="#445566"/></linearGradient></defs>' +
+      '<circle id="bg" cx="32" cy="32" r="30" fill="url(#g1)"/>' +
+      '<use href="#bg" opacity="0.5"/>' +
+      '</svg>';
+    const validRes = validateAndSanitizeAvatarSvg(rawValidSvg);
+    assert.equal(validRes.ok, true);
+    if (validRes.ok) {
+      assert.ok(!validRes.svg.includes('<?xml'), 'strips XML prolog');
+      assert.ok(!validRes.svg.includes('<!--'), 'strips comments');
+      assert.ok(!/\bwidth\s*=/.test(validRes.svg), 'strips fixed width');
+      assert.ok(!/\bheight\s*=/.test(validRes.svg), 'strips fixed height');
+      assert.ok(validRes.svg.includes('viewBox="0 0 64 64"'), 'preserves viewBox');
+      assert.ok(validRes.svg.includes('xmlns="http://www.w3.org/2000/svg"'), 'injects xmlns');
+      assert.ok(validRes.svg.includes('url(#g1)') && validRes.svg.includes('href="#bg"'), 'keeps local refs');
+    }
+
+    const invalidCases: Array<[string, string]> = [
+      ['empty', ''],
+      ['whitespace', '   \n\t  '],
+      ['script', '<svg viewBox="0 0 64 64"><script>alert(1)</script></svg>'],
+      ['foreignObject', '<svg viewBox="0 0 64 64"><foreignObject><div>hi</div></foreignObject></svg>'],
+      ['iframe', '<svg viewBox="0 0 64 64"><iframe src="about:blank"/></svg>'],
+      ['div', '<svg viewBox="0 0 64 64"><div/></svg>'],
+      ['onload', '<svg viewBox="0 0 64 64" onload="alert(1)"><circle cx="32" cy="32" r="10"/></svg>'],
+      ['onclick', '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="10" onclick="x()"/></svg>'],
+      ['external https', '<svg viewBox="0 0 64 64"><use href="https://evil.example/x.svg#a"/></svg>'],
+      ['javascript:', '<svg viewBox="0 0 64 64"><use href="javascript:alert(1)"/></svg>'],
+      ['data:', '<svg viewBox="0 0 64 64"><use href="data:image/svg+xml,<svg/>"/></svg>'],
+      ['non-local url()', '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="10" fill="url(https://evil.example/g)"/></svg>'],
+      ['missing viewBox', '<svg><circle cx="32" cy="32" r="10"/></svg>'],
+      ['zero viewBox', '<svg viewBox="0 0 0 64"><circle cx="32" cy="32" r="10"/></svg>'],
+      ['unbalanced tags', '<svg viewBox="0 0 64 64"><g><circle cx="32" cy="32" r="10"/></svg>'],
+      ['trailing non-whitespace', '<svg viewBox="0 0 64 64"><circle cx="32" cy="32" r="10"/></svg>trailing'],
+      ['oversize', `<svg viewBox="0 0 64 64"><path d="${'M0 0 '.repeat(Math.ceil(MAX_AVATAR_SVG_BYTES / 4))}"/></svg>`],
+    ];
+    for (const [label, badSvg] of invalidCases) {
+      const r = validateAndSanitizeAvatarSvg(badSvg);
+      assert.equal(r.ok, false, `expected rejection for ${label}`);
+      assert.equal(normalizeAvatarSvg(badSvg), undefined, `normalizeAvatarSvg should return undefined for ${label}`);
+    }
+    assert.equal(normalizeAvatarSvg(rawValidSvg), validRes.ok ? validRes.svg : '');
+
+    // b) draftFromSpec & createAgentFromDraft
+    const avState = createSeedState();
+    const validDraft = draftFromSpec('Style helper', {
+      name: 'Avatar Agent',
+      role: 'Tester',
+      tone: 'Direct',
+      access: 'Reads workspace · writes on request',
+      tools: ['Workspace memory'],
+      memoryFiles: ['notes.md'],
+      summary: 'Test summary',
+      avatarSvg: rawValidSvg,
+    });
+    assert.equal(validDraft.avatarSvg, rawValidSvg);
+    const createdValid = createAgentFromDraft(avState, validDraft);
+    assert.equal(createdValid.avatarSvg, validRes.ok ? validRes.svg : '');
+
+    const invalidDraft = draftFromSpec('Bad avatar', {
+      name: 'Bad Avatar Agent',
+      role: 'Tester',
+      tone: 'Direct',
+      access: 'Reads workspace · writes on request',
+      tools: ['Workspace memory'],
+      memoryFiles: ['notes.md'],
+      summary: 'Test summary',
+      avatarSvg: '<svg viewBox="0 0 64 64"><script>alert(1)</script></svg>',
+    });
+    const createdInvalid = createAgentFromDraft(avState, invalidDraft);
+    assert.equal(createdInvalid.avatarSvg, undefined);
+
+    // c) parseBackup & redactState
+    const bState = createSeedState();
+    bState.agents[1].avatarSvg = rawValidSvg;
+    const rawBackup = exportBackup(bState, false);
+    const parsedGood = parseBackup(rawBackup);
+    assert.equal(parsedGood.ok, true);
+    if (parsedGood.ok) {
+      assert.equal(parsedGood.state.agents[1].avatarSvg, validRes.ok ? validRes.svg : '');
+    }
+
+    const corruptBackupObj = JSON.parse(rawBackup);
+    corruptBackupObj.state.agents[1].avatarSvg = '<svg viewBox="0 0 64 64"><script>evil()</script></svg>';
+    const parsedCorrupt = parseBackup(JSON.stringify(corruptBackupObj));
+    assert.equal(parsedCorrupt.ok, true);
+    if (parsedCorrupt.ok) {
+      assert.equal(parsedCorrupt.state.agents[1].avatarSvg, undefined);
+    }
+
+    const redacted = redactState(bState);
+    assert.equal(redacted.agents[1].avatarSvg, undefined);
+
+    // d) Tool runner: update_self, update_agent, draft_agent
+    const toolState = createSeedState();
+    const targetAgent = toolState.agents.find((a) => a.id !== 'builder')!;
+    const senkuAgent = toolState.agents.find((a) => a.id === 'builder')!;
+    const cleanSvg = validRes.ok ? validRes.svg : '';
+    const badSvg = '<svg viewBox="0 0 64 64"><script>x()</script></svg>';
+
+    // update_self invalid -> { ok: false, error }, no mutation
+    const prevAvatar = targetAgent.avatarSvg;
+    const selfDirectRunner = createToolRunner({
+      state: toolState,
+      agent: targetAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+    const selfBad = await selfDirectRunner.run({
+      id: 'av_self_bad',
+      name: 'update_self',
+      arguments: JSON.stringify({ avatarSvg: badSvg }),
+    });
+    assert.equal(selfBad.step.ok, false);
+    const selfBadPayload = JSON.parse(selfBad.content);
+    assert.equal(selfBadPayload.ok, false);
+    assert.ok(typeof selfBadPayload.error === 'string' && selfBadPayload.error.length > 0);
+    assert.equal(targetAgent.avatarSvg, prevAvatar);
+
+    // update_self valid with confirmWrites: true -> agentPatch.avatarSvg
+    const suggestedPatches: Array<{ agentId: string; avatarSvg?: string }> = [];
+    const selfConfirmRunner = createToolRunner({
+      state: toolState,
+      agent: targetAgent,
+      allowWrites: true,
+      confirmWrites: true,
+      suggestSave: (input) => {
+        if (input.agentPatch) suggestedPatches.push(input.agentPatch);
+      },
+    });
+    const selfConfirm = await selfConfirmRunner.run({
+      id: 'av_self_confirm',
+      name: 'update_self',
+      arguments: JSON.stringify({ avatarSvg: rawValidSvg }),
+    });
+    assert.equal(selfConfirm.step.ok, true, selfConfirm.content);
+    assert.equal(suggestedPatches.length, 1);
+    assert.equal(suggestedPatches[0].avatarSvg, cleanSvg);
+    assert.equal(targetAgent.avatarSvg, prevAvatar);
+
+    // update_self valid with confirmWrites: false -> mutates agent.avatarSvg, then "" clears it
+    const selfOk = await selfDirectRunner.run({
+      id: 'av_self_ok',
+      name: 'update_self',
+      arguments: JSON.stringify({ avatarSvg: rawValidSvg }),
+    });
+    assert.equal(selfOk.step.ok, true, selfOk.content);
+    assert.equal(targetAgent.avatarSvg, cleanSvg);
+
+    const selfClear = await selfDirectRunner.run({
+      id: 'av_self_clear',
+      name: 'update_self',
+      arguments: JSON.stringify({ avatarSvg: '' }),
+    });
+    assert.equal(selfClear.step.ok, true, selfClear.content);
+    assert.equal(targetAgent.avatarSvg, undefined);
+
+    // update_agent (Senku manageAgents: true)
+    const draftedSpecs: Array<{ name: string; avatarSvg?: string }> = [];
+    const senkuAvRunner = createToolRunner({
+      state: toolState,
+      agent: senkuAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      manageAgents: true,
+      suggestSave: () => {},
+      proposeAgent: (d) => draftedSpecs.push({ name: d.name, avatarSvg: d.avatarSvg }),
+    });
+    const updBad = await senkuAvRunner.run({
+      id: 'av_upd_bad',
+      name: 'update_agent',
+      arguments: JSON.stringify({ agent: targetAgent.id, avatarSvg: badSvg }),
+    });
+    assert.equal(updBad.step.ok, false);
+    assert.equal(JSON.parse(updBad.content).ok, false);
+
+    const updOk = await senkuAvRunner.run({
+      id: 'av_upd_ok',
+      name: 'update_agent',
+      arguments: JSON.stringify({ agent: targetAgent.id, avatarSvg: rawValidSvg }),
+    });
+    assert.equal(updOk.step.ok, true, updOk.content);
+    assert.equal(targetAgent.avatarSvg, cleanSvg);
+
+    const updClear = await senkuAvRunner.run({
+      id: 'av_upd_clear',
+      name: 'update_agent',
+      arguments: JSON.stringify({ agent: targetAgent.id, avatarSvg: '' }),
+    });
+    assert.equal(updClear.step.ok, true, updClear.content);
+    assert.equal(targetAgent.avatarSvg, undefined);
+
+    // draft_agent forwards sanitized avatarSvg & rejects invalid
+    const draftBad = await senkuAvRunner.run({
+      id: 'av_draft_bad',
+      name: 'draft_agent',
+      arguments: JSON.stringify({ name: 'Bad Draft', role: 'Helper', avatarSvg: badSvg }),
+    });
+    assert.equal(draftBad.step.ok, false);
+    assert.equal(JSON.parse(draftBad.content).ok, false);
+    assert.equal(draftedSpecs.length, 0);
+
+    const draftOk = await senkuAvRunner.run({
+      id: 'av_draft_ok',
+      name: 'draft_agent',
+      arguments: JSON.stringify({ name: 'Good Draft', role: 'Helper', avatarSvg: rawValidSvg }),
+    });
+    assert.equal(draftOk.step.ok, true, draftOk.content);
+    assert.equal(draftedSpecs.length, 1);
+    assert.equal(draftedSpecs[0].avatarSvg, cleanSvg);
+
+    // e) systemPrompt includes avatarSvg guidance for Senku and regular agents
+    const senkuPrompt = systemPrompt(toolState, senkuAgent);
+    assert.ok(senkuPrompt.includes('avatarSvg'), 'Senku prompt includes avatarSvg guidance');
+    const regularPrompt = systemPrompt(toolState, targetAgent);
+    assert.ok(
+      regularPrompt.includes('update_self') && regularPrompt.includes('avatarSvg'),
+      'regular agent prompt includes avatarSvg in update_self guidance',
+    );
+
+    console.log('AVATAR-SVG CHECKS OK');
+  }
+
   console.log('SMOKE OK —', {
     agents: state.agents.length,
     files: state.files.length,

@@ -165,6 +165,7 @@ export function draftFromSpec(description: string, spec: SpecSuggestion): Draft 
     tools: spec.tools,
     memoryFiles: spec.memoryFiles,
     knowledge: spec.knowledge,
+    ...(spec.avatarSvg ? { avatarSvg: spec.avatarSvg } : {}),
     description: description.trim(),
     status: 'draft',
     createdAt: Date.now(),

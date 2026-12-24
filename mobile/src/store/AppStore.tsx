@@ -26,6 +26,7 @@ function runVisualGc(messages: AppState['messages']): void {
     .catch(() => {});
 }
 import { sanitizeMessageCards } from '../lib/cards';
+import { normalizeAvatarSvg } from '../lib/avatarSvg';
 import { defaultTerminalAccess, normalizeTerminalSettings } from '../lib/terminalState';
 import {
   ApiKeyMap,
@@ -111,6 +112,7 @@ export function normalize(state: AppState): AppState {
         : {}),
       memoryMode: agent.id === 'builder' ? 'workspace' : agent.memoryMode ?? 'workspace',
       terminalAccess: agent.terminalAccess ?? defaultTerminalAccess(agent.id),
+      avatarSvg: normalizeAvatarSvg(agent.avatarSvg),
       memory: agent.memory ?? 0,
       unread: agent.unread ?? 0,
     })),
@@ -185,6 +187,16 @@ export function normalize(state: AppState): AppState {
   // Cards written by older versions (or restored from an old backup) may miss
   // fields the card views read; fill them before the chat ever renders.
   sanitizeMessageCards(normalized.messages);
+
+  Object.values(normalized.messages).forEach((list) => {
+    (list ?? []).forEach((message) => {
+      if (message.card?.type === 'draft') {
+        message.card.draft.avatarSvg = normalizeAvatarSvg(message.card.draft.avatarSvg);
+      } else if (message.card?.type === 'memory' && message.card.agentPatch) {
+        message.card.agentPatch.avatarSvg = normalizeAvatarSvg(message.card.agentPatch.avatarSvg);
+      }
+    });
+  });
 
   // A crash mid-stream can persist an empty agent bubble; after reload it
   // would render as an endless "Thinking" spinner.

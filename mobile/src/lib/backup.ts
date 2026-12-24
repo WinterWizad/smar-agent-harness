@@ -1,5 +1,6 @@
 import type { AppState, Card, Message } from '../types';
 import { SNAPSHOT_VERSION } from '../data/seed';
+import { normalizeAvatarSvg } from './avatarSvg';
 import { jobStatus } from './jobs';
 
 export interface BackupEnvelope {
@@ -30,6 +31,7 @@ function redactCard(card: Card): Card {
           tone: '[redacted]',
           description: '[redacted]',
           knowledge: card.draft.knowledge ? '[redacted]' : undefined,
+          avatarSvg: undefined,
           memoryFiles: card.draft.memoryFiles.map((_, index) => `file-${index + 1}.md`),
         },
       };
@@ -42,6 +44,14 @@ function redactCard(card: Card): Card {
         rows: card.rows.map(() => ['[redacted]', '[redacted]'] as [string, string]),
         notes: card.notes ? '[redacted]' : undefined,
         chips: card.chips?.map(() => '[redacted]'),
+        agentPatch: card.agentPatch
+          ? {
+              ...card.agentPatch,
+              role: card.agentPatch.role ? '[redacted]' : undefined,
+              tone: card.agentPatch.tone ? '[redacted]' : undefined,
+              avatarSvg: undefined,
+            }
+          : undefined,
       };
     case 'info':
       return { ...card, label: card.label, text: '[redacted]', chips: card.chips?.map(() => '[redacted]') };
@@ -98,6 +108,7 @@ export function redactState(state: AppState): AppState {
     name: `Agent ${index + 1}`,
     role: '[redacted]',
     tone: agent.tone ? '[redacted]' : undefined,
+    avatarSvg: undefined,
     reads: agent.reads?.map((_, i) => `file-${i + 1}`),
     readFolders: agent.readFolders?.map((_, i) => `folder-${i + 1}`),
   }));
@@ -241,6 +252,20 @@ export function parseBackup(raw: string): ImportResult {
     };
   }
   const redacted = wrapped ? envelope.redacted === true : false;
+  state.agents.forEach((agent) => {
+    if (agent && typeof agent === 'object') {
+      agent.avatarSvg = normalizeAvatarSvg(agent.avatarSvg);
+    }
+  });
+  Object.values(state.messages).forEach((list) => {
+    (list ?? []).forEach((message) => {
+      if (message?.card?.type === 'draft' && message.card.draft) {
+        message.card.draft.avatarSvg = normalizeAvatarSvg(message.card.draft.avatarSvg);
+      } else if (message?.card?.type === 'memory' && message.card.agentPatch) {
+        message.card.agentPatch.avatarSvg = normalizeAvatarSvg(message.card.agentPatch.avatarSvg);
+      }
+    });
+  });
   return {
     ok: true,
     state,

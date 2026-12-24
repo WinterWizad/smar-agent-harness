@@ -597,6 +597,7 @@ export default function ChatScreen() {
               ...spec,
               summary: spec.description,
             });
+            if (spec.avatarSvg) draft.avatarSvg = spec.avatarSvg;
             update((store) => {
               const list = store.messages[agentId] ?? (store.messages[agentId] = []);
               list.push({
@@ -1504,6 +1505,10 @@ export default function ChatScreen() {
         if (patched) {
           if (suggestion.agentPatch.tone) patched.tone = suggestion.agentPatch.tone;
           if (suggestion.agentPatch.role) patched.role = suggestion.agentPatch.role;
+          if (suggestion.agentPatch.avatarSvg !== undefined) {
+            if (suggestion.agentPatch.avatarSvg === '') delete patched.avatarSvg;
+            else patched.avatarSvg = suggestion.agentPatch.avatarSvg;
+          }
         }
       }
       const file = recordMemory(draft, target, {
@@ -1903,6 +1908,7 @@ export default function ChatScreen() {
                 <MemoryCardView
                   key={message.id}
                   card={card}
+                  agent={agent}
                   colors={colors}
                   onSave={() => saveMemoryCard(message)}
                   onDismiss={() => dismissMemoryCard(message)}
@@ -2490,6 +2496,21 @@ export default function ChatScreen() {
         ) : (
           <Text style={{ fontSize: 14, color: colors.text2, lineHeight: 20 }}>{agent.role}</Text>
         )}
+        {agent.avatarSvg ? (
+          <Button
+            label="Reset avatar"
+            icon="refresh-outline"
+            small
+            onPress={() => {
+              update((draft) => {
+                const target = draft.agents.find((item) => item.id === agentId);
+                if (target) target.avatarSvg = undefined;
+              });
+              showToast('Avatar reset to default');
+            }}
+            style={{ alignSelf: 'flex-start', marginTop: 8 }}
+          />
+        ) : null}
         <SectionLabel>1. This chat</SectionLabel>
         <View style={{ flexDirection: 'row', gap: space.sm }}>
           <Button label="New chat" icon="add" onPress={newSession} style={{ flex: 1 }} />
@@ -3034,7 +3055,23 @@ function DraftCardView({
           {approved ? 'Approved · live' : 'Draft'}
         </Text>
       </View>
-      <Text style={{ fontSize: 17, fontWeight: '600', color: colors.text, marginTop: 6 }}>{draft.name}</Text>
+      {draft.avatarSvg ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6 }}>
+          <Avatar
+            agent={{
+              name: draft.name,
+              theme: 'slate',
+              avatarSvg: draft.avatarSvg,
+            }}
+            size={44}
+          />
+          <Text style={{ fontSize: 17, fontWeight: '600', color: colors.text, flex: 1 }} numberOfLines={2}>
+            {draft.name}
+          </Text>
+        </View>
+      ) : (
+        <Text style={{ fontSize: 17, fontWeight: '600', color: colors.text, marginTop: 6 }}>{draft.name}</Text>
+      )}
       <View style={{ marginTop: 6 }}>
         <KeyValue
           colors={colors}
@@ -3285,12 +3322,14 @@ function MemoryCardView({
   colors,
   onSave,
   onDismiss,
+  agent,
   onOpenFile,
 }: {
   card: Extract<NonNullable<Message['card']>, { type: 'memory' }>;
   colors: ReturnType<typeof useTheme>['colors'];
   onSave: () => void;
   onDismiss: () => void;
+  agent: Pick<import('../types').Agent, 'name' | 'portrait' | 'theme'>;
   onOpenFile: (fileId: string) => void;
 }) {
   return (
@@ -3304,6 +3343,22 @@ function MemoryCardView({
       <View style={{ marginTop: 6 }}>
         <KeyValue colors={colors} rows={card.rows ?? []} />
       </View>
+      {card.agentPatch?.avatarSvg !== undefined ? (
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8 }}>
+          <Avatar
+            agent={{
+              name: agent.name,
+              portrait: card.agentPatch.avatarSvg === '' ? agent.portrait : undefined,
+              theme: agent.theme,
+              avatarSvg: card.agentPatch.avatarSvg === '' ? undefined : card.agentPatch.avatarSvg,
+            }}
+            size={44}
+          />
+          <Text style={{ fontSize: 12, color: colors.muted, flex: 1 }}>
+            {card.agentPatch.avatarSvg === '' ? 'Reset avatar to default' : 'Proposed avatar'}
+          </Text>
+        </View>
+      ) : null}
       {card.chips?.length ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
           {card.chips.map((chip) => (

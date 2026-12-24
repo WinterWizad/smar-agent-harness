@@ -8,6 +8,8 @@ export interface Agent {
   role: string;
   art: string;
   portrait?: string;
+  /** Optional sanitized custom SVG avatar markup (takes precedence over portrait/initials). */
+  avatarSvg?: string;
   theme: string;
   time: string;
   unread: number;
@@ -114,6 +116,8 @@ export interface Draft {
   description: string;
   status: DraftStatus;
   agentId?: string;
+  /** Optional sanitized custom SVG avatar markup. */
+  avatarSvg?: string;
   createdAt: number;
 }
 
@@ -146,7 +150,7 @@ export type Card =
       /** Approved card appends this line to notes instead of merging rows. */
       appendToNotes?: string;
       /** Approved card applies this change to the agent. */
-      agentPatch?: { agentId: string; tone?: string; role?: string };
+      agentPatch?: { agentId: string; tone?: string; role?: string; avatarSvg?: string };
     }
   | {
       type: 'info';

@@ -16,6 +16,7 @@ import {
 } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { SvgXml } from 'react-native-svg';
 import { useTheme, radius, space, themes, type Palette } from '../theme';
 import type { Agent } from '../types';
 
@@ -82,6 +83,28 @@ export function RichText({
   );
 }
 
+class SvgAvatarBoundary extends React.Component<
+  { fallback: React.ReactNode; children: React.ReactNode },
+  { hasError: boolean }
+> {
+  state = { hasError: false };
+
+  static getDerivedStateFromError(): { hasError: boolean } {
+    return { hasError: true };
+  }
+
+  componentDidCatch(): void {
+    // Fallback UI handles malformed SVG errors silently without crashing the list.
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return this.props.fallback;
+    }
+    return this.props.children;
+  }
+}
+
 export function Avatar({
   agent,
   size = 40,
@@ -89,7 +112,7 @@ export function Avatar({
   tint,
   ink,
 }: {
-  agent: Pick<Agent, 'name' | 'portrait' | 'theme'>;
+  agent: Pick<Agent, 'name' | 'portrait' | 'theme' | 'avatarSvg'>;
   size?: number;
   /** Tint the monogram fallback for a dark surface instead of a pastel block. */
   onDark?: boolean;
@@ -100,15 +123,6 @@ export function Avatar({
 }) {
   const { colors } = useTheme();
   const source = agent.portrait ? PORTRAITS[agent.portrait] : undefined;
-  if (source) {
-    return (
-      <Image
-        source={source}
-        style={{ width: size, height: size, borderRadius: radius, backgroundColor: colors.soft }}
-        accessibilityIgnoresInvertColors
-      />
-    );
-  }
   const theme = themes[agent.theme] ?? themes.slate;
   const initials = agent.name
     .split(' ')
@@ -117,7 +131,14 @@ export function Avatar({
     .slice(0, 2)
     .join('')
     .toUpperCase();
-  return (
+
+  const fallback = source ? (
+    <Image
+      source={source}
+      style={{ width: size, height: size, borderRadius: radius, backgroundColor: colors.soft }}
+      accessibilityIgnoresInvertColors
+    />
+  ) : (
     <View
       style={{
         width: size,
@@ -139,6 +160,27 @@ export function Avatar({
       </Text>
     </View>
   );
+
+  const svg = typeof agent.avatarSvg === 'string' ? agent.avatarSvg.trim() : '';
+  if (svg) {
+    return (
+      <SvgAvatarBoundary key={svg} fallback={fallback}>
+        <View
+          style={{
+            width: size,
+            height: size,
+            borderRadius: radius,
+            overflow: 'hidden',
+            backgroundColor: colors.soft,
+          }}
+        >
+          <SvgXml xml={svg} width={size} height={size} />
+        </View>
+      </SvgAvatarBoundary>
+    );
+  }
+
+  return fallback;
 }
 
 export function Button({
