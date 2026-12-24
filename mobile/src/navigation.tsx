@@ -15,16 +15,15 @@ import WorkspaceScreen from './screens/WorkspaceScreen';
 import FileScreen from './screens/FileScreen';
 import JobsScreen from './screens/JobsScreen';
 import SettingsScreen from './screens/SettingsScreen';
+import { AdvancedScreen } from './screens/AdvancedScreen';
 import TerminalScreen from './screens/TerminalScreen';
 import BrowserScreen from './screens/BrowserScreen';
 import { PersistentBrowserHost } from './components/PersistentBrowserHost';
-import { POWER_BUILD } from './lib/buildFlavor';
 
 export type TabsParamList = {
   Chats: undefined;
   Build: undefined;
   Workspace: undefined;
-  Terminal: undefined;
   Settings: undefined;
 };
 
@@ -34,6 +33,8 @@ export type RootStackParamList = {
   File: { fileId: string };
   Jobs: undefined;
   Browser: undefined;
+  Terminal: undefined;
+  Advanced: { section?: string } | undefined;
 };
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
@@ -43,10 +44,9 @@ const TAB_META: Record<
   keyof TabsParamList,
   { label: string; icon: keyof typeof Ionicons.glyphMap; activeIcon: keyof typeof Ionicons.glyphMap }
 > = {
-  Chats: { label: 'Chats', icon: 'chatbubbles-outline', activeIcon: 'chatbubbles' },
-  Build: { label: 'Build', icon: 'add-circle-outline', activeIcon: 'add-circle' },
-  Workspace: { label: 'Workspace', icon: 'folder-outline', activeIcon: 'folder' },
-  Terminal: { label: 'Terminal', icon: 'terminal-outline', activeIcon: 'terminal' },
+  Chats: { label: 'Home', icon: 'chatbubbles-outline', activeIcon: 'chatbubbles' },
+  Build: { label: 'Create', icon: 'add-circle-outline', activeIcon: 'add-circle' },
+  Workspace: { label: 'Files', icon: 'folder-outline', activeIcon: 'folder' },
   Settings: { label: 'Settings', icon: 'settings-outline', activeIcon: 'settings' },
 };
 
@@ -241,16 +241,11 @@ function TabBar({ state, navigation }: BottomTabBarProps) {
 }
 
 function TabsNavigator() {
-  const { state } = useStore();
-  // The Terminal tab only exists in a Power build with the feature on: the
-  // normal Expo Go / Play build keeps exactly its old tabs.
-  const showTerminal = POWER_BUILD && state.settings.terminalEnabled !== false;
   return (
     <Tabs.Navigator tabBar={(props) => <TabBar {...props} />} screenOptions={{ headerShown: false }}>
       <Tabs.Screen name="Chats" component={ChatsScreen} />
       <Tabs.Screen name="Build" component={BuildScreen} />
       <Tabs.Screen name="Workspace" component={WorkspaceScreen} />
-      {showTerminal ? <Tabs.Screen name="Terminal" component={TerminalScreen} /> : null}
       <Tabs.Screen name="Settings" component={SettingsScreen} />
     </Tabs.Navigator>
   );
@@ -265,6 +260,8 @@ export function RootNavigator() {
         <Stack.Screen name="File" component={FileScreen} />
         <Stack.Screen name="Jobs" component={JobsScreen} />
         <Stack.Screen name="Browser" component={BrowserScreen} />
+        <Stack.Screen name="Terminal" component={TerminalScreen} />
+        <Stack.Screen name="Advanced" component={AdvancedScreen} />
       </Stack.Navigator>
       <PersistentBrowserHost />
     </>

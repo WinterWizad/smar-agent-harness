@@ -107,6 +107,7 @@ export default function TerminalScreen() {
   const [waitView, setWaitView] = useState<WaitView | null>(null);
   const [lastGap, setLastGap] = useState<GapRange | null>(null);
   const [pumpNonce, setPumpNonce] = useState(0);
+  const [showKeys, setShowKeys] = useState(false);
   const activeSessionKey = activeSession?.sessionId;
 
   useEffect(() => {
@@ -172,7 +173,7 @@ export default function TerminalScreen() {
         });
         setOutput(renderer.text(sessionId));
         setOutputStatus(
-          `${page.status}${page.exitCode !== undefined ? ` · exit ${page.exitCode}` : ''}${page.control === 'user' ? ' · you in control' : ''}`,
+          `${page.status === 'running' ? 'Active' : page.status}${page.exitCode !== undefined ? ` · exit ${page.exitCode}` : ''}${page.control === 'user' ? ' · You are typing' : ' · The helper is working'}`,
         );
         // Keep the session tabs truthful without a manual refresh.
         setSessions((current) =>
@@ -262,7 +263,7 @@ export default function TerminalScreen() {
   const copyLog = async () => {
     try {
       await Clipboard.setStringAsync(sessionExport().text);
-      showToast('Terminal log copied');
+      showToast('Computer log copied');
     } catch {
       showToast('Could not copy the log');
     }
@@ -270,7 +271,7 @@ export default function TerminalScreen() {
 
   const shareLog = async () => {
     try {
-      await Share.share({ title: 'SMAR terminal log', message: sessionExport().text });
+      await Share.share({ title: 'SMAR computer log', message: sessionExport().text });
     } catch {
       showToast('Could not share the log');
     }
@@ -448,7 +449,7 @@ export default function TerminalScreen() {
     if (!release) {
       Alert.alert(
         id === 'install' ? 'Install the Linux engine' : 'Update the Linux engine',
-        'Use the SMAR Linux Engine APK from the same GitHub release as SMAR Power, install it, then open Terminal again.',
+        'Use the SMAR Linux Engine APK from the same GitHub release as SMAR Power, install it, then open Computer again.',
       );
       return;
     }
@@ -568,9 +569,9 @@ export default function TerminalScreen() {
         <View style={{ flexDirection: 'row', alignItems: 'flex-start', marginBottom: space.md }}>
           <View style={{ flex: 1 }}>
             <Text style={{ fontSize: 24, fontWeight: '600', color: colors.text, letterSpacing: -0.4 }}>
-              {model.title}
+              Computer
             </Text>
-            <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }}>{model.subtitle}</Text>
+            <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }}>On this phone</Text>
           </View>
           <Text style={{ fontSize: 11, color: colors.muted, maxWidth: 150, textAlign: 'right' }}>
             {model.storage.text}
@@ -587,7 +588,11 @@ export default function TerminalScreen() {
               },
             ]}
           >
-            <Text style={{ fontSize: 13, color: colors.text2, lineHeight: 19 }}>{model.banner.text}</Text>
+            <Text style={{ fontSize: 13, color: colors.text2, lineHeight: 19 }}>
+              {model.banner.text.includes("You're in control")
+                ? 'You are typing. The helper is paused until you let it take over.'
+                : model.banner.text}
+            </Text>
           </View>
         ) : null}
 
@@ -624,7 +629,7 @@ export default function TerminalScreen() {
           <>
             <SectionLabel>Sessions</SectionLabel>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={{ gap: 8 }}>
-              {model.tabs.map((tab) => (
+              {model.tabs.map((tab, idx) => (
                 <Pressable
                   key={tab.id}
                   accessibilityRole="tab"
@@ -642,19 +647,19 @@ export default function TerminalScreen() {
                     numberOfLines={1}
                     style={{ fontSize: 12, fontWeight: '600', color: tab.active ? '#fff' : colors.text }}
                   >
-                    {tab.label}
+                    Session {idx + 1}
                   </Text>
                   <Text numberOfLines={1} style={{ fontSize: 10, color: tab.active ? '#fff' : colors.muted }}>
-                    {tab.owner} · {tab.status}
+                    {tab.status === 'running' ? 'Active' : tab.status}
                     {tab.exitCode !== undefined ? ` · exit ${tab.exitCode}` : ''}
                     {tab.recovered ? ' · recovered' : ''}
-                    {tab.control === 'user' ? ' · you' : ''}
+                    {tab.control === 'user' ? ' · You are typing' : ' · The helper is working'}
                   </Text>
                 </Pressable>
               ))}
             </ScrollView>
             {model.actions.newShell && sessions.length ? (
-              <Button label="New shell" variant="ghost" small onPress={startShell} style={{ marginTop: space.sm }} />
+              <Button label="New session" variant="ghost" small onPress={startShell} style={{ marginTop: space.sm }} />
             ) : null}
           </>
         ) : null}
@@ -677,7 +682,7 @@ export default function TerminalScreen() {
               </Text>
             </View>
             {client && model.actions.newShell ? (
-              <Button label="Start a shell" onPress={startShell} style={{ marginTop: space.md }} />
+              <Button label="New session" onPress={startShell} style={{ marginTop: space.md }} />
             ) : null}
           </>
         ) : null}
@@ -686,11 +691,16 @@ export default function TerminalScreen() {
           <>
             <SectionLabel>Session</SectionLabel>
             <View style={[styles.panel, { backgroundColor: colors.soft }]}>
-              <Text style={{ fontSize: 13, color: colors.text2 }}>
-                {activeSession.sessionId} · {activeSession.mode} · {activeSession.status}
+              <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text2 }}>
+                Session {Math.max(1, sessions.findIndex((s) => s.sessionId === activeSession.sessionId) + 1)} ·{' '}
+                {activeSession.status === 'running' ? 'Active' : activeSession.status}
                 {activeSession.exitCode !== undefined ? ` · exit ${activeSession.exitCode}` : ''}
               </Text>
-              <Text style={{ fontSize: 12, color: colors.muted, marginTop: 4 }}>cwd {activeSession.cwd}</Text>
+              <Text style={{ fontSize: 12, color: colors.muted, marginTop: 4 }}>
+                Folder: {activeSession.cwd === '/home/smar' || activeSession.cwd === '~' ? 'Home' : activeSession.cwd}
+                {' · '}
+                {activeSession.control === 'user' ? 'You are typing' : 'The helper is working'}
+              </Text>
               {activeSession.recovered ? (
                 <Text style={{ fontSize: 11, color: colors.accent, marginTop: 4, lineHeight: 16 }}>
                   Recovered from a previous engine run
@@ -717,7 +727,7 @@ export default function TerminalScreen() {
               <View style={{ flexDirection: 'row', gap: 8, marginTop: space.md }}>
                 {model.actions.interrupt ? (
                   <Button
-                    label="Ctrl-C"
+                    label="Stop"
                     onPress={() =>
                       void run(async () => {
                         await client.interrupt({ session_id: activeSession.sessionId });
@@ -728,7 +738,7 @@ export default function TerminalScreen() {
                 ) : null}
                 {model.actions.kill ? (
                   <Button
-                    label="Kill"
+                    label="End session"
                     variant="danger"
                     onPress={() =>
                       void run(async () => {
@@ -755,7 +765,7 @@ export default function TerminalScreen() {
                   ) : null}
                   {model.actions.resumeAgent ? (
                     <Button
-                      label="Hand back to agent"
+                      label="Let the helper take over"
                       onPress={() =>
                         void run(async () => {
                           await client.setControl({ session_id: activeSession.sessionId, control: 'agent' });
@@ -768,7 +778,7 @@ export default function TerminalScreen() {
               ) : null}
               {model.actions.stopAll ? (
                 <Button
-                  label="Stop all"
+                  label="Stop everything"
                   variant="danger"
                   onPress={() =>
                     void run(async () => {
@@ -808,8 +818,14 @@ export default function TerminalScreen() {
                     setInputDraft('');
                   }}
                 />
+                <Button
+                  label="Keys"
+                  variant="ghost"
+                  small
+                  onPress={() => setShowKeys((current) => !current)}
+                />
               </View>
-              <TerminalKeyRow onKey={sendInput} />
+              {showKeys ? <TerminalKeyRow onKey={sendInput} /> : null}
               <TerminalSurfaceHost
                 key={activeSessionKey ?? 'none'}
                 connected={runtime.Surface !== undefined}
@@ -826,6 +842,11 @@ export default function TerminalScreen() {
                   if (handle) handle.reset(output);
                 }}
               />
+              {!output && !error && outputStatus !== undefined && !waitView?.keepWaiting ? (
+                <Text style={{ fontSize: 12, color: colors.muted, marginTop: 6 }}>
+                  Nothing has been printed yet.
+                </Text>
+              ) : null}
               {waitView?.keepWaiting && !output ? (
                 <Text style={{ fontSize: 11, color: colors.muted, marginTop: 4 }}>{waitView.label}</Text>
               ) : null}
@@ -850,7 +871,7 @@ export default function TerminalScreen() {
 
         {outboxRows.length ? (
           <>
-            <SectionLabel>From the terminal</SectionLabel>
+            <SectionLabel>From the computer</SectionLabel>
             {outboxRows.map((row) => (
               <View key={row.batchId} style={[styles.panel, { backgroundColor: colors.soft, marginBottom: space.sm }]}>
                 <Text style={{ fontSize: 13, color: colors.text2 }}>
@@ -868,7 +889,7 @@ export default function TerminalScreen() {
                 {row.errors.length ? (
                   <Text style={{ fontSize: 12, color: colors.accent, marginTop: 4 }}>{row.errors[0]}</Text>
                 ) : null}
-                <Button label="Import to Workspace" onPress={() => importBatch(row)} style={{ marginTop: space.sm }} />
+                <Button label="Import to Files" onPress={() => importBatch(row)} style={{ marginTop: space.sm }} />
               </View>
             ))}
           </>

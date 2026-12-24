@@ -23,7 +23,7 @@ const STATUS_LABEL: Record<JobStatus, string> = {
 function reminderSchedule(reminder: ScheduledReminder): string {
   const date = new Date(reminder.when);
   if (Number.isNaN(date.getTime())) return reminder.when;
-  const clock = `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`;
+  const clock = date.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
   if (reminder.repeat === 'daily') return `Every day at ${clock}`;
   if (reminder.repeat === 'weekly') {
     return `Every ${date.toLocaleDateString(undefined, { weekday: 'long' })} at ${clock}`;
@@ -51,6 +51,12 @@ export default function JobsScreen() {
     return () => clearInterval(timer);
   }, []);
 
+  const openExampleInChat = (examplePrompt: string) => {
+    const targetId = state.settings.defaultAgent || state.agents[0]?.id || 'builder';
+    showToast(`Try asking: “${examplePrompt}”`);
+    navigation.navigate('Chat', { agentId: targetId });
+  };
+
   const openEdit = (job: ScheduledJob) => {
     setEditingId(job.id);
     setPromptDraft(job.prompt);
@@ -61,12 +67,12 @@ export default function JobsScreen() {
     if (!editingId) return;
     const prompt = promptDraft.trim();
     if (!prompt) {
-      showToast('Add a prompt for the job');
+      showToast('Add instructions for the daily routine');
       return;
     }
     const time = parseTimeOfDay(timeDraft);
     if (!time) {
-      showToast('Use 24h time, like 09:00');
+      showToast('Use a time like 09:00');
       return;
     }
     update((draft) => {
@@ -81,7 +87,7 @@ export default function JobsScreen() {
       job.lastAttemptAt = undefined;
     });
     setEditingId(null);
-    showToast(`Job set to ${formatJobTime(time)}`);
+    showToast(`Daily routine set to ${formatJobTime(time)}`);
   };
 
   const toggleJob = (job: ScheduledJob, enabled: boolean) => {
@@ -95,14 +101,14 @@ export default function JobsScreen() {
         target.lastAttemptAt = undefined;
       }
     });
-    showToast(enabled ? 'Daily job on' : 'Daily job paused');
+    showToast(enabled ? 'Daily routine on' : 'Daily routine paused');
   };
 
   const deleteJob = (job: ScheduledJob) => {
-    const agentName = state.agents.find((agent) => agent.id === job.agentId)?.name ?? 'agent';
+    const helperName = state.agents.find((agent) => agent.id === job.agentId)?.name ?? 'Helper';
     Alert.alert(
-      'Delete daily job?',
-      `${agentName} will stop running “${job.prompt.slice(0, 60)}” at ${formatJobTime(job)}.`,
+      'Delete daily routine?',
+      `${helperName} will stop running “${job.prompt.slice(0, 60)}” at ${formatJobTime(job)}.`,
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -112,7 +118,7 @@ export default function JobsScreen() {
             update((draft) => {
               draft.scheduledJobs = (draft.scheduledJobs ?? []).filter((item) => item.id !== job.id);
             });
-            showToast('Daily job deleted');
+            showToast('Daily routine deleted');
           },
         },
       ],
@@ -141,9 +147,9 @@ export default function JobsScreen() {
       <View style={styles.header}>
         <IconButton icon="chevron-back" label="Back" onPress={() => navigation.goBack()} />
         <View style={{ flex: 1 }}>
-          <Text style={{ fontSize: 18, fontWeight: '600', color: colors.text }}>Reminders & jobs</Text>
+          <Text style={{ fontSize: 18, fontWeight: '600', color: colors.text }}>Reminders</Text>
           <Text style={{ fontSize: 12, color: colors.muted }}>
-            {reminders.length} reminder{reminders.length === 1 ? '' : 's'} · {jobs.length} daily job
+            {reminders.length} reminder{reminders.length === 1 ? '' : 's'} · {jobs.length} daily routine
             {jobs.length === 1 ? '' : 's'}
           </Text>
         </View>
@@ -153,9 +159,7 @@ export default function JobsScreen() {
         <View style={[styles.info, { backgroundColor: colors.soft }]}>
           <Ionicons name="time-outline" size={18} color={colors.text2} />
           <Text style={{ fontSize: 12, color: colors.text2, lineHeight: 18, flex: 1 }}>
-            Reminders fire on this device. Daily jobs run in the background when Android allows it
-            (about every 15 minutes at best, and may wait longer while the phone sleeps). A job
-            retries until it succeeds or tries {MAX_ATTEMPTS} times that day.
+            Reminders fire on this phone. Daily routines can be delayed when the phone sleeps.
           </Text>
         </View>
 
@@ -163,8 +167,14 @@ export default function JobsScreen() {
         {reminders.length === 0 ? (
           <View style={[styles.empty, { backgroundColor: colors.soft }]}>
             <Text style={{ fontSize: 13, color: colors.muted, lineHeight: 19 }}>
-              No reminders yet. Ask an agent in chat: “Remind me tomorrow at 08:00 to stretch.”
+              No reminders yet. Ask a helper in chat: “Remind me tomorrow at 08:00 to stretch.”
             </Text>
+            <Button
+              label="Ask a helper for a reminder"
+              variant="primary"
+              onPress={() => openExampleInChat('Remind me tomorrow at 08:00 to stretch.')}
+              style={{ marginTop: space.sm }}
+            />
           </View>
         ) : (
           <View style={[styles.panel, { backgroundColor: colors.soft }]}>
@@ -206,13 +216,18 @@ export default function JobsScreen() {
           </View>
         )}
 
-        <SectionLabel>Daily jobs</SectionLabel>
+        <SectionLabel>Daily routines</SectionLabel>
         {jobs.length === 0 ? (
           <View style={[styles.empty, { backgroundColor: colors.soft }]}>
             <Text style={{ fontSize: 13, color: colors.muted, lineHeight: 19 }}>
-              No daily jobs yet. Ask an agent in chat: “Every day at 09:00, check my workspace and
+              No daily routines yet. Ask a helper in chat: “Every day at 09:00, check my files and
               give me a short plan.”
             </Text>
+            <Button
+              label="Set up a daily routine"
+              onPress={() => openExampleInChat('Every day at 09:00, check my files and give me a short plan.')}
+              style={{ marginTop: space.sm }}
+            />
           </View>
         ) : (
           jobs.map((job) => {
@@ -233,7 +248,7 @@ export default function JobsScreen() {
                   {agent ? <Avatar agent={agent} size={32} /> : null}
                   <View style={{ flex: 1 }}>
                     <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text }}>
-                      {agent?.name ?? 'Deleted agent'} · {formatJobTime(job)}
+                      {agent?.name ?? 'Deleted helper'} · {formatJobTime(job)}
                     </Text>
                     <Text style={{ fontSize: 12, color: statusColor, marginTop: 2 }}>
                       {status === 'retrying'
@@ -242,7 +257,7 @@ export default function JobsScreen() {
                     </Text>
                   </View>
                   <Switch
-                    label={`Daily job at ${formatJobTime(job)}`}
+                    label={`Daily routine at ${formatJobTime(job)}`}
                     value={job.enabled}
                     onChange={(value) => toggleJob(job, value)}
                   />
@@ -262,7 +277,7 @@ export default function JobsScreen() {
                   <Pressable
                     onPress={() => openEdit(job)}
                     accessibilityRole="button"
-                    accessibilityLabel="Edit daily job"
+                    accessibilityLabel="Edit daily routine"
                     style={({ pressed }) => [
                       styles.smallButton,
                       { borderColor: colors.lineStrong, opacity: pressed ? 0.7 : 1 },
@@ -274,7 +289,7 @@ export default function JobsScreen() {
                   <Pressable
                     onPress={() => deleteJob(job)}
                     accessibilityRole="button"
-                    accessibilityLabel="Delete daily job"
+                    accessibilityLabel="Delete daily routine"
                     style={({ pressed }) => [
                       styles.smallButton,
                       { borderColor: colors.lineStrong, opacity: pressed ? 0.7 : 1 },
@@ -293,15 +308,15 @@ export default function JobsScreen() {
       <Sheet
         visible={editingId !== null}
         onClose={() => setEditingId(null)}
-        title="Edit daily job"
+        title="Edit daily routine"
         footer={
           <View style={{ flexDirection: 'row', gap: space.sm }}>
             <Button label="Cancel" onPress={() => setEditingId(null)} style={{ flex: 1 }} />
-            <Button label="Save job" variant="primary" onPress={saveEdit} style={{ flex: 1 }} />
+            <Button label="Save routine" variant="primary" onPress={saveEdit} style={{ flex: 1 }} />
           </View>
         }
       >
-        <Text style={{ fontSize: 12, color: colors.muted }}>Time (24h)</Text>
+        <Text style={{ fontSize: 12, color: colors.muted }}>Time</Text>
         <TextInput
           value={timeDraft}
           onChangeText={setTimeDraft}
@@ -312,12 +327,12 @@ export default function JobsScreen() {
           style={styles.input}
         />
         <Text style={{ fontSize: 12, color: colors.muted, marginTop: space.md }}>
-          What the agent should do
+          What the helper should do
         </Text>
         <TextInput
           value={promptDraft}
           onChangeText={setPromptDraft}
-          placeholder="Check my workspace and give me a short plan."
+          placeholder="Check my files and give me a short plan."
           placeholderTextColor={colors.muted}
           multiline
           style={[styles.input, { minHeight: 96, textAlignVertical: 'top' }]}

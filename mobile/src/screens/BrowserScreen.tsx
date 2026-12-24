@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, ScrollView, View } from 'react-native';
+import { Alert, ScrollView, Text, View } from 'react-native';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -200,7 +200,7 @@ export default function BrowserScreen() {
 
   const pickUpload = () => {
     if (!terminal) {
-      fail('Connect the Linux engine to send files to the terminal.');
+      fail('Connect the on-device computer to send files to Computer.');
       return;
     }
     void run(async () => {
@@ -226,13 +226,13 @@ export default function BrowserScreen() {
         approvalId,
         kind: 'upload',
         requestHash: targetHash,
-        summary: `Send ${prepared.entries.length} file${prepared.entries.length === 1 ? '' : 's'} to the terminal`,
+        summary: `Send ${prepared.entries.length} file${prepared.entries.length === 1 ? '' : 's'} to Computer`,
       });
       setUpload({ batchId, approvalId, targetHash, entries: prepared.entries });
       setApprovalRevision((value) => value + 1);
       setSession((previous) => ({
         ...previous,
-        note: 'Upload approval requested. Approve it in Terminal → Approvals, then tap Send upload.',
+        note: 'Upload approval requested. Approve uploads from the Computer screen, then tap Send upload.',
       }));
     });
   };
@@ -247,7 +247,7 @@ export default function BrowserScreen() {
       }
       const request = listed.value.requests.find((item) => item.approvalId === upload.approvalId);
       if (!request || request.state !== 'approved' || request.consumed) {
-        fail('Approve the upload first (Terminal → Approvals).');
+        fail('Approve uploads from the Computer screen first.');
         return;
       }
       if (request.requestHash !== upload.targetHash) {
@@ -268,7 +268,7 @@ export default function BrowserScreen() {
       setApprovalRevision((value) => value + 1);
       setSession((previous) => ({
         ...previous,
-        note: `Sent ${staged.files} file${staged.files === 1 ? '' : 's'} to the terminal inbox (${staged.path}).`,
+        note: `Sent ${staged.files} file${staged.files === 1 ? '' : 's'} to the Computer inbox (${staged.path}).`,
       }));
     });
   };
@@ -283,7 +283,7 @@ export default function BrowserScreen() {
   const sendDownloads = (ids: string[], mode: DownloadMode) => {
     const reader = runtime.readDownload;
     if (!terminal) {
-      fail('Connect the Linux engine to send downloads.');
+      fail('Connect the on-device computer to send downloads.');
       return;
     }
     if (!reader) {
@@ -312,7 +312,7 @@ export default function BrowserScreen() {
         requestHash: plan.value.targetHash,
         summary:
           mode === 'inbox'
-            ? `Send ${plan.value.entries.length} downloaded file${plan.value.entries.length === 1 ? '' : 's'} to the terminal`
+            ? `Send ${plan.value.entries.length} downloaded file${plan.value.entries.length === 1 ? '' : 's'} to Computer`
             : `Import ${plan.value.entries.length} downloaded file${plan.value.entries.length === 1 ? '' : 's'}`,
       });
       await terminal.decideApproval({ approvalId, decision: 'approved', requestHash: plan.value.targetHash });
@@ -331,7 +331,7 @@ export default function BrowserScreen() {
         for (const entry of plan.value.entries) controller.markImported(entry.sourceId);
         setSession((previous) => ({
           ...previous,
-          note: `Sent ${staged.files} file${staged.files === 1 ? '' : 's'} to the terminal inbox (${staged.path}).`,
+          note: `Sent ${staged.files} file${staged.files === 1 ? '' : 's'} to the Computer inbox (${staged.path}).`,
         }));
         return;
       }
@@ -414,12 +414,18 @@ export default function BrowserScreen() {
           )}
         </BrowserChrome>
         <View style={{ paddingHorizontal: space.md }}>
+          <Text style={{ fontSize: 12, color: colors.muted, marginTop: space.sm }}>
+            Files you download in the browser stay here.
+          </Text>
           <BrowserDownloadsPanel
             downloads={controller.downloads()}
             onImport={(ids) => sendDownloads(ids, 'import')}
             onSendToTerminal={(ids) => sendDownloads(ids, 'inbox')}
             onDiscard={discardDownload}
           />
+          <Text style={{ fontSize: 12, color: colors.muted, marginTop: space.sm }}>
+            Clear browsing data — Removes cookies and cache from the in-app browser.
+          </Text>
           <BrowserDataPanel
             downloads={controller.downloads()}
             activeActions={controller.active().length}
@@ -438,6 +444,9 @@ export default function BrowserScreen() {
         </View>
         {terminal ? (
           <View style={{ paddingHorizontal: space.md }}>
+            <Text style={{ fontSize: 12, color: colors.muted, marginTop: space.sm }}>
+              Approve uploads from the Computer screen.
+            </Text>
             <ApprovalPanel
               client={terminal}
               kinds={UPLOAD_KINDS}

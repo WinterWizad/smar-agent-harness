@@ -49,12 +49,12 @@ try {
   await page.waitForTimeout(500);
 
   // ---- build
-  await tab('Build').click();
+  await tab('Create').click();
   await page.waitForTimeout(600);
   await shot('04-build');
 
   // ---- workspace + file
-  await tab('Workspace').click();
+  await tab('Files').click();
   await page.waitForTimeout(600);
   await shot('05-workspace');
   await page.getByLabel('Open fashion/style-profile.md').click();
@@ -81,7 +81,7 @@ try {
   await page.waitForTimeout(400);
 
   // ---- builder flow
-  await tab('Chats').click();
+  await tab('Home').click();
   await page.waitForTimeout(400);
   await page.getByLabel('Open Senku').click();
   await page.waitForTimeout(500);
@@ -121,7 +121,7 @@ try {
   await page.getByText('dark', { exact: true }).first().click();
   await page.waitForTimeout(700);
   await shot('14-settings-dark');
-  await tab('Chats').click();
+  await tab('Home').click();
   await page.waitForTimeout(500);
   await shot('15-chats-dark');
 

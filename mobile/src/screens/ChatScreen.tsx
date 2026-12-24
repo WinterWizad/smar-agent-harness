@@ -379,7 +379,7 @@ export default function ChatScreen() {
   if (!agent) {
     return (
       <View style={{ flex: 1, backgroundColor: colors.canvas, alignItems: 'center', justifyContent: 'center' }}>
-        <Text style={{ color: colors.muted }}>That agent no longer exists.</Text>
+        <Text style={{ color: colors.muted }}>That helper no longer exists.</Text>
         <Button label="Back to chats" onPress={() => navigation.goBack()} style={{ marginTop: 12 }} />
       </View>
     );
@@ -419,7 +419,7 @@ export default function ChatScreen() {
     const outgoing = retrying ? failed!.attachments : attachments;
     if (!text && !outgoing.length) return;
     if (!retrying && agent.photoInput === false && outgoing.some((item) => item.kind === 'image')) {
-      showToast('Photos are off for this agent (Photo input). Edit the agent spec to turn them on.');
+      showToast('Photos are off for this helper (Photo input). Edit the helper plan to turn them on.');
       return;
     }
     sendingRef.current = true;
@@ -1178,7 +1178,7 @@ export default function ChatScreen() {
                 sessionId,
                 card: {
                   type: 'memory',
-                  title: 'Saved to workspace',
+                  title: 'Saved to files',
                   fileId: file.id,
                   fileName: file.name,
                   rows: suggestion.rows,
@@ -1397,7 +1397,7 @@ export default function ChatScreen() {
 
   const addPickedImages = async (assets: ImagePicker.ImagePickerAsset[]) => {
     if (agent.photoInput === false) {
-      showToast('Photos are off for this agent (Photo input). Edit the agent spec to turn them on.');
+      showToast('Photos are off for this helper (Photo input). Edit the helper plan to turn them on.');
       return;
     }
     const activeModel = state.settings.agentModels[agentId] || agent.model || state.settings.model;
@@ -1528,7 +1528,7 @@ export default function ChatScreen() {
       if (live?.card?.type === 'memory') {
         live.card.status = 'saved';
         live.card.fileId = file.id;
-        live.card.title = 'Saved to workspace';
+        live.card.title = 'Saved to files';
       }
     });
     showToast(`Saved to ${message.card.fileName}`);
@@ -1678,8 +1678,8 @@ export default function ChatScreen() {
 
   const confirmClearMemory = () => {
     Alert.alert(
-      'Clear this agent’s memory?',
-      'It deletes the workspace files this agent owns. A backup is not kept.',
+      'Clear this helper’s memory?',
+      'It deletes the files this helper owns. A backup is not kept.',
       [
         { text: 'Cancel', style: 'cancel' },
         {
@@ -1706,10 +1706,10 @@ export default function ChatScreen() {
   };
 
   const confirmDelete = () => {
-    Alert.alert('Delete this agent?', 'Its chat and workspace files are removed from this phone.', [
+    Alert.alert('Delete this helper?', 'Its chat and files are removed from this phone.', [
       { text: 'Cancel', style: 'cancel' },
       {
-        text: 'Delete agent',
+        text: 'Delete helper',
         style: 'destructive',
         onPress: () => {
           const folder = agentFolder({ id: agentId }).toLowerCase();
@@ -1926,7 +1926,7 @@ export default function ChatScreen() {
                   style={[styles.summary, { backgroundColor: colors.soft, borderColor: colors.line }]}
                 >
                   <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
-                    EARLIER CONVERSATION
+                    Earlier conversation
                   </Text>
                   <Text style={{ fontSize: 13, color: colors.text2, lineHeight: 19, marginTop: 6 }}>
                     {card.text}
@@ -1982,7 +1982,7 @@ export default function ChatScreen() {
                   style={[styles.infoCard, { backgroundColor: colors.soft }]}
                 >
                   <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
-                    SAVED TO WORKSPACE
+                    Saved to files
                   </Text>
                   {isImage ? (
                     <Pressable onPress={() => setViewer({ uri: card.uri, title: card.path })} accessibilityRole="button" accessibilityLabel="Open full screen">
@@ -2468,7 +2468,7 @@ export default function ChatScreen() {
           style={{ marginTop: space.sm }}
         />
         <Text style={{ fontSize: 12, color: colors.muted, marginTop: 8, lineHeight: 17 }}>
-          Documents go by name only — the agent cannot read their contents yet.
+          Documents go by name only — the helper cannot read their contents yet.
         </Text>
         <Button
           label="Cancel"
@@ -2834,7 +2834,7 @@ export default function ChatScreen() {
         </View>
       </Sheet>
 
-      <Sheet visible={sheet === 'edit'} onClose={() => setSheet(null)} title="Edit spec">
+      <Sheet visible={sheet === 'edit'} onClose={() => setSheet(null)} title="Edit plan">
         {editingDraft ? (
           <ScrollView style={{ maxHeight: 460 }} keyboardShouldPersistTaps="handled">
             <EditField
@@ -2872,10 +2872,10 @@ export default function ChatScreen() {
                     ...editingDraft,
                     access:
                       value === 'No access'
-                        ? 'No workspace access'
+                        ? 'No file access'
                         : value === 'Reads only'
-                          ? 'Reads workspace only'
-                          : 'Reads workspace · writes on request',
+                          ? 'Reads files only'
+                          : 'Reads files · writes on request',
                   })
                 }
               />
@@ -2889,11 +2889,13 @@ export default function ChatScreen() {
               colors={colors}
             />
             <View style={{ marginTop: 12, gap: 8 }}>
-              {['Workspace memory', 'Photo input'].map((tool) => (
+              {['Workspace memory', 'Photo input'].map((tool) => {
+                const label = tool === 'Workspace memory' ? 'File memory' : tool;
+                return (
                 <View key={tool} style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
-                  <Text style={{ fontSize: 14, color: colors.text }}>{tool}</Text>
+                  <Text style={{ fontSize: 14, color: colors.text }}>{label}</Text>
                   <Switch
-                    label={tool}
+                    label={label}
                     value={editingDraft.tools.includes(tool)}
                     onChange={(enabled) =>
                       setEditingDraft({
@@ -2905,7 +2907,8 @@ export default function ChatScreen() {
                     }
                   />
                 </View>
-              ))}
+                );
+              })}
             </View>
             <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.lg, marginBottom: space.sm }}>
               <Button label="Cancel" onPress={() => setSheet(null)} style={{ flex: 1 }} />
@@ -3049,7 +3052,7 @@ function DraftCardView({
     <View style={[styles.card, { backgroundColor: colors.soft }]}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
-          DRAFT SPEC
+          Draft plan
         </Text>
         <Text style={{ fontSize: 11, color: approved ? colors.success : colors.accent, fontWeight: '600' }}>
           {approved ? 'Approved · live' : 'Draft'}
@@ -3098,7 +3101,7 @@ function DraftCardView({
         </Text>
       ) : null}
       <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
-        <Button label="Edit spec" small onPress={onEdit} style={{ flex: 1 }} />
+        <Button label="Edit plan" small onPress={onEdit} style={{ flex: 1 }} />
         <Button
           label={approved ? 'Open chat' : 'Approve & create'}
           variant="primary"
@@ -3126,16 +3129,16 @@ function DeleteCardView({
     <View style={[styles.card, { backgroundColor: colors.soft }]}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.accent }}>
-          DELETE FILE?
+          Delete file?
         </Text>
         <Text style={{ fontSize: 12, color: colors.muted }}>{card.path}</Text>
       </View>
       <Text style={{ fontSize: 14, color: colors.text2, lineHeight: 20, marginTop: 6 }}>
         {card.status === 'deleted'
-          ? 'Deleted from the workspace.'
+          ? 'Deleted from your files.'
           : card.status === 'dismissed'
             ? 'Kept — nothing was deleted.'
-            : 'The agent wants to delete this file. This cannot be undone.'}
+            : 'The helper wants to delete this file. This cannot be undone.'}
       </Text>
       {card.status === 'suggested' ? (
         <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
@@ -3162,7 +3165,7 @@ function OpenCardView({
     <View style={[styles.card, { backgroundColor: colors.soft }]}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.accent }}>
-          OPEN LINK?
+          Open link?
         </Text>
         <Text style={{ fontSize: 12, color: colors.muted }} numberOfLines={1}>
           {card.title ?? 'External link'}
@@ -3176,7 +3179,7 @@ function OpenCardView({
           ? 'Opened on this device.'
           : card.status === 'dismissed'
             ? 'Dismissed — nothing was opened.'
-            : 'The agent wants to open this on your device.'}
+            : 'The helper wants to open this on your device.'}
       </Text>
       {card.status === 'suggested' ? (
         <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
@@ -3291,7 +3294,7 @@ function ClipboardCardView({
     <View style={[styles.card, { backgroundColor: colors.soft }]}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
         <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.accent }}>
-          COPY TO CLIPBOARD?
+          Copy to clipboard?
         </Text>
         <Text style={{ fontSize: 12, color: colors.muted }}>
           {card.text.length} chars
@@ -3305,7 +3308,7 @@ function ClipboardCardView({
           ? 'Copied to the clipboard.'
           : card.status === 'dismissed'
             ? 'Dismissed — nothing was copied.'
-            : 'The agent wants to copy this text to your clipboard.'}
+            : 'The helper wants to copy this text to your clipboard.'}
       </Text>
       {card.status === 'suggested' ? (
         <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
@@ -3319,29 +3322,26 @@ function ClipboardCardView({
 
 function MemoryCardView({
   card,
+  agent,
   colors,
   onSave,
   onDismiss,
-  agent,
   onOpenFile,
 }: {
   card: Extract<NonNullable<Message['card']>, { type: 'memory' }>;
+  agent: Pick<import('../types').Agent, 'name' | 'portrait' | 'theme'>;
   colors: ReturnType<typeof useTheme>['colors'];
   onSave: () => void;
   onDismiss: () => void;
-  agent: Pick<import('../types').Agent, 'name' | 'portrait' | 'theme'>;
   onOpenFile: (fileId: string) => void;
 }) {
   return (
     <View style={[styles.card, { backgroundColor: colors.soft }]}>
       <View style={{ flexDirection: 'row', justifyContent: 'space-between' }}>
         <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.muted }}>
-          {(card.title ?? 'Memory').toUpperCase()}
+          {card.title ?? 'Memory'}
         </Text>
         <Text style={{ fontSize: 11, color: colors.muted }}>{card.fileName}</Text>
-      </View>
-      <View style={{ marginTop: 6 }}>
-        <KeyValue colors={colors} rows={card.rows ?? []} />
       </View>
       {card.agentPatch?.avatarSvg !== undefined ? (
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 8 }}>
@@ -3359,6 +3359,9 @@ function MemoryCardView({
           </Text>
         </View>
       ) : null}
+      <View style={{ marginTop: 6 }}>
+        <KeyValue colors={colors} rows={card.rows ?? []} />
+      </View>
       {card.chips?.length ? (
         <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
           {card.chips.map((chip) => (
@@ -3369,7 +3372,7 @@ function MemoryCardView({
       {card.status === 'suggested' ? (
         <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md }}>
           <Button label="Dismiss" small onPress={onDismiss} style={{ flex: 1 }} />
-          <Button label="Save to workspace" small variant="primary" onPress={onSave} style={{ flex: 1.4 }} />
+          <Button label="Save to files" small variant="primary" onPress={onSave} style={{ flex: 1.4 }} />
         </View>
       ) : card.status === 'saved' && card.fileId ? (
         <Button

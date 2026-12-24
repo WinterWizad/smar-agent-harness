@@ -1,0 +1,2256 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SMAR Power — Consumer Redesign</title>
+<style>
+  :root{
+    --canvas:#000; --soft:#1f1f1f; --line:#364153; --text:#f5f5f5; --text2:#d4d4d4;
+    --muted:#99a1af; --accent:#e42b0c; --ok:#86efac; --warn:#fbbf24;
+    --r:8px; --font:-apple-system,BlinkMacSystemFont,'SF Pro Text','Segoe UI',Roboto,system-ui,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  html,body{height:100%;background:#050505;font-family:var(--font);color:var(--text);overflow:hidden}
+  #viewport{position:fixed;inset:0 0 44px 0;display:flex;align-items:center;justify-content:center;background:radial-gradient(circle at 50% 20%,#141414,#050505 70%)}
+  #stage{width:1280px;height:720px;flex:0 0 auto;position:relative;background:var(--canvas);border:1px solid #242424;border-radius:14px;overflow:hidden;box-shadow:0 30px 80px rgba(0,0,0,.6)}
+  .slide{position:absolute;inset:0;padding:36px 48px 44px;display:none;flex-direction:column;overflow:hidden}
+  .slide.on{display:flex}
+  .hud{position:fixed;left:0;right:0;bottom:0;height:44px;display:flex;align-items:center;justify-content:space-between;padding:0 20px;font-size:12px;color:var(--muted);background:#0a0a0a;border-top:1px solid #1c1c1c;z-index:10}
+  .hud .dots{display:flex;gap:4px}
+  .hud .dots i{width:6px;height:6px;border-radius:50%;background:#2a2a2a;cursor:pointer;transition:background .15s}
+  .hud .dots i.on{background:var(--accent)}
+  .hud button{font:inherit;color:var(--text2);background:transparent;border:1px solid var(--line);border-radius:6px;padding:4px 10px;cursor:pointer;margin-left:6px}
+  .hud button:hover{border-color:var(--text2)}
+  .kicker{font-size:12px;font-weight:600;letter-spacing:.14em;text-transform:uppercase;color:var(--accent);margin-bottom:6px}
+  h1{font-size:44px;line-height:1.1;letter-spacing:-.01em;font-weight:700}
+  h2{font-size:28px;line-height:1.15;font-weight:700;letter-spacing:-.01em}
+  .sub{font-size:15px;line-height:1.5;color:var(--text2);margin-top:8px;max-width:920px}
+  .muted{color:var(--muted)}
+
+  /* cover & close */
+  .cover{justify-content:center;background:radial-gradient(ellipse at 78% 30%,rgba(228,43,12,.22),transparent 55%),#000}
+  .cover .tag,.close .tag{display:inline-block;font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--muted);border:1px solid var(--line);border-radius:99px;padding:5px 12px;margin-bottom:22px;width:max-content}
+  .cover h1{font-size:62px;max-width:900px}
+  .cover .sub,.close .sub{font-size:17px;max-width:740px;margin-top:18px}
+  .cover .foot,.close .foot{position:absolute;left:64px;bottom:56px;display:flex;gap:28px;font-size:13px;color:var(--muted)}
+  .cover .foot b,.close .foot b{color:var(--text2);font-weight:600}
+  .rulebar{display:flex;gap:8px;margin-top:28px}
+  .rulebar span{height:4px;flex:1;border-radius:2px;background:#1c1c1c}
+  .rulebar span.a{background:var(--accent)}
+  .close{justify-content:center;background:radial-gradient(ellipse at 20% 70%,rgba(228,43,12,.2),transparent 55%),#000}
+
+  /* generic text slides */
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:24px;margin-top:20px;flex:1;min-height:0}
+  .three{display:grid;grid-template-columns:repeat(3,1fr);gap:18px;margin-top:20px;flex:1;min-height:0}
+  .five{display:grid;grid-template-columns:repeat(5,1fr);gap:14px;margin-top:22px;flex:1;min-height:0}
+  .card{background:var(--soft);border:1px solid #2a2a2a;border-radius:12px;padding:16px 18px;display:flex;flex-direction:column;gap:8px;min-height:0}
+  .card h3{font-size:15.5px;font-weight:650;display:flex;align-items:center;gap:8px}
+  .card p, .card li{font-size:13px;line-height:1.48;color:var(--text2)}
+  .card ul{padding-left:16px;display:flex;flex-direction:column;gap:5px}
+  .card.hot{border-color:var(--accent)}
+  .tag{display:inline-block;font-size:11px;font-weight:600;padding:2px 8px;border-radius:99px;background:#2a2a2a;color:var(--text2)}
+  .tag.c{background:rgba(228,43,12,.2);color:#ff8f7a}
+  .tag.h{background:rgba(251,191,36,.16);color:var(--warn)}
+  .tag.med{background:rgba(210,210,210,.12);color:var(--text2)}
+  .tag.l{background:rgba(134,239,172,.14);color:var(--ok)}
+
+  table{width:100%;border-collapse:collapse;margin-top:14px}
+  th,td{text-align:left;padding:7px 10px;font-size:12.5px;border-bottom:1px solid #222}
+  th{color:var(--muted);font-weight:600;font-size:11px;letter-spacing:.08em;text-transform:uppercase}
+  td:first-child{color:var(--muted)}
+  td b{color:var(--text);font-weight:600}
+
+  /* compare layout — exact 390x844 @ 0.574 = 224x484, zero clipping */
+  .cmp{display:grid;grid-template-columns:232px 232px 1fr;gap:22px;flex:1;min-height:0;margin-top:12px;align-items:start}
+  .colhead{font-size:11px;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);font-weight:600;margin-bottom:8px;display:flex;align-items:center;gap:8px}
+  .colhead.after{color:var(--ok)}
+  .phone{width:224px;height:484px;border-radius:26px;border:1px solid #333;background:#000;overflow:hidden;position:relative;box-shadow:0 16px 40px rgba(0,0,0,.65)}
+  .phone img.before-img{width:100%;height:100%;object-fit:cover;object-position:top center;display:block}
+  .phone .scaledwrap{width:390px;height:844px;background:#000;transform:scale(0.57435);transform-origin:top left;overflow:hidden}
+  .phonelabel{font-size:11px;color:var(--muted);margin-top:7px}
+  .notes{display:flex;flex-direction:column;gap:9px;min-height:0}
+  .notes .n{background:#161616;border:1px solid #262626;border-radius:11px;padding:11px 14px}
+  .notes .n h4{font-size:13px;font-weight:650;margin-bottom:3px;display:flex;gap:8px;align-items:center}
+  .notes .n p{font-size:12.5px;line-height:1.46;color:var(--text2)}
+  .notes .n.keep{border-color:rgba(134,239,172,.35)}
+  .notes .n.keep h4{color:var(--ok)}
+  .notes .n.warn{border-color:rgba(251,191,36,.35)}
+  .notes .n.warn h4{color:var(--warn)}
+  .pill{font-size:10px;font-weight:700;padding:1px 6px;border-radius:99px;letter-spacing:.04em}
+  .flag-b{background:#2a2a2a;color:var(--muted)}
+  .flag-g{background:rgba(134,239,172,.14);color:var(--ok)}
+
+  /* inventory grid */
+  .inv{display:grid;grid-template-columns:repeat(7,1fr);gap:10px;margin-top:16px;flex:1;min-height:0;align-content:start}
+  .inv figure{display:flex;flex-direction:column;gap:4px}
+  .inv img{width:100%;aspect-ratio:9/19;object-fit:cover;object-position:top;border-radius:8px;border:1px solid #2a2a2a;background:#111}
+  .inv figcaption{font-size:10px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+  /* design system slide */
+  .swatches{display:flex;gap:8px;flex-wrap:wrap}
+  .sw{width:62px;display:flex;flex-direction:column;gap:4px;font-size:10px;color:var(--muted)}
+  .sw i{display:block;height:34px;border-radius:7px;border:1px solid #2c2c2c}
+  .typespec{display:flex;flex-direction:column;gap:4px}
+  .typespec div{display:flex;align-items:baseline;gap:10px}
+  .typespec b{font-weight:700;line-height:1.1}
+  .typespec span{font-size:11px;color:var(--muted)}
+  .m-chips{display:flex;flex-wrap:wrap;gap:6px}
+  .m-pill-sm{font-size:12px;color:var(--text2);background:#141414;border:1px solid #2c2c2c;border-radius:6px;padding:5px 10px}
+
+  /* sheet/helper radio & switch fallback styles for part2/part3 */
+  .m-radio{width:18px;height:18px;border-radius:50%;border:1.5px solid #4b5563;flex:0 0 auto;position:relative}
+  .m-radio.on{border-color:#e42b0c;background:radial-gradient(circle,#e42b0c 0 4.5px,transparent 5px)}
+</style>
+<style id="mockup-css"></style>
+</head>
+<body>
+<div id="viewport"><div id="stage"></div></div>
+<div class="hud">
+  <div style="font-size:12px;color:var(--muted)"><b id="pageno" style="color:var(--text2)">1</b> / <span id="pagetotal"></span> · SMAR Power — consumer redesign</div>
+  <div style="display:flex;align-items:center;gap:14px">
+    <div id="dots" class="dots"></div>
+    <div><button onclick="go(-1)">← Back</button><button onclick="go(1)">Next →</button></div>
+  </div>
+</div>
+
+<script>
+/* SMAR Power Consumer Redesign — Part 1: Core CSS, SVG Icons, Helpers & Core Screens */
+(function () {
+  window.MOCKUP_CSS = `
+.m {
+  width: 390px;
+  height: 844px;
+  background: #000000;
+  color: #f5f5f5;
+  font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Inter', system-ui, sans-serif;
+  display: flex;
+  flex-direction: column;
+  position: relative;
+  overflow: hidden;
+  border-radius: 44px;
+  border: 1px solid #262626;
+  box-sizing: border-box;
+  -webkit-font-smoothing: antialiased;
+}
+.m *, .m *::before, .m *::after { box-sizing: border-box; }
+
+/* Status bar */
+.m-sb {
+  height: 48px;
+  padding: 14px 24px 6px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: #f5f5f5;
+  flex-shrink: 0;
+}
+.m-sb-icons {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Scrollable body */
+.m-body {
+  flex: 1;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 4px 16px 16px;
+  scrollbar-width: none;
+}
+.m-body::-webkit-scrollbar { display: none; }
+
+/* Home indicator */
+.m-homebar {
+  height: 24px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  background: transparent;
+}
+.m-homebar-pill {
+  width: 134px;
+  height: 5px;
+  border-radius: 999px;
+  background: #f5f5f5;
+  opacity: 0.9;
+}
+
+/* Headers & Typography */
+.m-hd {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 4px 0 10px;
+}
+.m-hd-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.m-hd-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.m-title {
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: -0.03em;
+  line-height: 1.15;
+  color: #f5f5f5;
+  margin: 0;
+}
+.m-title-md {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.025em;
+  line-height: 1.2;
+  color: #f5f5f5;
+  margin: 0;
+}
+.m-sub {
+  font-size: 13px;
+  line-height: 1.4;
+  color: #99a1af;
+  margin: 0;
+}
+.m-label {
+  text-transform: none;
+  font-size: 12px;
+  font-weight: 600;
+  color: #99a1af;
+  letter-spacing: 0;
+  margin: 16px 0 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.m-link {
+  font-size: 12px;
+  font-weight: 600;
+  color: #e42b0c;
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.m-link-muted {
+  font-size: 12px;
+  font-weight: 600;
+  color: #99a1af;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+}
+
+/* Icon & Back Buttons */
+.m-icon-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: #161616;
+  border: 1px solid #262626;
+  color: #f5f5f5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.m-back-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 14px;
+  font-weight: 600;
+  color: #f5f5f5;
+  background: none;
+  border: none;
+  padding: 0;
+}
+
+/* Pills & Status Dots */
+.m-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #161616;
+  border: 1px solid #262626;
+  font-size: 12px;
+  font-weight: 600;
+  color: #d4d4d4;
+}
+.m-pill-sm {
+  padding: 3px 8px;
+  font-size: 11px;
+}
+.m-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #86efac;
+  display: inline-block;
+  flex-shrink: 0;
+}
+.m-dot-red { background: #ef4444; }
+.m-dot-warn { background: #fbbf24; }
+
+/* Grouped Cards & Rows */
+.m-group {
+  background: #161616;
+  border: 1px solid #262626;
+  border-radius: 13px;
+  overflow: hidden;
+}
+.m-card {
+  background: #161616;
+  border: 1px solid #262626;
+  border-radius: 13px;
+  padding: 14px;
+}
+.m-card-elev {
+  background: #1f1f1f;
+  border: 1px solid #262626;
+  border-radius: 13px;
+  padding: 14px;
+}
+.m-g-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 11px 14px;
+  border-bottom: 1px solid #222222;
+}
+.m-g-row:last-child { border-bottom: none; }
+.m-g-main {
+  flex: 1;
+  min-width: 0;
+}
+.m-g-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.m-g-name {
+  font-size: 14px;
+  font-weight: 600;
+  color: #f5f5f5;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-g-time {
+  font-size: 11px;
+  color: #99a1af;
+  flex-shrink: 0;
+}
+.m-g-pv {
+  font-size: 12px;
+  color: #99a1af;
+  margin-top: 2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-g-val {
+  font-size: 13px;
+  color: #99a1af;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+/* Avatars & File Icon Tiles */
+.m-av {
+  width: 40px;
+  height: 40px;
+  border-radius: 10px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  flex-shrink: 0;
+  overflow: hidden;
+}
+.m-av img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+.m-file-ico {
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: #f5f5f5;
+  color: #101828;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.m-s-ico {
+  width: 30px;
+  height: 30px;
+  border-radius: 8px;
+  background: #1f1f1f;
+  border: 1px solid #262626;
+  color: #d4d4d4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* Hero Card */
+.m-hero {
+  background: linear-gradient(135deg, #1b1b1b 0%, #141414 100%);
+  border: 1px solid #262626;
+  border-radius: 14px;
+  padding: 14px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 12px;
+}
+.m-hero-img {
+  width: 72px;
+  height: 72px;
+  border-radius: 12px;
+  object-fit: cover;
+  flex-shrink: 0;
+  border: 1px solid #2a2a2a;
+}
+.m-hero-body {
+  flex: 1;
+  min-width: 0;
+}
+.m-hero-title {
+  font-size: 15px;
+  font-weight: 700;
+  color: #f5f5f5;
+  margin: 0 0 3px;
+}
+.m-hero-sub {
+  font-size: 12px;
+  line-height: 1.35;
+  color: #99a1af;
+  margin: 0 0 10px;
+}
+
+/* Buttons */
+.m-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border-radius: 10px;
+  font-size: 13px;
+  font-weight: 600;
+  padding: 9px 14px;
+  border: none;
+  cursor: pointer;
+}
+.m-btn-full { width: 100%; padding: 12px 16px; font-size: 14px; }
+.m-btn-accent { background: #e42b0c; color: #ffffff; }
+.m-btn-quiet {
+  background: #161616;
+  color: #d4d4d4;
+  border: 1px solid #262626;
+}
+.m-btn-sm { padding: 6px 11px; font-size: 12px; border-radius: 8px; }
+
+/* Template Cards */
+.m-tpl-row {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.m-tpl-card {
+  background: #161616;
+  border: 1px solid #262626;
+  border-radius: 12px;
+  padding: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.m-tpl-card img {
+  width: 100%;
+  height: 68px;
+  border-radius: 8px;
+  object-fit: cover;
+}
+.m-tpl-name {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: #f5f5f5;
+  line-height: 1.25;
+}
+.m-tpl-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 7px;
+  border-radius: 999px;
+  background: #1f1f1f;
+  border: 1px solid #2c2c2c;
+  color: #d4d4d4;
+  font-size: 10.5px;
+  font-weight: 600;
+}
+
+/* Unified 3-column Stat Bar */
+.m-stat-bar {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  background: #161616;
+  border: 1px solid #262626;
+  border-radius: 13px;
+  overflow: hidden;
+  margin-bottom: 10px;
+}
+.m-stat-cell {
+  padding: 11px 8px;
+  text-align: center;
+  border-right: 1px solid #222222;
+}
+.m-stat-cell:last-child { border-right: none; }
+.m-stat-val {
+  font-size: 15px;
+  font-weight: 700;
+  color: #f5f5f5;
+  line-height: 1.2;
+}
+.m-stat-lbl {
+  font-size: 11px;
+  color: #99a1af;
+  margin-top: 2px;
+}
+
+/* Book / Note Cards */
+.m-book-card {
+  background: #161616;
+  border: 1px solid #262626;
+  border-radius: 12px;
+  padding: 12px;
+  margin-bottom: 8px;
+}
+.m-book-title {
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #f5f5f5;
+  margin: 0 0 6px;
+}
+.m-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 6px;
+}
+.m-chip {
+  font-size: 10.5px;
+  font-weight: 600;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: #1f1f1f;
+  border: 1px solid #2a2a2a;
+  color: #d4d4d4;
+}
+.m-chip-ok { color: #86efac; border-color: rgba(134, 239, 172, 0.28); }
+.m-chip-warn { color: #fbbf24; border-color: rgba(251, 191, 36, 0.28); }
+
+/* Tab Bar */
+.m-tabbar {
+  height: 58px;
+  background: #0a0a0a;
+  border-top: 1px solid #222222;
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  align-items: center;
+  flex-shrink: 0;
+  padding: 4px 6px 0;
+}
+.m-tab {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  color: #99a1af;
+  font-size: 10.5px;
+  font-weight: 500;
+}
+.m-tab.on {
+  color: #f5f5f5;
+  font-weight: 600;
+}
+
+/* Composer */
+.m-composer {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 12px;
+  background: #0a0a0a;
+  border-top: 1px solid #222222;
+  flex-shrink: 0;
+}
+.m-comp-ico {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #161616;
+  border: 1px solid #262626;
+  color: #d4d4d4;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.m-comp-pill {
+  flex: 1;
+  height: 36px;
+  border-radius: 999px;
+  background: #161616;
+  border: 1px solid #262626;
+  padding: 0 14px;
+  display: flex;
+  align-items: center;
+  font-size: 13px;
+  color: #99a1af;
+}
+.m-comp-send {
+  width: 34px;
+  height: 34px;
+  border-radius: 50%;
+  background: #e42b0c;
+  color: #ffffff;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+/* Stepper & Switch */
+.m-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  background: #1f1f1f;
+  border: 1px solid #262626;
+  border-radius: 999px;
+  padding: 3px 6px;
+}
+.m-step-btn {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  background: #262626;
+  color: #f5f5f5;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  font-weight: 700;
+}
+.m-switch {
+  width: 40px;
+  height: 24px;
+  border-radius: 999px;
+  background: #262626;
+  padding: 2px;
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+}
+.m-switch.on { background: #e42b0c; justify-content: flex-end; }
+.m-switch-knob {
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: #ffffff;
+}
+
+/* Chat Bubbles */
+.m-msg-user {
+  align-self: flex-end;
+  max-width: 78%;
+  background: #f5f5f5;
+  color: #101828;
+  padding: 10px 13px;
+  border-radius: 14px 14px 4px 14px;
+  font-size: 13.5px;
+  line-height: 1.4;
+}
+.m-msg-agent {
+  align-self: flex-start;
+  max-width: 86%;
+  background: #1f1f1f;
+  color: #f5f5f5;
+  border: 1px solid #262626;
+  padding: 10px 13px;
+  border-radius: 14px 14px 14px 4px;
+  font-size: 13.5px;
+  line-height: 1.45;
+}
+
+/* Bottom Sheet */
+.m-sheet-wrap {
+  flex: 1;
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  background: rgba(0, 0, 0, 0.72);
+}
+.m-sheet-bg {
+  position: absolute;
+  inset: 0;
+  padding: 12px 16px;
+  opacity: 0.35;
+  pointer-events: none;
+}
+.m-sheet {
+  position: relative;
+  z-index: 2;
+  background: #141414;
+  border-top: 1px solid #262626;
+  border-radius: 22px 22px 0 0;
+  padding: 10px 16px 20px;
+}
+.m-sheet-grab {
+  width: 36px;
+  height: 4px;
+  border-radius: 999px;
+  background: #3a3a3a;
+  margin: 0 auto 14px;
+}
+.m-input {
+  width: 100%;
+  background: #161616;
+  border: 1px solid #2a2a2a;
+  border-radius: 10px;
+  padding: 11px 12px;
+  font-size: 14px;
+  color: #f5f5f5;
+}
+.m-seg {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+  background: #161616;
+  border: 1px solid #262626;
+  border-radius: 11px;
+  padding: 4px;
+}
+.m-seg-item {
+  text-align: center;
+  padding: 8px 6px;
+  border-radius: 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #99a1af;
+}
+.m-seg-item.on {
+  background: #262626;
+  color: #f5f5f5;
+}
+`;
+
+  function svg(d, size, fill) {
+    var s = size || 19;
+    var f = fill ? 'currentColor' : 'none';
+    return '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="' + f + '" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">' + d + '</svg>';
+  }
+
+  window.ICO = {
+    home: svg('<path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>', 20),
+    homeOn: svg('<path d="M3 10.5L12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z"/>', 20, true),
+    create: svg('<rect x="3" y="3" width="18" height="18" rx="5"/><path d="M12 8v8M8 12h8"/>', 20),
+    createOn: svg('<rect x="3" y="3" width="18" height="18" rx="5" fill="currentColor"/><path d="M12 8v8M8 12h8" stroke="#0a0a0a" stroke-width="2"/>', 20),
+    files: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', 20),
+    filesOn: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', 20, true),
+    settings: svg('<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>', 20),
+    settingsOn: svg('<circle cx="12" cy="12" r="3" fill="#0a0a0a"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>', 20, true),
+    search: svg('<circle cx="11" cy="11" r="7"/><path d="M20 20l-3.5-3.5"/>', 18),
+    plus: svg('<path d="M12 5v14M5 12h14"/>', 18),
+    back: svg('<path d="M15 18l-6-6 6-6"/>', 19),
+    close: svg('<path d="M18 6L6 18M6 6l12 12"/>', 18),
+    chevR: svg('<path d="M9 18l6-6-6-6"/>', 16),
+    chevD: svg('<path d="M6 9l6 6 6-6"/>', 16),
+    more: svg('<circle cx="5" cy="12" r="1.5" fill="currentColor"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/><circle cx="19" cy="12" r="1.5" fill="currentColor"/>', 18),
+    camera: svg('<path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>', 18),
+    attach: svg('<path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/>', 18),
+    send: svg('<path d="M12 19V5M5 12l7-7 7 7"/>', 18),
+    arrowR: svg('<path d="M5 12h14M13 6l6 6-6 6"/>', 16),
+    doc: svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>', 18),
+    list: svg('<path d="M8 6h13M8 12h13M8 18h13M3 6h.01M3 12h.01M3 18h.01"/>', 18),
+    folder: svg('<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>', 18),
+    sparkles: svg('<path d="M12 3l1.8 4.2L18 9l-4.2 1.8L12 15l-1.8-4.2L6 9l4.2-1.8zM19 15l.9 2.1L22 18l-2.1.9L19 21l-.9-2.1L16 18l2.1-.9z"/>', 18),
+    shield: svg('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>', 18),
+    key: svg('<circle cx="7.5" cy="15.5" r="4.5"/><path d="M21 2l-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>', 18),
+    globe: svg('<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>', 18),
+    terminal: svg('<path d="M4 17l6-6-6-6M12 19h8"/>', 18),
+    bell: svg('<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9M13.73 21a2 2 0 0 1-3.46 0"/>', 18),
+    palette: svg('<circle cx="12" cy="12" r="9"/><circle cx="9" cy="10" r="1.2" fill="currentColor"/><circle cx="15" cy="10" r="1.2" fill="currentColor"/><circle cx="12" cy="15" r="1.2" fill="currentColor"/>', 18),
+    info: svg('<circle cx="12" cy="12" r="10"/><path d="M12 16v-4M12 8h.01"/>', 18),
+    download: svg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>', 18),
+    trash: svg('<path d="M3 6h18M8 6V4a1 1 0 0 1 1-1h6a1 1 0 0 1 1 1v2M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/>', 18),
+    minusCircle: svg('<circle cx="12" cy="12" r="9"/><path d="M8 12h8"/>', 18),
+    plusCircle: svg('<circle cx="12" cy="12" r="9"/><path d="M12 8v8M8 12h8"/>', 18),
+    sliders: svg('<path d="M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6"/>', 18),
+    apps: svg('<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>', 18),
+    storage: svg('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>', 18),
+    activity: svg('<path d="M22 12h-4l-3 9L9 3l-3 9H2"/>', 18),
+    logoMark: '<svg width="24" height="24" viewBox="0 0 24 24" fill="none"><rect x="2.5" y="2.5" width="19" height="19" rx="5.5" stroke="#f5f5f5" stroke-width="2"/><path d="M9 8H7.5v8H9M15 8h1.5v8H15" stroke="#e42b0c" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+  };
+
+  window.statusBar = function () {
+    return (
+      '<div class="m-sb">' +
+        '<span>9:41</span>' +
+        '<div class="m-sb-icons">' +
+          '<svg width="16" height="11" viewBox="0 0 16 11" fill="currentColor"><rect x="0" y="7" width="2.8" height="4" rx="0.8"/><rect x="4.2" y="5" width="2.8" height="6" rx="0.8"/><rect x="8.4" y="2.5" width="2.8" height="8.5" rx="0.8"/><rect x="12.6" y="0" width="2.8" height="11" rx="0.8"/></svg>' +
+          '<svg width="15" height="11" viewBox="0 0 16 12" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M1.5 4.2a10 10 0 0 1 13 0M4.2 7a6 6 0 0 1 7.6 0M7 9.8a2 2 0 0 1 2 0"/></svg>' +
+          '<svg width="23" height="11" viewBox="0 0 24 12" fill="none"><rect x="0.8" y="1" width="19" height="10" rx="2.6" stroke="currentColor" stroke-opacity="0.5"/><rect x="2.5" y="2.7" width="14.5" height="6.6" rx="1.2" fill="currentColor"/><path d="M21.2 4.2v3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg>' +
+        '</div>' +
+      '</div>'
+    );
+  };
+
+  window.homeBar = function () {
+    return '<div class="m-homebar"><div class="m-homebar-pill"></div></div>';
+  };
+
+  window.tabs = function (active) {
+    var items = [
+      { id: 'Home', ico: active === 'Home' ? window.ICO.homeOn : window.ICO.home },
+      { id: 'Create', ico: active === 'Create' ? window.ICO.createOn : window.ICO.create },
+      { id: 'Files', ico: active === 'Files' ? window.ICO.filesOn : window.ICO.files },
+      { id: 'Settings', ico: active === 'Settings' ? window.ICO.settingsOn : window.ICO.settings }
+    ];
+    return (
+      '<div class="m-tabbar">' +
+      items.map(function (t) {
+        return '<div class="m-tab' + (active === t.id ? ' on' : '') + '">' + t.ico + '<span>' + t.id + '</span></div>';
+      }).join('') +
+      '</div>'
+    );
+  };
+
+  window.sheetWrap = function (bgTitle, title, sub, bodyHtml) {
+    return (
+      '<div class="m">' +
+        window.statusBar() +
+        '<div class="m-sheet-wrap">' +
+          '<div class="m-sheet-bg">' +
+            '<div class="m-title">' + bgTitle + '</div>' +
+          '</div>' +
+          '<div class="m-sheet">' +
+            '<div class="m-sheet-grab"></div>' +
+            '<div class="m-hd" style="padding:0 0 6px;">' +
+              '<h2 class="m-title-md">' + title + '</h2>' +
+              '<div class="m-icon-btn">' + window.ICO.close + '</div>' +
+            '</div>' +
+            (sub ? '<p class="m-sub" style="margin-bottom:14px;">' + sub + '</p>' : '') +
+            bodyHtml +
+          '</div>' +
+        '</div>' +
+        window.homeBar() +
+      '</div>'
+    );
+  };
+
+  window.row = function (avBg, avFg, avTextOrImg, name, pv, time, dot) {
+    var avHtml = avTextOrImg.indexOf('<img') === 0 || avTextOrImg.indexOf('<svg') === 0
+      ? avTextOrImg
+      : avTextOrImg;
+    return (
+      '<div class="m-g-row">' +
+        '<div class="m-av" style="background:' + avBg + ';color:' + avFg + ';">' + avHtml + '</div>' +
+        '<div class="m-g-main">' +
+          '<div class="m-g-top">' +
+            '<span class="m-g-name">' + name + '</span>' +
+            (time ? '<span class="m-g-time">' + time + '</span>' : '') +
+          '</div>' +
+          (pv ? '<div class="m-g-pv">' + pv + '</div>' : '') +
+        '</div>' +
+        (dot ? '<span class="m-dot"></span>' : '') +
+      '</div>'
+    );
+  };
+
+  window.srow = function (icon, name, val, sw) {
+    var right = '';
+    if (typeof sw === 'boolean') {
+      right = '<div class="m-switch' + (sw ? ' on' : '') + '"><div class="m-switch-knob"></div></div>';
+    } else {
+      right = '<div class="m-g-val">' + (val ? '<span>' + val + '</span>' : '') + window.ICO.chevR + '</div>';
+    }
+    return (
+      '<div class="m-g-row">' +
+        '<div class="m-s-ico">' + icon + '</div>' +
+        '<div class="m-g-main"><div class="m-g-name">' + name + '</div></div>' +
+        right +
+      '</div>'
+    );
+  };
+
+  window.arow = function (icon, name, sub) {
+    return (
+      '<div class="m-g-row">' +
+        '<div class="m-s-ico">' + icon + '</div>' +
+        '<div class="m-g-main">' +
+          '<div class="m-g-name">' + name + '</div>' +
+          (sub ? '<div class="m-g-pv">' + sub + '</div>' : '') +
+        '</div>' +
+        window.ICO.chevR +
+      '</div>'
+    );
+  };
+
+  window.M = window.M || {};
+
+  /* 1. Home */
+  window.M.home = (
+    '<div class="m">' +
+      window.statusBar() +
+      '<div class="m-body">' +
+        '<div class="m-hd">' +
+          '<div class="m-hd-left">' +
+            window.ICO.logoMark +
+            '<h1 class="m-title" style="font-size:24px;">SMAR</h1>' +
+          '</div>' +
+          '<div class="m-hd-actions">' +
+            '<div class="m-icon-btn">' + window.ICO.search + '</div>' +
+            '<div class="m-icon-btn">' + window.ICO.plus + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<p class="m-sub" style="margin-bottom:10px;">Your helpers and their notes stay on this phone.</p>' +
+        '<div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+          '<div class="m-pill"><span class="m-dot"></span>Connected</div>' +
+          '<span class="m-sub" style="font-size:12px;">Tap to change AI</span>' +
+        '</div>' +
+        '<div class="m-hero">' +
+          '<img class="m-hero-img" src="../../mobile/assets/illustrations/portrait-senku-v3.jpg" alt="Senku"/>' +
+          '<div class="m-hero-body">' +
+            '<div class="m-hero-title">Build a custom helper</div>' +
+            '<p class="m-hero-sub">Give it a role, private notes, and tools—everything runs locally.</p>' +
+            '<div class="m-btn m-btn-accent m-btn-sm">Create a helper ' + window.ICO.arrowR + '</div>' +
+          '</div>' +
+        '</div>' +
+        '<div class="m-label"><span>Helpers</span><span class="m-link-muted">4 active</span></div>' +
+        '<div class="m-group">' +
+          window.row('#f1f5f9', '#101828', 'BK', 'Bookkeeper', 'Updated Reading list · 6 notes saved', '14m', true) +
+          window.row('#ef4444', '#ffffff', 'SC', 'Scout', 'Compared 3 flight options for Kyoto', '2h', false) +
+          window.row('#ef4444', '#ffffff', 'SA', 'Study Aid', 'Summarized Chapter 4 flashcards', '1d', false) +
+          window.row('#4f46e5', '#ffffff', 'FC', 'Fitness Coach', 'Logged push-day volume & recovery', '3d', false) +
+        '</div>' +
+        '<div class="m-label"><span>New helper</span><span class="m-link">See all ' + window.ICO.chevR + '</span></div>' +
+        '<div class="m-tpl-row">' +
+          '<div class="m-tpl-card"><img src="../../mobile/assets/illustrations/portrait-mealprep.png" alt="Meal Prep Coach"/><div class="m-tpl-name">Meal Prep Coach</div><div class="m-tpl-pill">Use template</div></div>' +
+          '<div class="m-tpl-card"><img src="../../mobile/assets/illustrations/portrait-research.png" alt="Research Scout"/><div class="m-tpl-name">Research Scout</div><div class="m-tpl-pill">Use template</div></div>' +
+          '<div class="m-tpl-card"><img src="../../mobile/assets/illustrations/portrait-ledger.png" alt="Ledger Reviewer"/><div class="m-tpl-name">Ledger Reviewer</div><div class="m-tpl-pill">Use template</div></div>' +
+        '</div>' +
+      '</div>' +
+      window.tabs('Home') +
+      window.homeBar() +
+    '</div>'
+  );
+
+  /* 2. Create */
+  window.M.create = (
+    '<div class="m">' +
+      window.statusBar() +
+      '<div class="m-body">' +
+        '<div class="m-hd">' +
+          '<div>' +
+            '<h1 class="m-title">Create</h1>' +
+            '<p class="m-sub" style="margin-top:2px;">6 helpers</p>' +
+          '</div>' +
+          '<div class="m-icon-btn">' + window.ICO.plus + '</div>' +
+        '</div>' +
+        '<div class="m-card" style="padding:12px;">' +
+          '<img src="../../mobile/assets/illustrations/diagram-build-flow.png" alt="Build flow" style="width:100%;height:112px;object-fit:cover;border-radius:10px;border:1px solid #262626;margin-bottom:10px;"/>' +
+          '<div style="font-size:14px;font-weight:700;color:#f5f5f5;margin-bottom:3px;">Start from scratch</div>' +
+          '<p class="m-sub" style="margin-bottom:10px;">Pick a name, personality, and what folders it can read.</p>' +
+          '<div class="m-btn m-btn-accent m-btn-full">Create a helper ' + window.ICO.arrowR + '</div>' +
+        '</div>' +
+        '<div class="m-label"><span>Templates</span><span class="m-link">See all ' + window.ICO.chevR + '</span></div>' +
+        '<div class="m-tpl-row">' +
+          '<div class="m-tpl-card"><img src="../../mobile/assets/illustrations/portrait-mealprep.png" alt="Meal Prep Coach"/><div class="m-tpl-name">Meal Prep Coach</div><div class="m-tpl-pill">Use template</div></div>' +
+          '<div class="m-tpl-card"><img src="../../mobile/assets/illustrations/portrait-research.png" alt="Research Scout"/><div class="m-tpl-name">Research Scout</div><div class="m-tpl-pill">Use template</div></div>' +
+          '<div class="m-tpl-card"><img src="../../mobile/assets/illustrations/portrait-ledger.png" alt="Ledger Reviewer"/><div class="m-tpl-name">Ledger Reviewer</div><div class="m-tpl-pill">Use template</div></div>' +
+        '</div>' +
+        '<div class="m-label"><span>Your helpers</span></div>' +
+        '<div class="m-group">' +
+          window.row('#f1f5f9', '#101828', 'BK', 'Bookkeeper', '6 notes · active 14m ago', '', false) +
+          window.row('#ef4444', '#ffffff', 'SC', 'Scout', '5 notes · active 2 days ago', '', false) +
+        '</div>' +
+      '</div>' +
+      window.tabs('Create') +
+      window.homeBar() +
+    '</div>'
+  );
+
+  /* 3. Files */
+  window.M.files = (
+    '<div class="m">' +
+      window.statusBar() +
+      '<div class="m-body">' +
+        '<div class="m-hd">' +
+          '<h1 class="m-title">Files</h1>' +
+          '<div class="m-icon-btn">' + window.ICO.search + '</div>' +
+        '</div>' +
+        '<div class="m-stat-bar">' +
+          '<div class="m-stat-cell"><div class="m-stat-val">81</div><div class="m-stat-lbl">files</div></div>' +
+          '<div class="m-stat-cell"><div class="m-stat-val">8.4 MB</div><div class="m-stat-lbl">used</div></div>' +
+          '<div class="m-stat-cell"><div class="m-stat-val">10</div><div class="m-stat-lbl">folders</div></div>' +
+        '</div>' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px;">' +
+          '<div class="m-btn m-btn-accent" style="flex:1;">' + window.ICO.plus + ' New file</div>' +
+          '<span class="m-link-muted" style="padding:0 4px;">Storage details ' + window.ICO.chevR + '</span>' +
+        '</div>' +
+        '<div class="m-label"><span>Bookkeeper\'s notes · 6</span></div>' +
+        '<div class="m-group">' +
+          '<div class="m-g-row"><div class="m-file-ico">' + window.ICO.list + '</div><div class="m-g-main"><div class="m-g-name">Reading list</div><div class="m-g-pv">Updated 14m ago · 4.2 KB</div></div>' + window.ICO.chevR + '</div>' +
+          '<div class="m-g-row"><div class="m-file-ico">' + window.ICO.doc + '</div><div class="m-g-main"><div class="m-g-name">Budget notes</div><div class="m-g-pv">Updated yesterday · 6.8 KB</div></div>' + window.ICO.chevR + '</div>' +
+          '<div class="m-g-row"><div class="m-file-ico">' + window.ICO.doc + '</div><div class="m-g-main"><div class="m-g-name">Profile</div><div class="m-g-pv">Helper role & preferences · 1.4 KB</div></div>' + window.ICO.chevR + '</div>' +
+          '<div class="m-g-row"><div class="m-file-ico">' + window.ICO.doc + '</div><div class="m-g-main"><div class="m-g-name">Context</div><div class="m-g-pv">Saved facts & constraints · 2.1 KB</div></div>' + window.ICO.chevR + '</div>' +
+          '<div class="m-g-row" style="background:#121212;"><div class="m-s-ico">' + window.ICO.folder + '</div><div class="m-g-main"><div class="m-g-name" style="color:#99a1af;font-weight:500;">Helper work files · Show 12</div></div>' + window.ICO.chevD + '</div>' +
+        '</div>' +
+      '</div>' +
+      window.tabs('Files') +
+      window.homeBar() +
+    '</div>'
+  );
+
+  /* 4. File Detail */
+  window.M.file = (
+    '<div class="m">' +
+      window.statusBar() +
+      '<div class="m-body">' +
+        '<div class="m-hd">' +
+          '<div class="m-back-btn">' + window.ICO.back + ' Files</div>' +
+          '<div class="m-pill m-pill-sm">Bookkeeper</div>' +
+        '</div>' +
+        '<h1 class="m-title-md" style="margin-bottom:2px;">Reading list</h1>' +
+        '<p class="m-sub" style="margin-bottom:12px;">Bookkeeper\'s note · Saved on this phone</p>' +
+        '<div class="m-book-card">' +
+          '<div class="m-book-title">The Muscle and Strength Training Pyramid</div>' +
+          '<div class="m-chips"><span class="m-chip m-chip-ok">Reading</span><span class="m-chip">Ch. 4</span><span class="m-chip">Fitness</span></div>' +
+          '<p class="m-sub" style="color:#d4d4d4;">Volume landmarks & progressive overload tables bookmarked for Monday routine.</p>' +
+        '</div>' +
+        '<div class="m-book-card">' +
+          '<div class="m-book-title">Why We Sleep</div>' +
+          '<div class="m-chips"><span class="m-chip m-chip-warn">Up next</span><span class="m-chip">Health</span></div>' +
+          '<p class="m-sub" style="color:#d4d4d4;">Recommended after tracking 6.5h weekday average.</p>' +
+        '</div>' +
+        '<div class="m-book-card">' +
+          '<div class="m-book-title">Arrival (screen story)</div>' +
+          '<div class="m-chips"><span class="m-chip">Finished</span><span class="m-chip">Sci-fi</span></div>' +
+          '<p class="m-sub" style="color:#d4d4d4;">Non-linear time structure & visual motif notes.</p>' +
+        '</div>' +
+        '<div class="m-card-elev" style="margin-top:10px;margin-bottom:12px;">' +
+          '<div style="font-size:12px;font-weight:600;color:#99a1af;margin-bottom:4px;">Helper note</div>' +
+          '<p class="m-sub" style="color:#d4d4d4;">Bookkeeper automatically updates this list when you mention a new book in chat.</p>' +
+        '</div>' +
+        '<div style="display:flex;gap:8px;">' +
+          '<div class="m-btn m-btn-accent" style="flex:1;">Edit note</div>' +
+          '<div class="m-btn m-btn-quiet" style="padding:9px 14px;">More ' + window.ICO.more + '</div>' +
+        '</div>' +
+        '<div class="m-sub" style="text-align:center;font-size:11px;margin-top:8px;">More: Rename · Send to Computer · Delete</div>' +
+      '</div>' +
+      window.homeBar() +
+    '</div>'
+  );
+
+  /* 5. New File Sheet */
+  window.M.newfile = window.sheetWrap(
+    'Files',
+    'New file',
+    'Create a plain-text note stored locally on your phone.',
+    '<div style="display:flex;flex-direction:column;gap:14px;">' +
+      '<div>' +
+        '<div class="m-label" style="margin:0 0 6px;">File name</div>' +
+        '<div class="m-input">grocery-plan</div>' +
+        '<div class="m-sub" style="font-size:11.5px;margin-top:5px;">notes.md is auto-added if you leave out an extension.</div>' +
+      '</div>' +
+      '<div>' +
+        '<div class="m-label" style="margin:0 0 6px;">Folder</div>' +
+        '<div class="m-seg">' +
+          '<div class="m-seg-item on">Shared</div>' +
+          '<div class="m-seg-item">Bookkeeper</div>' +
+          '<div class="m-seg-item">Scout</div>' +
+        '</div>' +
+        '<div class="m-sub" style="font-size:11.5px;margin-top:6px;">Shared files can be read by any helper you allow.</div>' +
+      '</div>' +
+      '<div class="m-btn m-btn-accent m-btn-full" style="margin-top:4px;">Create file</div>' +
+    '</div>'
+  );
+})();
+
+</script>
+<script>
+if (window.MOCKUP_CSS) {
+  document.getElementById('mockup-css').textContent = window.MOCKUP_CSS;
+}
+</script>
+<script>
+// Consumer Redesign Mockups — Part 2: Chat, Empty Chat, Helper Menu, File Permissions, File Edit
+// Assumes statusBar(), homeBar(), sheetWrap(), and window.M exist from part1-core.js.
+
+(function () {
+  var M = (window.M = window.M || {});
+
+  // Crisp inline 18-21px SVGs (currentColor, stroke-width="1.8")
+  var svg = {
+    back: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>',
+    dots: '<svg width="18" height="18" viewBox="0 0 24 24" fill="currentColor"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>',
+    chevDown: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="6 9 12 15 18 9"/></svg>',
+    chevRight: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>',
+    camera: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>',
+    attach: '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M21.44 11.05l-9.19 9.19a6 6 0 0 1-8.49-8.49l9.19-9.19a4 4 0 0 1 5.66 5.66l-9.2 9.19a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>',
+    sendUp: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="19" x2="12" y2="5"/><polyline points="5 12 12 5 19 12"/></svg>',
+    alert: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>',
+    check: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>',
+    spark: '<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>',
+    plus: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>',
+    folder: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/></svg>',
+    fileText: '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>'
+  };
+
+  function composerBar(placeholder) {
+    return (
+      '<div style="padding:10px 14px 6px;border-top:1px solid #222222;display:flex;align-items:center;gap:10px;background:#000;">' +
+        '<span style="color:#99a1af;display:flex;align-items:center;justify-content:center;flex:0 0 auto;">' + svg.camera + '</span>' +
+        '<span style="color:#99a1af;display:flex;align-items:center;justify-content:center;flex:0 0 auto;">' + svg.attach + '</span>' +
+        '<div style="flex:1;background:#161616;border:1px solid #262626;border-radius:99px;padding:9px 14px;font-size:13.5px;color:#99a1af;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">' + placeholder + '</div>' +
+        '<div style="width:34px;height:34px;border-radius:50%;background:#e42b0c;color:#ffffff;display:flex;align-items:center;justify-content:center;flex:0 0 auto;">' + svg.sendUp + '</div>' +
+      '</div>'
+    );
+  }
+
+  function sectionLabel(text) {
+    return '<div style="font-size:12px;font-weight:600;color:#99a1af;margin:2px 2px 6px;">' + text + '</div>';
+  }
+
+  // 1. M.chat — Active chat with Senku (chat-senku.png redesign)
+  M.chat =
+    '<div class="m" style="padding:0;gap:0;justify-content:space-between;background:#000;height:844px;overflow:hidden;">' +
+      '<div>' +
+        statusBar() +
+        '<div style="padding:8px 14px 10px;border-bottom:1px solid #222222;display:flex;align-items:center;gap:10px;">' +
+          '<span style="color:#d4d4d4;display:flex;align-items:center;flex:0 0 auto;">' + svg.back + '</span>' +
+          '<img src="../../mobile/assets/illustrations/portrait-senku-v3.jpg" alt="Senku" style="width:36px;height:36px;border-radius:10px;object-fit:cover;border:1px solid #262626;flex:0 0 auto;" />' +
+          '<div style="flex:1;min-width:0;">' +
+            '<div style="font-size:15px;font-weight:700;color:#f5f5f5;line-height:1.2;">Senku</div>' +
+            '<div style="font-size:12px;color:#99a1af;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;">What tools do you have</div>' +
+          '</div>' +
+          '<span style="font-size:11.5px;font-weight:600;color:#d4d4d4;background:#161616;border:1px solid #262626;border-radius:99px;padding:5px 10px;white-space:nowrap;flex:0 0 auto;">New chat</span>' +
+          '<span style="color:#99a1af;display:flex;align-items:center;justify-content:center;width:28px;height:28px;flex:0 0 auto;">' + svg.dots + '</span>' +
+        '</div>' +
+      '</div>' +
+
+      '<div style="flex:1;min-height:0;padding:16px;display:flex;flex-direction:column;gap:14px;overflow:hidden;">' +
+        // User bubble
+        '<div style="align-self:flex-end;max-width:82%;display:flex;flex-direction:column;align-items:flex-end;gap:4px;">' +
+          '<div style="background:#f5f5f5;color:#101828;border-radius:14px 14px 4px 14px;padding:10px 14px;font-size:14px;line-height:1.4;font-weight:500;">What can you do with my files?</div>' +
+          '<div style="font-size:11px;color:#99a1af;padding-right:2px;">22:01</div>' +
+        '</div>' +
+
+        // Agent reply
+        '<div style="color:#f5f5f5;font-size:14.5px;line-height:1.5;">' +
+          'I can read your notes and help you add or change them. I also work with 7 helpers and 4 apps.' +
+        '</div>' +
+
+        // Plain-word activity bar + expanded #161616 steps card
+        '<div style="background:#161616;border:1px solid #262626;border-radius:12px;overflow:hidden;">' +
+          '<div style="padding:10px 12px;border-bottom:1px solid #222222;display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+            '<div style="display:flex;align-items:center;gap:7px;min-width:0;">' +
+              '<span style="color:#86efac;display:flex;align-items:center;flex:0 0 auto;">' + svg.spark + '</span>' +
+              '<span style="font-size:12px;font-weight:600;color:#d4d4d4;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">Worked with 7 helpers, 4 apps, and 18 files · 6 steps</span>' +
+            '</div>' +
+            '<span style="color:#99a1af;display:flex;align-items:center;flex:0 0 auto;">' + svg.chevDown + '</span>' +
+          '</div>' +
+          '<div style="padding:2px 12px;display:flex;flex-direction:column;">' +
+            '<div style="padding:8px 0;border-bottom:1px solid #222222;font-size:12.5px;color:#d4d4d4;display:flex;align-items:center;gap:8px;"><span style="color:#99a1af;font-weight:600;">1 ·</span> Looked at your helpers</div>' +
+            '<div style="padding:8px 0;border-bottom:1px solid #222222;font-size:12.5px;color:#d4d4d4;display:flex;align-items:center;gap:8px;"><span style="color:#99a1af;font-weight:600;">2 ·</span> Looked at 18 files in Shared</div>' +
+            '<div style="padding:8px 0;border-bottom:1px solid #222222;font-size:12.5px;color:#d4d4d4;display:flex;align-items:center;gap:8px;"><span style="color:#99a1af;font-weight:600;">3 ·</span> Read Bookkeeper\'s context</div>' +
+            '<div style="padding:8px 0;font-size:12.5px;color:#d4d4d4;display:flex;align-items:center;gap:8px;"><span style="color:#99a1af;font-weight:600;">4 ·</span> Checked 4 connected apps</div>' +
+          '</div>' +
+        '</div>' +
+
+        // Friendly error card
+        '<div style="background:#1c1111;border:1px solid rgba(239,68,68,.35);border-radius:12px;padding:12px 14px;display:flex;flex-direction:column;gap:10px;">' +
+          '<div style="display:flex;align-items:flex-start;gap:9px;">' +
+            '<span style="color:#ef4444;display:flex;align-items:center;flex:0 0 auto;margin-top:1px;">' + svg.alert + '</span>' +
+            '<div style="font-size:13px;line-height:1.45;color:#f5f5f5;">Senku could not reach your AI service. Check the connection or try again.</div>' +
+          '</div>' +
+          '<div style="align-self:flex-start;background:#2a1515;border:1px solid rgba(239,68,68,.4);color:#fca5a5;font-size:12.5px;font-weight:600;padding:6px 12px;border-radius:8px;">Try again</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div>' +
+        composerBar('Message Senku') +
+        homeBar() +
+      '</div>' +
+    '</div>';
+
+  // 2. M.chatEmpty — Empty chat with Bookkeeper (chat-bookkeeper.png redesign)
+  M.chatEmpty =
+    '<div class="m" style="padding:0;gap:0;justify-content:space-between;background:#000;height:844px;overflow:hidden;">' +
+      '<div>' +
+        statusBar() +
+        '<div style="padding:8px 14px 10px;border-bottom:1px solid #222222;display:flex;align-items:center;gap:10px;">' +
+          '<span style="color:#d4d4d4;display:flex;align-items:center;flex:0 0 auto;">' + svg.back + '</span>' +
+          '<div style="width:36px;height:36px;border-radius:10px;background:#f1f5f9;color:#101828;font-weight:800;font-size:13px;display:flex;align-items:center;justify-content:center;flex:0 0 auto;">BK</div>' +
+          '<div style="flex:1;min-width:0;">' +
+            '<div style="font-size:15px;font-weight:700;color:#f5f5f5;line-height:1.2;">Bookkeeper</div>' +
+            '<div style="font-size:12px;color:#99a1af;margin-top:2px;">New chat</div>' +
+          '</div>' +
+          '<span style="color:#99a1af;display:flex;align-items:center;justify-content:center;width:28px;height:28px;flex:0 0 auto;">' + svg.dots + '</span>' +
+        '</div>' +
+      '</div>' +
+
+      '<div style="flex:1;min-height:0;padding:24px 18px;display:flex;flex-direction:column;justify-content:center;align-items:center;gap:16px;">' +
+        '<div style="width:100%;background:#161616;border:1px solid #262626;border-radius:14px;padding:22px 18px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:8px;">' +
+          '<div style="width:52px;height:52px;border-radius:14px;background:#f1f5f9;color:#101828;font-weight:800;font-size:17px;display:flex;align-items:center;justify-content:center;">BK</div>' +
+          '<div style="font-size:17px;font-weight:700;color:#f5f5f5;margin-top:4px;">Bookkeeper</div>' +
+          '<div style="font-size:13px;color:#99a1af;line-height:1.45;max-width:250px;">Helps with your reading list and monthly budget.</div>' +
+        '</div>' +
+
+        '<div style="width:100%;display:flex;flex-direction:column;gap:8px;">' +
+          '<div style="background:#161616;border:1px solid #262626;border-radius:12px;padding:12px 14px;font-size:13.5px;color:#f5f5f5;display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+            '<span>What\'s on my reading list?</span>' +
+            '<span style="color:#99a1af;display:flex;align-items:center;">' + svg.chevRight + '</span>' +
+          '</div>' +
+          '<div style="background:#161616;border:1px solid #262626;border-radius:12px;padding:12px 14px;font-size:13.5px;color:#f5f5f5;display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+            '<span>Add a book I just finished</span>' +
+            '<span style="color:#99a1af;display:flex;align-items:center;">' + svg.chevRight + '</span>' +
+          '</div>' +
+          '<div style="background:#161616;border:1px solid #262626;border-radius:12px;padding:12px 14px;font-size:13.5px;color:#f5f5f5;display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+            '<span>Summarize this month\'s spending</span>' +
+            '<span style="color:#99a1af;display:flex;align-items:center;">' + svg.chevRight + '</span>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div>' +
+        '<div style="margin:0 14px 10px;padding:9px 12px;background:#161616;border:1px solid #262626;border-radius:10px;display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+          '<span style="font-size:12px;color:#99a1af;">Sample data · Connect an AI service in Settings</span>' +
+          '<span style="font-size:12px;font-weight:600;color:#d4d4d4;white-space:nowrap;">Settings ›</span>' +
+        '</div>' +
+        composerBar('Message Bookkeeper') +
+        homeBar() +
+      '</div>' +
+    '</div>';
+
+  // 3. M.menu — Helper sheet (chat-agent-menu.png redesign)
+  M.menu = sheetWrap(
+    'Bookkeeper · Chat',
+    'Bookkeeper',
+    'Helper settings for this chat',
+    '<div style="display:flex;flex-direction:column;gap:14px;">' +
+      '<div>' +
+        sectionLabel('1. This chat') +
+        '<div style="background:#161616;border:1px solid #262626;border-radius:12px;padding:0 14px;">' +
+          '<div style="padding:11px 0;border-bottom:1px solid #222222;display:flex;align-items:center;justify-content:space-between;">' +
+            '<span style="font-size:14px;font-weight:500;color:#f5f5f5;">New chat</span>' +
+            '<span style="color:#99a1af;display:flex;align-items:center;">' + svg.plus + '</span>' +
+          '</div>' +
+          '<div style="padding:11px 0;display:flex;align-items:center;justify-content:space-between;">' +
+            '<span style="font-size:14px;font-weight:500;color:#f5f5f5;">Chats</span>' +
+            '<span style="font-size:13px;color:#99a1af;display:flex;align-items:center;gap:4px;">4 <span style="display:flex;align-items:center;">' + svg.chevRight + '</span></span>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div>' +
+        sectionLabel('2. What it remembers') +
+        '<div style="background:#161616;border:1px solid #262626;border-radius:12px;padding:0 14px;">' +
+          '<div style="padding:10px 0;border-bottom:1px solid #222222;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+            '<div>' +
+              '<div style="font-size:14px;font-weight:600;color:#f5f5f5;">On</div>' +
+              '<div style="font-size:12px;color:#99a1af;margin-top:1px;">Saves notes between chats</div>' +
+            '</div>' +
+            '<div class="m-radio on"></div>' +
+          '</div>' +
+          '<div style="padding:10px 0;border-bottom:1px solid #222222;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+            '<div>' +
+              '<div style="font-size:14px;font-weight:500;color:#f5f5f5;">Ask me first</div>' +
+              '<div style="font-size:12px;color:#99a1af;margin-top:1px;">Asks before saving a note</div>' +
+            '</div>' +
+            '<div class="m-radio"></div>' +
+          '</div>' +
+          '<div style="padding:10px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+            '<div>' +
+              '<div style="font-size:14px;font-weight:500;color:#f5f5f5;">Off</div>' +
+              '<div style="font-size:12px;color:#99a1af;margin-top:1px;">Forgets everything after each chat</div>' +
+            '</div>' +
+            '<div class="m-radio"></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div>' +
+        sectionLabel('3. What it can read') +
+        '<div style="background:#161616;border:1px solid #262626;border-radius:12px;padding:11px 14px;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+          '<div>' +
+            '<div style="font-size:14px;font-weight:600;color:#f5f5f5;">Shared files and its own files</div>' +
+            '<div style="font-size:12px;color:#99a1af;margin-top:1px;">Choose folders or single files</div>' +
+          '</div>' +
+          '<span style="color:#99a1af;display:flex;align-items:center;flex:0 0 auto;">' + svg.chevRight + '</span>' +
+        '</div>' +
+      '</div>' +
+
+      '<div>' +
+        sectionLabel('4. How much it may do') +
+        '<div style="background:#161616;border:1px solid #262626;border-radius:10px;padding:3px;display:flex;gap:3px;">' +
+          '<div style="flex:1;text-align:center;font-size:12.5px;color:#99a1af;padding:7px 4px;border-radius:7px;">Look only</div>' +
+          '<div style="flex:1;text-align:center;font-size:12.5px;color:#f5f5f5;font-weight:600;background:#262626;padding:7px 4px;border-radius:7px;">Normal</div>' +
+          '<div style="flex:1;text-align:center;font-size:12.5px;color:#99a1af;padding:7px 4px;border-radius:7px;">Automatic</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div>' +
+        sectionLabel('More') +
+        '<div style="background:#161616;border:1px solid #262626;border-radius:12px;padding:0 14px;">' +
+          '<div style="padding:11px 0;border-bottom:1px solid #222222;font-size:14px;color:#f5f5f5;">Shorten chat</div>' +
+          '<div style="padding:11px 0;font-size:14px;color:#f5f5f5;">Forget saved notes</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div style="display:flex;gap:10px;margin-top:2px;">' +
+        '<div style="flex:1;background:#161616;border:1px solid #262626;border-radius:10px;padding:11px 12px;text-align:center;font-size:13.5px;font-weight:600;color:#f5f5f5;">Open files</div>' +
+        '<div style="flex:1;background:rgba(239,68,68,.12);border:1px solid rgba(239,68,68,.35);border-radius:10px;padding:11px 12px;text-align:center;font-size:13.5px;font-weight:600;color:#ef4444;">Delete helper</div>' +
+      '</div>' +
+    '</div>'
+  );
+
+  // 4. M.menuFiles — Expanded "What it can read" sheet (chat-agent-menu-2.png redesign)
+  M.menuFiles = sheetWrap(
+    'Bookkeeper',
+    'What it can read',
+    'Folders and notes Bookkeeper can open',
+    '<div style="display:flex;flex-direction:column;gap:16px;">' +
+      '<div>' +
+        sectionLabel('Folders') +
+        '<div style="background:#161616;border:1px solid #262626;border-radius:12px;padding:0 14px;">' +
+          '<div style="padding:12px 0;border-bottom:1px solid #222222;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+            '<div style="display:flex;align-items:center;gap:10px;">' +
+              '<span style="color:#d4d4d4;display:flex;align-items:center;">' + svg.folder + '</span>' +
+              '<div>' +
+                '<div style="font-size:14px;font-weight:600;color:#f5f5f5;">Shared</div>' +
+                '<div style="font-size:12px;color:#99a1af;margin-top:1px;">Notes shared with all helpers</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="m-switch on"></div>' +
+          '</div>' +
+          '<div style="padding:12px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+            '<div style="display:flex;align-items:center;gap:10px;">' +
+              '<span style="color:#d4d4d4;display:flex;align-items:center;">' + svg.folder + '</span>' +
+              '<div>' +
+                '<div style="font-size:14px;font-weight:600;color:#f5f5f5;">Bookkeeper\'s own notes</div>' +
+                '<div style="font-size:12px;color:#99a1af;margin-top:1px;">Private folder for this helper</div>' +
+              '</div>' +
+            '</div>' +
+            '<div class="m-switch on"></div>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div>' +
+        sectionLabel('Specific notes') +
+        '<div style="background:#161616;border:1px solid #262626;border-radius:12px;padding:0 14px;">' +
+          '<div style="padding:12px 0;border-bottom:1px solid #222222;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+            '<div style="display:flex;align-items:center;gap:10px;">' +
+              '<span style="color:#99a1af;display:flex;align-items:center;">' + svg.fileText + '</span>' +
+              '<span style="font-size:14px;font-weight:500;color:#f5f5f5;">Reading list</span>' +
+            '</div>' +
+            '<span style="color:#86efac;display:flex;align-items:center;">' + svg.check + '</span>' +
+          '</div>' +
+          '<div style="padding:12px 0;border-bottom:1px solid #222222;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+            '<div style="display:flex;align-items:center;gap:10px;">' +
+              '<span style="color:#99a1af;display:flex;align-items:center;">' + svg.fileText + '</span>' +
+              '<span style="font-size:14px;font-weight:500;color:#f5f5f5;">Budget notes</span>' +
+            '</div>' +
+            '<span style="color:#86efac;display:flex;align-items:center;">' + svg.check + '</span>' +
+          '</div>' +
+          '<div style="padding:12px 0;border-bottom:1px solid #222222;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+            '<div style="display:flex;align-items:center;gap:10px;">' +
+              '<span style="color:#99a1af;display:flex;align-items:center;">' + svg.fileText + '</span>' +
+              '<span style="font-size:14px;font-weight:500;color:#f5f5f5;">Weekend trip ideas</span>' +
+            '</div>' +
+            '<span style="color:#86efac;display:flex;align-items:center;">' + svg.check + '</span>' +
+          '</div>' +
+          '<div style="padding:12px 0;display:flex;align-items:center;justify-content:space-between;gap:10px;">' +
+            '<span style="font-size:13.5px;color:#99a1af;">Helper work files (12)</span>' +
+            '<span style="color:#99a1af;display:flex;align-items:center;">' + svg.chevRight + '</span>' +
+          '</div>' +
+        '</div>' +
+      '</div>' +
+    '</div>'
+  );
+
+  // 5. M.fileEdit — File edit sheet (file-reading-list-2.png redesign)
+  M.fileEdit = sheetWrap(
+    'Reading list',
+    'Edit item',
+    'Why We Sleep',
+    '<div style="display:flex;flex-direction:column;gap:14px;">' +
+      '<div style="background:#161616;border:1px solid #262626;border-radius:12px;padding:0 14px;">' +
+        '<div style="padding:11px 0;border-bottom:1px solid #222222;">' +
+          '<div style="font-size:12px;font-weight:600;color:#99a1af;margin-bottom:3px;">Title</div>' +
+          '<div style="font-size:14.5px;font-weight:500;color:#f5f5f5;">Why We Sleep</div>' +
+        '</div>' +
+        '<div style="padding:11px 0;border-bottom:1px solid #222222;">' +
+          '<div style="font-size:12px;font-weight:600;color:#99a1af;margin-bottom:3px;">Author</div>' +
+          '<div style="font-size:14.5px;font-weight:500;color:#f5f5f5;">Matthew Walker</div>' +
+        '</div>' +
+        '<div style="padding:11px 0;border-bottom:1px solid #222222;display:flex;align-items:center;justify-content:space-between;">' +
+          '<div>' +
+            '<div style="font-size:12px;font-weight:600;color:#99a1af;margin-bottom:3px;">Status</div>' +
+            '<div style="font-size:14.5px;font-weight:500;color:#f5f5f5;">Reading</div>' +
+          '</div>' +
+          '<span style="color:#99a1af;display:flex;align-items:center;">' + svg.chevDown + '</span>' +
+        '</div>' +
+        '<div style="padding:11px 0;border-bottom:1px solid #222222;">' +
+          '<div style="font-size:12px;font-weight:600;color:#99a1af;margin-bottom:3px;">Rating</div>' +
+          '<div style="font-size:14.5px;font-weight:500;color:#f5f5f5;">4</div>' +
+        '</div>' +
+        '<div style="padding:11px 0;">' +
+          '<div style="font-size:12px;font-weight:600;color:#99a1af;margin-bottom:3px;">Note</div>' +
+          '<div style="font-size:14px;line-height:1.45;color:#d4d4d4;">Started in October...</div>' +
+        '</div>' +
+      '</div>' +
+
+      '<div style="display:flex;align-items:center;justify-content:center;gap:6px;padding:4px 0;">' +
+        '<span style="color:#99a1af;display:flex;align-items:center;">' + svg.fileText + '</span>' +
+        '<span style="font-size:13px;font-weight:600;color:#99a1af;">Edit as text</span>' +
+      '</div>' +
+
+      '<div style="background:#e42b0c;color:#ffffff;font-weight:650;font-size:14.5px;text-align:center;border-radius:12px;padding:13px 16px;">Save changes</div>' +
+    '</div>'
+  );
+})();
+
+</script>
+<script>
+(function () {
+  window.M = window.M || {};
+
+  function svg(d, size, extra) {
+    var s = size || 18;
+    return (
+      '<svg width="' + s + '" height="' + s + '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"' +
+      (extra ? ' ' + extra : '') + '>' + d + '</svg>'
+    );
+  }
+
+  var I = {
+    cpu: svg('<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/>'),
+    moon: svg('<path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/>'),
+    vol: svg('<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>'),
+    align: svg('<line x1="21" y1="6" x2="3" y2="6"/><line x1="15" y1="12" x2="3" y2="12"/><line x1="17" y1="18" x2="3" y2="18"/>'),
+    spark: svg('<path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z"/>'),
+    user: svg('<path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"/><circle cx="12" cy="7" r="4"/>'),
+    note: svg('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/>'),
+    checkSq: svg('<polyline points="9 11 12 14 22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>'),
+    shield: svg('<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>'),
+    clock: svg('<circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/>'),
+    phone: svg('<rect x="5" y="2" width="14" height="20" rx="2" ry="2"/><line x1="12" y1="18" x2="12.01" y2="18"/>'),
+    palette: svg('<circle cx="13.5" cy="6.5" r=".5" fill="currentColor"/><circle cx="17.5" cy="10.5" r=".5" fill="currentColor"/><circle cx="8.5" cy="7.5" r=".5" fill="currentColor"/><circle cx="6.5" cy="12.5" r=".5" fill="currentColor"/><path d="M12 2C6.5 2 2 6.5 2 12s4.5 10 10 10c.926 0 1.648-.746 1.648-1.688 0-.437-.18-.835-.437-1.125-.29-.289-.438-.652-.438-1.125a1.64 1.64 0 0 1 1.668-1.668h1.996c3.051 0 5.555-2.503 5.555-5.554C21.965 6.012 17.461 2 12 2z"/>'),
+    archive: svg('<polyline points="21 8 21 21 3 21 3 8"/><rect x="1" y="3" width="22" height="5"/><line x1="10" y1="12" x2="14" y2="12"/>'),
+    info: svg('<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>'),
+    sliders: svg('<line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/>'),
+    plug: svg('<path d="M12 22v-5"/><path d="M9 8V2"/><path d="M15 8V2"/><path d="M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>'),
+    term: svg('<polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/>'),
+    globe: svg('<circle cx="12" cy="12" r="10"/><line x1="2" y1="12" x2="22" y2="12"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>'),
+    db: svg('<ellipse cx="12" cy="5" rx="9" ry="3"/><path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"/><path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"/>'),
+    list: svg('<line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/>'),
+    chev: svg('<polyline points="9 18 15 12 9 6"/>', 16),
+    back: svg('<polyline points="15 18 9 12 15 6"/>', 16),
+    close: svg('<line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>', 18),
+    key: svg('<path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>'),
+    download: svg('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/>'),
+    trash: svg('<polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>'),
+    minusCircle: svg('<circle cx="12" cy="12" r="10"/><line x1="8" y1="12" x2="16" y2="12"/>', 20),
+    plusCircle: svg('<circle cx="12" cy="12" r="10"/><line x1="12" y1="8" x2="12" y2="16"/><line x1="8" y1="12" x2="16" y2="12"/>', 20),
+    search: svg('<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>'),
+    mapPin: svg('<path d="M21 10c0 7-9 13-9 13s-9-6-9-13a9 9 0 0 1 18 0z"/><circle cx="12" cy="10" r="3"/>'),
+    calendar: svg('<rect x="3" y="4" width="18" height="18" rx="2" ry="2"/><line x1="16" y1="2" x2="16" y2="6"/><line x1="8" y1="2" x2="8" y2="6"/><line x1="3" y1="10" x2="21" y2="10"/>'),
+    compass: svg('<circle cx="12" cy="12" r="10"/><polygon points="16.24 7.76 14.12 14.12 7.76 16.24 9.88 9.88 16.24 7.76"/>'),
+    bell: svg('<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>')
+  };
+
+  function phoneShell(inner) {
+    return (
+      '<div style="width:390px;min-height:844px;background:#000000;color:#f5f5f5;display:flex;flex-direction:column;font-family:\'Telegraf\',system-ui,-apple-system,sans-serif;box-sizing:border-box;">' +
+      inner +
+      '</div>'
+    );
+  }
+
+  function secLabel(text) {
+    return '<div style="font-size:12px;font-weight:600;color:#99a1af;margin:2px 0 5px 2px;">' + text + '</div>';
+  }
+
+  function card(rowsHtml, extraStyle) {
+    return (
+      '<div style="background:#161616;border:1px solid #262626;border-radius:13px;overflow:hidden;' +
+      (extraStyle || '') + '">' +
+      rowsHtml +
+      '</div>'
+    );
+  }
+
+  function sw(on) {
+    return (
+      '<div style="width:36px;height:21px;border-radius:99px;background:' + (on ? '#e42b0c' : '#2f2f2f') + ';position:relative;flex:0 0 auto;">' +
+        '<div style="position:absolute;top:2px;' + (on ? 'left:17px;background:#ffffff;' : 'left:2px;background:#9a9a9a;') + 'width:17px;height:17px;border-radius:50%;"></div>' +
+      '</div>'
+    );
+  }
+
+  function gRow(icon, title, rightHtml, sub, last, pad) {
+    var p = pad || '8px 12px';
+    return (
+      '<div style="display:flex;align-items:center;gap:10px;padding:' + p + ';' +
+      (last ? '' : 'border-bottom:1px solid #222222;') + '">' +
+        (icon ? '<div style="color:#99a1af;display:flex;align-items:center;flex:0 0 auto;">' + icon + '</div>' : '') +
+        '<div style="flex:1;min-width:0;">' +
+          '<div style="font-size:13.5px;font-weight:500;color:#f5f5f5;line-height:1.25;">' + title + '</div>' +
+          (sub ? '<div style="font-size:11.5px;color:#99a1af;margin-top:2px;line-height:1.3;">' + sub + '</div>' : '') +
+        '</div>' +
+        (rightHtml || '') +
+      '</div>'
+    );
+  }
+
+  function valChev(val) {
+    return (
+      '<div style="display:flex;align-items:center;gap:5px;color:#99a1af;font-size:12.5px;flex:0 0 auto;">' +
+        (val ? '<span>' + val + '</span>' : '') +
+        '<span style="color:#6b7280;display:flex;">' + I.chev + '</span>' +
+      '</div>'
+    );
+  }
+
+  function backHeader(backText, title, sub, rightHtml) {
+    return (
+      '<div style="padding:6px 16px 10px;">' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;">' +
+          '<div style="display:inline-flex;align-items:center;gap:3px;color:#e42b0c;font-size:13px;font-weight:500;">' +
+            I.back + '<span>' + backText + '</span>' +
+          '</div>' +
+          (rightHtml || '') +
+        '</div>' +
+        '<div style="font-size:24px;font-weight:700;letter-spacing:-0.02em;color:#f5f5f5;line-height:1.15;">' + title + '</div>' +
+        (sub ? '<div style="font-size:12.5px;color:#99a1af;margin-top:3px;line-height:1.35;">' + sub + '</div>' : '') +
+      '</div>'
+    );
+  }
+
+  function pillBtn(label, variant) {
+    var bg = '#1f1f1f', bd = '#2e2e2e', col = '#d4d4d4', fw = '500';
+    if (variant === 'accent') { bg = '#e42b0c'; bd = '#e42b0c'; col = '#ffffff'; fw = '600'; }
+    else if (variant === 'green') { bg = 'rgba(134,239,172,0.12)'; bd = 'rgba(134,239,172,0.32)'; col = '#86efac'; fw = '600'; }
+    else if (variant === 'red') { bg = 'rgba(239,68,68,0.14)'; bd = 'rgba(239,68,68,0.35)'; col = '#ef4444'; fw = '600'; }
+    return (
+      '<span style="display:inline-flex;align-items:center;gap:4px;font-size:11.5px;font-weight:' + fw + ';color:' + col + ';background:' + bg + ';border:1px solid ' + bd + ';border-radius:7px;padding:4px 9px;white-space:nowrap;">' +
+      label + '</span>'
+    );
+  }
+
+  /* 1. M.settings */
+  window.M.settings = phoneShell(
+    statusBar() +
+    '<div style="padding:4px 16px 8px;flex:1;display:flex;flex-direction:column;gap:8px;">' +
+      '<div>' +
+        '<div style="font-size:25px;font-weight:700;letter-spacing:-0.02em;color:#f5f5f5;line-height:1.12;">Settings</div>' +
+        '<div style="font-size:12px;color:#99a1af;margin-top:2px;">Helpers and notes on this phone.</div>' +
+      '</div>' +
+      card(
+        '<div style="display:flex;align-items:center;gap:10px;padding:10px 12px;">' +
+          '<div style="width:32px;height:32px;border-radius:9px;background:#1f1f1f;border:1px solid #2e2e2e;display:flex;align-items:center;justify-content:center;color:#f5f5f5;flex:0 0 auto;">' + I.cpu + '</div>' +
+          '<div style="flex:1;min-width:0;">' +
+            '<div style="font-size:13.5px;font-weight:600;color:#f5f5f5;">NVIDIA NIM</div>' +
+            '<div style="display:flex;align-items:center;gap:5px;font-size:11.5px;color:#99a1af;margin-top:1px;">' +
+              '<span style="width:6px;height:6px;border-radius:50%;background:#86efac;display:inline-block;"></span>' +
+              '<span>qwen4-35b-a3b · Connected</span>' +
+            '</div>' +
+          '</div>' +
+          '<span style="color:#6b7280;display:flex;">' + I.chev + '</span>' +
+        '</div>'
+      ) +
+      '<div>' +
+        secLabel('Appearance') +
+        card(
+          gRow(I.moon, 'Theme', valChev('System'), null, false, '6.5px 12px') +
+          gRow(I.vol, 'Sounds', sw(true), null, false, '6.5px 12px') +
+          gRow(I.align, 'Reply length', valChev('Balanced'), null, false, '6.5px 12px') +
+          gRow(I.spark, 'Visual replies', sw(true), null, true, '6.5px 12px')
+        ) +
+      '</div>' +
+      '<div>' +
+        secLabel('Helpers') +
+        card(
+          gRow(I.user, 'Default helper', valChev('Senku'), null, false, '6.5px 12px') +
+          gRow(I.note, 'Helpers can save notes', sw(true), null, false, '6.5px 12px') +
+          gRow(I.checkSq, 'Ask before saving', sw(true), null, true, '6.5px 12px')
+        ) +
+      '</div>' +
+      '<div>' +
+        secLabel('Safety & Reminders') +
+        card(
+          gRow(I.shield, 'What helpers may do', valChev('Per helper'), null, false, '6.5px 12px') +
+          gRow(I.clock, 'Reminders & daily routines', valChev('0 active'), null, true, '6.5px 12px')
+        ) +
+      '</div>' +
+      '<div>' +
+        secLabel('Extras & Data') +
+        card(
+          gRow(I.phone, 'Device look', valChev('Off'), null, false, '6.5px 12px') +
+          gRow(I.palette, 'Accent color', valChev('Red'), null, false, '6.5px 12px') +
+          gRow(I.archive, 'Back up & restore', valChev('Save or load'), null, false, '6.5px 12px') +
+          gRow(I.info, 'About SMAR', valChev('v1.0'), null, true, '6.5px 12px')
+        ) +
+      '</div>' +
+      card(
+        gRow(I.sliders, 'Advanced', '<span style="color:#6b7280;display:flex;">' + I.chev + '</span>', 'Power tools, Computer, Browser, AI keys', true, '8px 12px'),
+        'background:#1f1f1f;border-color:#2e2e2e;'
+      ) +
+    '</div>' +
+    tabs('Settings') +
+    homeBar()
+  );
+
+  /* 2. M.advanced */
+  window.M.advanced = phoneShell(
+    statusBar() +
+    backHeader('Settings', 'Advanced', 'Power tools and engine details. Everything here works as before.') +
+    '<div style="padding:2px 16px 12px;flex:1;display:flex;flex-direction:column;gap:12px;">' +
+      card(
+        gRow(I.cpu, 'AI connection', valChev(''), 'NVIDIA NIM · qwen4-35b-a3b', false, '9.5px 12px') +
+        gRow(I.plug, 'Apps and tools', valChev(''), '4 connected', false, '9.5px 12px') +
+        gRow(I.term, 'Computer', valChev(''), 'Sessions and approvals', false, '9.5px 12px') +
+        gRow(I.globe, 'Browser', valChev(''), 'In-app browser and downloads', false, '9.5px 12px') +
+        gRow(I.shield, 'What helpers may do', valChev(''), 'Write access, commands, log', false, '9.5px 12px') +
+        gRow(I.db, 'Storage on this phone', valChev(''), '123 MB of 2.0 GB', false, '9.5px 12px') +
+        gRow(I.info, 'Device & engine info', valChev(''), 'v0.1.0 · 2 sessions', false, '9.5px 12px') +
+        gRow(I.list, 'Activity & approvals', valChev(''), 'Changes made by helpers', false, '9.5px 12px') +
+        gRow(I.archive, 'Back up & restore', valChev(''), 'Save, load, redacted copy', true, '9.5px 12px')
+      ) +
+    '</div>' +
+    homeBar()
+  );
+
+  /* 3. M.ai */
+  function radioRow(name, sub, selected, last) {
+    return (
+      '<div style="display:flex;align-items:center;gap:11px;padding:10px 12px;' +
+      (last ? '' : 'border-bottom:1px solid #222222;') + '">' +
+        '<div style="width:18px;height:18px;border-radius:50%;border:1.5px solid ' + (selected ? '#e42b0c' : '#4b5563') + ';display:flex;align-items:center;justify-content:center;flex:0 0 auto;">' +
+          (selected ? '<div style="width:9px;height:9px;border-radius:50%;background:#e42b0c;"></div>' : '') +
+        '</div>' +
+        '<div style="flex:1;min-width:0;">' +
+          '<div style="font-size:13.5px;font-weight:600;color:#f5f5f5;">' + name + '</div>' +
+          '<div style="font-size:11.5px;color:#99a1af;margin-top:1px;">' + sub + '</div>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  window.M.ai = sheetWrap(
+    'Advanced',
+    'AI connection',
+    'Which AI service your helpers use',
+    '<div style="display:flex;flex-direction:column;gap:14px;">' +
+      '<div>' +
+        secLabel('Service') +
+        card(
+          radioRow('NVIDIA NIM', 'qwen4-35b-a3b · key added', true, false) +
+          radioRow('OpenAI', 'gpt-4o · no key', false, false) +
+          radioRow('Anthropic', 'Claude · no key', false, false) +
+          radioRow('Google Gemini', 'Gemini · no key', false, false) +
+          radioRow('Local (Ollama)', 'On your computer · no key needed', false, true)
+        ) +
+      '</div>' +
+      '<div>' +
+        secLabel('Connection options') +
+        card(
+          gRow(I.sliders, 'Model settings', valChev(''), null, false, '10px 12px') +
+          gRow(I.key, 'Keys', valChev('1 saved'), null, false, '10px 12px') +
+          gRow(I.globe, 'Service address', valChev(''), null, false, '10px 12px') +
+          gRow(I.user, 'Per-helper model', valChev(''), null, true, '10px 12px')
+        ) +
+      '</div>' +
+    '</div>'
+  );
+
+  /* 4. M.params */
+  var minusIc = (window.ICO && window.ICO.minusCircle) ? window.ICO.minusCircle : I.minusCircle;
+  var plusIc = (window.ICO && window.ICO.plusCircle) ? window.ICO.plusCircle : I.plusCircle;
+
+  function stepperRow(title, caption, value, last) {
+    return (
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:12px 13px;' +
+      (last ? '' : 'border-bottom:1px solid #222222;') + '">' +
+        '<div style="flex:1;min-width:0;">' +
+          '<div style="font-size:14px;font-weight:500;color:#f5f5f5;">' + title + '</div>' +
+          '<div style="font-size:11.5px;color:#99a1af;margin-top:2px;">' + caption + '</div>' +
+        '</div>' +
+        '<div style="display:flex;align-items:center;gap:10px;flex:0 0 auto;">' +
+          '<span style="color:#d4d4d4;display:flex;align-items:center;">' + minusIc + '</span>' +
+          '<span style="min-width:42px;text-align:center;font-size:14px;font-weight:600;color:#f5f5f5;font-variant-numeric:tabular-nums;">' + value + '</span>' +
+          '<span style="color:#d4d4d4;display:flex;align-items:center;">' + plusIc + '</span>' +
+        '</div>' +
+      '</div>'
+    );
+  }
+
+  window.M.params = sheetWrap(
+    'AI connection',
+    'Model settings',
+    'Used for every chat unless a helper has its own model',
+    '<div style="display:flex;flex-direction:column;gap:14px;">' +
+      card(
+        stepperRow('Creativity', 'Temperature · 0.0 to 2.0', '0.7', false) +
+        stepperRow('Variety', 'Top P · 0.0 to 1.0', '1.0', false) +
+        stepperRow('Longest answer', 'Max tokens · per reply', '8192', true)
+      ) +
+      card(
+        gRow(I.user, 'Per-helper model', valChev('Senku · Uses default'), null, true, '11px 13px')
+      ) +
+    '</div>'
+  );
+
+  /* 5. M.keys */
+  window.M.keys = sheetWrap(
+    'AI connection',
+    'Keys',
+    'Stored safely on this phone. Sent only to that service.',
+    '<div style="display:flex;flex-direction:column;gap:14px;">' +
+      card(
+        '<div style="padding:12px 13px;border-bottom:1px solid #222222;display:flex;flex-direction:column;gap:9px;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">' +
+            '<span style="font-size:14px;font-weight:600;color:#f5f5f5;">NVIDIA NIM</span>' +
+            pillBtn('Key ending in FX4c', 'green') +
+          '</div>' +
+          '<div style="display:flex;gap:8px;">' +
+            pillBtn('Replace') +
+            pillBtn('Remove', 'red') +
+          '</div>' +
+        '</div>' +
+        gRow(null, 'OpenAI', pillBtn('Add key'), 'No key saved', false, '11px 13px') +
+        gRow(null, 'Anthropic', pillBtn('Add key'), 'No key saved', false, '11px 13px') +
+        gRow(null, 'Google Gemini', pillBtn('Add key'), 'No key saved', true, '11px 13px')
+      ) +
+    '</div>'
+  );
+
+  /* 6. M.apps */
+  window.M.apps = sheetWrap(
+    'Advanced',
+    'Apps and tools',
+    'Extra jobs your helpers can do',
+    '<div style="display:flex;flex-direction:column;gap:12px;">' +
+      card(
+        gRow(I.search, 'Web search', sw(true), 'Exa · Tools: 2', false, '10px 12px') +
+        gRow(I.calendar, 'Time and dates', sw(true), 'Aisense · Tools: 89', false, '10px 12px') +
+        gRow(I.compass, 'Geo data', pillBtn('Sign in', 'red'), 'Geo MCP · Sign-in needed', false, '10px 12px') +
+        gRow(I.mapPin, 'Places', sw(true), 'LatLng · Tools: 5', true, '10px 12px')
+      ) +
+      '<div style="background:rgba(239,68,68,0.08);border:1px solid rgba(239,68,68,0.3);border-radius:12px;padding:11px 13px;display:flex;flex-direction:column;gap:9px;">' +
+        '<div style="font-size:12.5px;color:#f5f5f5;line-height:1.4;">Geo data needs sign-in before it can work.</div>' +
+        '<div style="display:flex;align-items:center;justify-content:space-between;">' +
+          pillBtn('Sign in', 'accent') +
+          '<span style="font-size:12px;color:#99a1af;text-decoration:underline;">Details</span>' +
+        '</div>' +
+      '</div>' +
+      '<div style="background:#171717;border:1px solid #2a2a2a;border-radius:10px;padding:10px 14px;text-align:center;font-size:13px;font-weight:500;color:#d4d4d4;">+ Add an app</div>' +
+    '</div>'
+  );
+
+  /* 7. M.computer */
+  window.M.computer = phoneShell(
+    statusBar() +
+    backHeader('Advanced', 'Computer', 'On this phone') +
+    '<div style="padding:2px 16px 12px;flex:1;display:flex;flex-direction:column;gap:10px;">' +
+      card(
+        '<div style="padding:11px 12px;display:flex;flex-direction:column;gap:8px;">' +
+          '<div style="display:flex;align-items:center;justify-content:space-between;">' +
+            '<span style="font-size:14px;font-weight:600;color:#f5f5f5;">Session 2</span>' +
+            pillBtn('Active', 'green') +
+          '</div>' +
+          '<div style="font-size:12px;color:#99a1af;">Folder: <span style="color:#d4d4d4;">Home</span></div>' +
+          '<div style="display:flex;flex-wrap:wrap;gap:6px;">' +
+            pillBtn('Stop') +
+            pillBtn('End session') +
+            pillBtn('Let helper take over') +
+            pillBtn('Stop everything', 'red') +
+          '</div>' +
+        '</div>'
+      ) +
+      '<div style="background:#0b0b0b;border:1px solid #262626;border-radius:12px;padding:12px 13px;font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;font-size:12px;line-height:1.55;color:#d4d4d4;min-height:175px;display:flex;flex-direction:column;gap:3px;">' +
+        '<div><span style="color:#86efac;">$</span> ls</div>' +
+        '<div style="color:#99a1af;">notes&nbsp;&nbsp;photos&nbsp;&nbsp;projects</div>' +
+        '<div style="margin-top:4px;"><span style="color:#86efac;">$</span> echo hello</div>' +
+        '<div>hello</div>' +
+        '<div style="margin-top:4px;display:flex;align-items:center;gap:6px;"><span style="color:#86efac;">$</span><span style="width:7px;height:14px;background:#f5f5f5;display:inline-block;"></span></div>' +
+      '</div>' +
+      '<div style="display:flex;align-items:center;gap:6px;">' +
+        '<div style="flex:1;background:#141414;border:1px solid #262626;border-radius:10px;padding:9px 11px;font-size:12.5px;color:#99a1af;">Type a command…</div>' +
+        pillBtn('Keys ▾') +
+        pillBtn('Send', 'accent') +
+      '</div>' +
+      '<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;padding:0 2px;">' +
+        '<span style="font-size:11.5px;color:#99a1af;">You are typing · the helper is waiting</span>' +
+        pillBtn('Open browser') +
+      '</div>' +
+      '<div style="margin-top:2px;">' +
+        secLabel('Approvals') +
+        card(
+          '<div style="padding:11px 12px;font-size:12.5px;color:#99a1af;">Nothing needs your approval.</div>'
+        ) +
+      '</div>' +
+    '</div>' +
+    homeBar()
+  );
+
+  /* 8. M.browser */
+  window.M.browser = phoneShell(
+    statusBar() +
+    backHeader('Advanced', 'Browser', null, '<span style="color:#99a1af;display:flex;">' + I.close + '</span>') +
+    '<div style="padding:2px 16px 12px;flex:1;display:flex;flex-direction:column;gap:11px;">' +
+      '<div style="display:flex;align-items:center;gap:7px;">' +
+        '<div style="flex:1;background:#141414;border:1px solid #262626;border-radius:10px;padding:9px 11px;font-size:12.5px;color:#99a1af;">Type a web address</div>' +
+        pillBtn('Open', 'accent') +
+      '</div>' +
+      '<div style="display:flex;gap:7px;">' +
+        pillBtn('Back') +
+        pillBtn('Reload') +
+        pillBtn('Upload') +
+      '</div>' +
+      card(
+        '<div style="padding:26px 16px;text-align:center;display:flex;flex-direction:column;align-items:center;gap:8px;">' +
+          '<div style="width:36px;height:36px;border-radius:10px;background:#1f1f1f;border:1px solid #2e2e2e;display:flex;align-items:center;justify-content:center;color:#99a1af;">' + I.globe + '</div>' +
+          '<div style="font-size:14px;font-weight:600;color:#f5f5f5;">No page open</div>' +
+          '<div style="font-size:12px;color:#99a1af;line-height:1.4;">Type a web address above to open a page.</div>' +
+        '</div>'
+      ) +
+      '<div>' +
+        secLabel('Downloads') +
+        card(
+          gRow(I.download, 'No downloads yet', '', null, true, '11px 12px')
+        ) +
+      '</div>' +
+      card(
+        gRow(I.trash, 'Clear browsing data', '<span style="color:#6b7280;display:flex;">' + I.chev + '</span>', null, true, '10px 12px')
+      ) +
+      '<div style="background:#121212;border:1px solid #262626;border-radius:10px;padding:10px 12px;font-size:12px;color:#99a1af;line-height:1.4;">' +
+        '<span style="color:#d4d4d4;font-weight:600;">Upload approvals</span> · Helpers always ask before uploading any file from your phone.' +
+      '</div>' +
+    '</div>' +
+    homeBar()
+  );
+
+  /* 9. M.reminders */
+  window.M.reminders = phoneShell(
+    statusBar() +
+    backHeader('Settings', 'Reminders', '0 reminders · 0 daily routines') +
+    '<div style="padding:2px 16px 12px;flex:1;display:flex;flex-direction:column;gap:12px;">' +
+      '<div style="background:#121212;border:1px solid #262626;border-radius:10px;padding:10px 12px;font-size:12px;color:#d4d4d4;line-height:1.45;">' +
+        'Reminders fire on this phone. Daily routines can be delayed when the phone sleeps.' +
+      '</div>' +
+      card(
+        '<div style="padding:18px 14px;display:flex;flex-direction:column;align-items:center;text-align:center;gap:10px;">' +
+          '<div style="width:38px;height:38px;border-radius:11px;background:#1f1f1f;border:1px solid #2e2e2e;display:flex;align-items:center;justify-content:center;color:#99a1af;">' + I.bell + '</div>' +
+          '<div style="font-size:14px;font-weight:600;color:#f5f5f5;">No reminders yet</div>' +
+          '<div style="font-size:12px;color:#99a1af;line-height:1.4;max-width:260px;">Ask a helper to remind you at a set time, or create a daily routine.</div>' +
+          '<div style="width:100%;display:flex;flex-direction:column;gap:8px;margin-top:4px;">' +
+            '<div style="background:#e42b0c;color:#ffffff;font-weight:600;font-size:13px;border-radius:9px;padding:10px 12px;text-align:center;">Ask a helper for a reminder</div>' +
+            '<div style="background:#1f1f1f;border:1px solid #2e2e2e;color:#d4d4d4;font-weight:500;font-size:13px;border-radius:9px;padding:9px 12px;text-align:center;">Set up a daily routine</div>' +
+          '</div>' +
+        '</div>'
+      ) +
+      '<div>' +
+        secLabel('Try saying') +
+        card(
+          '<div style="padding:10px 12px;border-bottom:1px solid #222222;font-size:12.5px;color:#d4d4d4;">“Remind me tomorrow at 9 AM to check the budget.”</div>' +
+          '<div style="padding:10px 12px;font-size:12.5px;color:#d4d4d4;">“Every weekday at 8 PM, summarize my new notes.”</div>'
+        ) +
+      '</div>' +
+    '</div>' +
+    homeBar()
+  );
+})();
+
+</script>
+<script>
+/* ================= slides ================= */
+var IMG = 'before/';
+var slides = [
+{type:'cover'},
+
+{type:'text', kicker:'The brief', title:'Same app, same features, calmer surface', sub:'The redesign changes where things live, what they are called, and how much a person sees before asking for it. Nothing is removed. No feature changes behavior.',
+ cards:[
+  {h:'Keep', cls:'', items:['Every feature, switch, sheet and value from the audit','The current design system: colors, type, spacing, radius','All data and stored formats']},
+  {h:'Change', cls:'hot', items:['Engine words leave the front screens','Terminal and Browser move under Settings → Advanced','One primary action per screen','Machine text is hidden until asked for']},
+  {h:'Prove it', cls:'', items:['Before shots from the live app, normal mode','After mockups in the same 390×844 frame','A parity checklist that maps every old control to a new home']}
+ ]},
+
+{type:'inv'},
+
+{type:'text', kicker:'Audit', title:'What is wrong today', sub:'Ranked by how much it hurts a normal person. Full detail and page-by-page notes in AUDIT.md.',
+ table:[
+  ['F1','Critical','Settings is one 18-section scroll, about 60 controls; everyday items sit under engine internals'],
+  ['F2','Critical','Engine words are the default: agent, spec, workspace, session, shell, rootfs, MCP, epoch, tokens'],
+  ['F3','High','Terminal and Browser sit in the main tab bar'],
+  ['F4','High','File notes break: values turn into "key: value | key: value" blobs; long titles are cut'],
+  ['F5','High','Helper sheet mixes memory, working mode and file grants in one long list'],
+  ['F6','Med-High','Machine text leaks: raw markdown, TOOL ACTIVITY, paths, ×2, tool-output files, raw sizes'],
+  ['F7','Medium','Duplicate or false states: two "no page open"; "No output yet." with real output'],
+  ['F8','Medium','"Live" vs "Demo" chip unreadable; no guided setup for the AI service'],
+  ['F9','Low','Formatting: "8427.8 KB", "BOOKKEEPER · BOOKKEEPER — 6", raw model ids and URLs']
+ ]},
+
+{type:'text', kicker:'Navigation', title:'Five tabs become four, and power moves one level down', sub:'Detail screens stay where they are. The Browser keeps its controls and loses its empty tab slot.',
+ nav:true},
+
+{type:'text', kicker:'Glossary', title:'One plain term for one thing, everywhere', sub:'The same state and the same action, under a name a person can read. Full list in REDESIGN-PLAN.md section 3.', glossary:true},
+
+{type:'cmp', kicker:'Home', title:'Chats → Home', before:'chats.png',
+ notes:[
+  {h:'Rename', p:'Chats → Home. "agents" → "helpers". "spec" → "plan". "Start a build" → "Create a helper".'},
+  {h:'Live chip', p:'"Live" becomes "Connected" (or "Sample data") with a clear hint. Tapping it opens AI connection.'},
+  {h:'Previews', p:'Markdown is stripped and cut to one line. "Arrival (2016) — a slow sci-fi film…" instead of "**Arrival** (2016) — …".'},
+  {h:'Templates', p:'Drop the second Start a build. Header + becomes Create a helper. Three template cards + "See all" link.'},
+  {h:'Keep', p:'Same list, same order, same times, same Senku portrait & flow. Same colored agent tiles.', cls:'keep'}
+ ],
+ after:M.home},
+
+{type:'cmp', kicker:'Create', title:'Build → Create', before:'build.png',
+ notes:[
+  {h:'Word choice', p:'"Build" promises software. "Create" matches what people make here: a helper.'},
+  {h:'Copy', p:'"Senku drafts a plan. You edit it. Only then does your helper start working."'},
+  {h:'Templates', p:'Vertical cards with illustrated portraits and a "Use template" pill. Nothing is cut off at the right edge.'},
+  {h:'Your helpers', p:'"5 files" becomes "5 notes · active 2 days ago". Plain count, plain time.'},
+  {h:'Keep', p:'Same illustration, same flow, same three templates, same helper rows.', cls:'keep'}
+ ],
+ after:M.create},
+
+{type:'cmp', kicker:'Files', title:'Workspace → Files', before:'workspace.png',
+ notes:[
+  {h:'Numbers', p:'"81 Files · 8427.8 KB Used · 10 Folders" becomes one unified 3-column card: "81 files · 8.4 MB used · 10 folders".'},
+  {h:'Groups', p:'"BOOKKEEPER · BOOKKEEPER — 6" becomes "Bookkeeper\'s notes · 6". One owner name.'},
+  {h:'Junk collapse', p:'Tool-output files with timestamps leave the default list. One row shows them: "Show 12". Same data, same rows.'},
+  {h:'Actions', p:'A labelled "+ New file" replaces the bare +. Storage details link to Settings → Advanced → Storage.'},
+  {h:'Keep', p:'Same folders, same files, same sizes, same creation sheet.', cls:'keep'}
+ ],
+ after:M.files},
+
+{type:'cmp', kicker:'New file', title:'New file sheet: plain folder help', before:'workspace-new-file-sheet.png',
+ notes:[
+  {h:'Folder help', p:'Replaces raw path prefix jargon with a single plain sentence explaining where the note lives.'},
+  {h:'Extension', p:'".md" is added automatically — no need to type file extensions.'},
+  {h:'Keep', p:'Same folder picker (Shared, Bookkeeper, Scout) and same file creation flow.', cls:'keep'}
+ ],
+ after:M.newfile},
+
+{type:'cmp', kicker:'File detail', title:'File view: records become readable cards', before:'file-reading-list.png',
+ notes:[
+  {h:'Layout', p:'Each book is a card: title on its own line, author below, then chips (Want to read, Format, Rating) and the note in normal text. No pipes, no cut titles, no "—" for empty.'},
+  {h:'Title', p:'One title ("Reading list"), one subtitle ("Bookkeeper\'s note"). No .md, no repeated name.'},
+  {h:'Actions', p:'One primary "Edit note". Rename, Send to Computer (when on), and Delete live in "More ⋯".'},
+  {h:'Keep', p:'Same access line meaning, same helper note, same data.', cls:'keep'}
+ ],
+ after:M.file},
+
+{type:'cmp', kicker:'File edit', title:'Edit sheet: Label / Value form instead of raw text', before:'file-reading-list-2.png',
+ notes:[
+  {h:'Form fields', p:'A small Label / Value form replaces "one Key: Value per line" so people never break pipe formatting.'},
+  {h:'Escape hatch', p:'"Edit as text" stays as a quiet toggle for power users. Same stored markdown format.'},
+  {h:'Keep', p:'Same fields, same validation, same stored file.', cls:'keep'}
+ ],
+ after:M.fileEdit},
+
+{type:'cmp', kicker:'Chat', title:'Chat: steps in plain words, errors with a reason', before:'chat-senku.png',
+ notes:[
+  {h:'Activity', p:'"TOOL ACTIVITY · Listed 18 files in general/ ×2 · Read bookkeeper/context.md ×2" becomes: "Worked with 7 helpers, 4 apps, and 18 files · 6 steps".'},
+  {h:'Steps', p:'Expanded steps read "Looked at 18 files in Shared", "Read Bookkeeper\'s context". Raw names stay in Activity under Advanced.'},
+  {h:'Error', p:'"Try again." becomes "Senku could not reach your AI service. Check the connection or try again." with the same Try again button.'},
+  {h:'Keep', p:'Same chat, white user bubble, camera/attach composer, same steps data, same retry.', cls:'keep'}
+ ],
+ after:M.chat},
+
+{type:'cmp', kicker:'Empty chat', title:'Empty chat: suggested questions & Sample data banner', before:'chat-bookkeeper.png',
+ notes:[
+  {h:'Empty state', p:'A new chat shows helper-tailored suggestion chips so a blank thread does not look broken.'},
+  {h:'Sample data', p:'When no AI key is set, a clear inline banner ("Sample data · Connect an AI service in Settings") sits above the composer.'},
+  {h:'Keep', p:'Same helper avatar, same composer, same instant start.', cls:'keep'}
+ ],
+ after:M.chatEmpty},
+
+{type:'cmp', kicker:'Helper sheet', title:'Helper menu: four questions, in order', before:'chat-agent-menu.png',
+ notes:[
+  {h:'Order', p:'1. This chat (New chat, Chats 4). 2. What it remembers. 3. What it can read. 4. How much it may do.'},
+  {h:'Memory', p:'"Workspace-backed / Ask every time / No memory" becomes "On / Ask me first / Off", each with one plain hint.'},
+  {h:'Working mode', p:'"Plan / Build / Auto" becomes "Look only / Normal / Automatic". "Enforced by the harness, not the prompt" is removed.'},
+  {h:'Keep', p:'New chat, chats, shorten chat, forget notes, open files, delete helper — all present, same actions.', cls:'keep'}
+ ],
+ after:M.menu},
+
+{type:'cmp', kicker:'File access', title:'What it can read: readable titles, collapsed work files', before:'chat-agent-menu-2.png',
+ notes:[
+  {h:'Titles', p:'Shows real note titles ("Reading list", "Budget notes") instead of raw paths or tool-output filenames.'},
+  {h:'Work files', p:'Helper work files are collapsed behind one row ("Helper work files (12)") so normal notes stay easy to scan.'},
+  {h:'Keep', p:'Same folder switches and per-file permission grants.', cls:'keep'}
+ ],
+ after:M.menuFiles},
+
+{type:'cmp', kicker:'Settings', title:'Settings: everyday first, calm grouped cards', before:'settings-1.png',
+ notes:[
+  {h:'Top block', p:'AI service status first: "NVIDIA NIM · qwen4-35b-a3b · Connected". Nothing else about the model on this screen.'},
+  {h:'Everyday', p:'Appearance, Helpers, Safety & Reminders, Extras (Device look, Accent color), Data, and About — grouped in calm cards.'},
+  {h:'Moved, not removed', p:'Computer, Browser, engine sync, storage budget, diagnostics, MCP, and keys move to Advanced.'},
+  {h:'Keep', p:'Every switch from the old scroll exists here or one tap inside Advanced.', cls:'keep'}
+ ],
+ after:M.settings},
+
+{type:'cmp', kicker:'Advanced hub', title:'Advanced: one calm list of power tools', before:'settings-2.png',
+ notes:[
+  {h:'Purpose', p:'A single grouped list that names each tool by its job. Two taps from anywhere: Settings → Advanced → tool.'},
+  {h:'Engine rows', p:'"2 setting(s) differ from the engine" and "epoch f12ea1af-581" leave the main scroll and live under Device & engine info.'},
+  {h:'Old surfaces', p:'Computer is the full Terminal screen. Browser is the full Browser screen. No feature is lost.'},
+  {h:'Keep', p:'All nine entries map to an existing screen or sheet.', cls:'keep'}
+ ],
+ after:M.advanced},
+
+{type:'cmp', kicker:'AI connection', title:'Provider and service in plain words', before:'settings-sheet-provider.png',
+ notes:[
+  {h:'Provider', p:'"Provider" becomes "AI connection". Rows say the service and model in plain text: "qwen4-35b-a3b · key added" or "no key".'},
+  {h:'Sub-sheets', p:'Model settings, Keys, Service address, and Per-helper model sit cleanly below the service picker.'},
+  {h:'Keep', p:'All providers, custom endpoint, model list with custom model id, per-helper override.', cls:'keep'}
+ ],
+ after:M.ai},
+
+{type:'cmp', kicker:'Model settings', title:'Parameters: same numbers, real steppers', before:'settings-sheet-parameters.png',
+ notes:[
+  {h:'Names', p:'Temperature, Top P and Max tokens become Creativity, Variety and Longest answer. Same defaults: 0.7, 1.0, 8192.'},
+  {h:'Controls', p:'Uses the app\'s real − / + steppers with technical names tucked into a quiet helper line below.'},
+  {h:'Keep', p:'Same three values, same ranges, same per-helper override, same stored settings.', cls:'keep'}
+ ],
+ after:M.params},
+
+{type:'cmp', kicker:'Keys', title:'Keys: per-service keys in plain words', before:'settings-sheet-keys.png',
+ notes:[
+  {h:'Security note', p:'"Stored safely on this phone. Sent only to that service. Never put in chat text."'},
+  {h:'Status', p:'Shows "Key ending in FX4c" with Replace / Remove, or a clear "Add key" action for unconfigured services.'},
+  {h:'Keep', p:'Same secure local key storage and per-provider validation.', cls:'keep'}
+ ],
+ after:M.keys},
+
+{type:'cmp', kicker:'Apps and tools', title:'Tool servers (MCP) → Apps and tools', before:'settings-sheet-mcp.png',
+ notes:[
+  {h:'Job-first', p:'Rows lead with what each app does: "Web search" (Exa · Tools: 2), "Time and dates" (Aisense · Tools: 89), "Geo data", "Places".'},
+  {h:'Error', p:'"MCP server ... returned HTTP 401" becomes "Geo data needs sign-in before it can work." with a Sign in button.'},
+  {h:'Keep', p:'Same four servers, same on/off switches, same tool counts, same add and remove.', cls:'keep'}
+ ],
+ after:M.apps},
+
+{type:'cmp', kicker:'Computer', title:'Terminal → Computer (under Advanced)', before:'terminal.png',
+ notes:[
+  {h:'Where', p:'Out of the tab bar into Settings → Advanced → Computer. Same screen, same session list, same approvals.'},
+  {h:'Words', p:'"s2 · interactive · running" becomes "Session 2 · Active". "cwd /home/smar" becomes "Folder: Home".'},
+  {h:'Controls', p:'Ctrl-C → Stop. Kill → End session. Hand back to agent → Let helper take over. Stop all → Stop everything.'},
+  {h:'Device status', p:'Note: session.read output and idle wait labels were verified fixed on device (OPEN-ISSUES #16–17).', cls:'keep'}
+ ],
+ after:M.computer},
+
+{type:'cmp', kicker:'Browser', title:'Browser: one empty state, clear words', before:'browser.png',
+ notes:[
+  {h:'Empty state', p:'Drop the extra "No page is open." banner; keep one clean card. Two blocks previously said the same thing.'},
+  {h:'Emphasis', p:'Open is the accent button. Close becomes a quiet × icon in the header.'},
+  {h:'Words', p:'"staged" leaves. "Files you download in the browser stay here." "Clear browsing data — removes cookies and cache."'},
+  {h:'Keep', p:'Address bar, Back, Reload, Upload, downloads, clear data, upload approvals.', cls:'keep'}
+ ],
+ after:M.browser},
+
+{type:'cmp', kicker:'Reminders', title:'Reminders: a next step you can tap', before:'jobs.png',
+ notes:[
+  {h:'Copy', p:'"Reminders & jobs — 0 reminders · 0 daily jobs" becomes "Reminders · 0 reminders · 0 daily routines".'},
+  {h:'Empty state', p:'"Ask a helper for a reminder" and "Set up a daily routine" open the chat with the example prompts.'},
+  {h:'Keep', p:'Same reminders, daily jobs, edit sheet, and "Try saying" prompt examples.', cls:'keep'}
+ ],
+ after:M.reminders},
+
+{type:'system'},
+
+{type:'text', kicker:'Parity', title:'Nothing is removed: every control has a new home', sub:'The full table is in REDESIGN-PLAN.md section 6. It maps every switch, sheet and action from the audit to its new location and checks that behavior is identical.', parity:true},
+
+{type:'text', kicker:'Rollout', title:'Five low-risk phases, one design system', sub:'No feature is rewritten. Phases 0–4 ship incrementally from copy and routing to polish.',
+ cards:[
+  {h:'0 · Copy', cls:'', items:['Rename labels from the glossary','Strip markdown from previews','Fix KB, duplicate titles, counts','No layout change']},
+  {h:'1 · Navigation', cls:'', items:['4 tabs','Settings → Advanced hub','Move Computer, Browser, tools, backups','Same screens; routes only']},
+  {h:'2 · Settings', cls:'', items:['Reorder Settings into calm cards','Rename sheets','Model settings in plain words','Grouped helper sheet']},
+  {h:'3 · Screen fixes', cls:'hot', items:['File detail cards & edit form','One browser empty state','Chat activity summary','Reminders buttons, Computer copy']},
+  {h:'4 · Polish', cls:'', items:['Guided AI service setup','Empty chat suggestion chips','Sample data inline banner','Collapsed helper work files']}
+ ]},
+
+{type:'close'}
+];
+
+/* ================= render ================= */
+var stage = document.getElementById('stage');
+var out = '';
+slides.forEach(function(s,i){
+  out += '<section class="slide" data-i="'+i+'">'+renderSlide(s,i)+'</section>';
+});
+stage.innerHTML = out;
+document.getElementById('pagetotal').textContent = slides.length;
+var dots = document.getElementById('dots');
+dots.innerHTML = slides.map(function(_,i){return '<i data-i="'+i+'"></i>'}).join('');
+dots.addEventListener('click',function(e){ if(e.target.dataset.i!==undefined){ show(+e.target.dataset.i); } });
+var cur = 0;
+function show(n){
+  cur = Math.max(0, Math.min(slides.length-1, n));
+  document.querySelectorAll('.slide').forEach(function(el){ el.classList.toggle('on', +el.dataset.i===cur); });
+  document.querySelectorAll('#dots i').forEach(function(el){ el.classList.toggle('on', +el.dataset.i===cur); });
+  document.getElementById('pageno').textContent = cur+1;
+}
+function go(d){ show(cur+d); }
+document.addEventListener('keydown',function(e){
+  if(e.key==='ArrowRight'||e.key==='PageDown'||e.key===' '){ e.preventDefault(); go(1); }
+  if(e.key==='ArrowLeft'||e.key==='PageUp'){ e.preventDefault(); go(-1); }
+  if(e.key==='Home'){ show(0); }
+  if(e.key==='End'){ show(slides.length-1); }
+});
+
+function fit(){
+  var w = window.innerWidth, h = window.innerHeight - 44;
+  var k = Math.min(w/1280, h/720);
+  stage.style.transform = 'scale('+k+')';
+}
+window.addEventListener('resize', fit); fit(); show(0);
+
+function renderSlide(s, i){
+  if(s.type==='cover'){
+    return '<div class="cover slide on" style="position:absolute;inset:0;padding:64px;display:flex;flex-direction:column">'+
+      '<span class="tag">UI / UX review · 2026-12-23 · Power build</span>'+
+      '<h1>From an engineer\'s tool<br>to a phone app for people</h1>'+
+      '<p class="sub">SMAR Power, audited on the device in normal mode. Before shots, per-page findings, and high-fidelity 390×844 after mockups in the same design system. No feature removed. No behavior changed.</p>'+
+      '<div class="rulebar"><span class="a"></span><span class="a"></span><span></span><span></span><span></span></div>'+
+      '<div class="foot"><span><b>28</b> screens captured</span><span><b>'+slides.length+'</b> slides</span><span><b>4</b> tabs after the change</span><span><b>0</b> features removed</span></div>'+
+    '</div>';
+  }
+  if(s.type==='close'){
+    return '<div class="close slide on" style="position:absolute;inset:0;padding:64px;display:flex;flex-direction:column">'+
+      '<span class="tag">Next</span>'+
+      '<h1 style="margin-top:18px">Where to start</h1>'+
+      '<p class="sub">Phase 0 is copy only and can ship on its own. Phase 1 is routing: four tabs and the Advanced hub. Then Settings, screen fixes, and polish. The files in this folder are the spec: AUDIT.md, REDESIGN-PLAN.md, before/ and this slideshow.</p>'+
+      '<div class="rulebar"><span class="a"></span><span class="a"></span><span></span><span></span><span></span></div>'+
+      '<div class="foot"><span><b>Audit</b> AUDIT.md</span><span><b>Plan</b> REDESIGN-PLAN.md</span><span><b>Shots</b> before/</span><span><b>Slides</b> index.html</span></div>'+
+    '</div>';
+  }
+  if(s.type==='inv'){
+    var names = ['chats','build','workspace','workspace-new-file-sheet','file-reading-list','file-reading-list-2','file-reading-list-3','chat-senku','chat-bookkeeper','chat-agent-menu','chat-agent-menu-2','terminal','terminal-session','browser','jobs','settings-1','settings-2','settings-3','settings-4','settings-5','settings-permission-audit','settings-sheet-provider','settings-sheet-endpoint','settings-sheet-model','settings-sheet-parameters','settings-sheet-keys','settings-sheet-mcp','settings-sheet-default-agent'];
+    return '<div class="kicker">Evidence</div><h2>28 before shots, taken from the live app in normal mode</h2>'+
+      '<p class="sub" style="font-size:13px">Device mode off, Omni effects off, dark appearance. Labels were checked against mobile/src. Extra captures show scrolled or sheet states.</p>'+
+      '<div class="inv">'+names.map(function(n){return '<figure><img loading="lazy" src="'+IMG+n+'.png" alt=""><figcaption>'+n+'</figcaption></figure>'}).join('')+'</div>';
+  }
+  if(s.type==='system'){
+    return '<div class="kicker">Design system</div><h2>The same tokens, used on purpose</h2>'+
+      '<p class="sub" style="font-size:13px">No new palette or type. The mockups use the app\'s existing values. The only rule change: section labels are sentence case (not ALL CAPS), and the accent marks one action per screen.</p>'+
+      '<div class="two" style="margin-top:12px;flex:0 0 auto">'+
+        '<div class="card"><h3>Color</h3><div class="swatches">'+
+          sw('#000000','canvas')+sw('#161616','card')+sw('#1f1f1f','soft')+sw('#364153','line')+sw('#f5f5f5','text')+sw('#99a1af','muted')+sw('#e42b0c','accent')+sw('#86efac','success')+
+        '</div><p style="margin-top:6px">Accent only for the primary action. Success for active and connected. Muted for labels and metadata.</p></div>'+
+        '<div class="card"><h3>Type and space</h3><div class="typespec">'+
+          '<div><b style="font-size:28px">Heading 28</b><span>screen titles</span></div>'+
+          '<div><b style="font-size:22px">Title 22</b><span>section pages</span></div>'+
+          '<div><b style="font-size:18px">Title 18</b><span>cards & sheets</span></div>'+
+          '<div><b style="font-size:16px">Body 16</b><span>reading text</span></div>'+
+          '<div><b style="font-size:14px">Label 14</b><span>rows</span></div>'+
+          '<div><b style="font-size:12px;font-weight:500;color:var(--muted)">Meta 12</b><span>helpers</span></div>'+
+        '</div><p>Spacing 4 / 8 / 16 / 24 / 32 / 48. Radius 8–13. Touch targets ≥ 44px.</p></div>'+
+      '</div>'+
+      '<div class="three" style="flex:0 0 auto;margin-top:12px">'+
+        '<div class="card"><h3>Do</h3><p>Plain words: helper, plan, note, chat. One idea per row. Empty states with a button. Details on request.</p></div>'+
+        '<div class="card"><h3>Don\'t</h3><p>Engine words on the front: agent, spec, shell, engine, rootfs, MCP, epoch, tokens. Raw paths and ids as defaults, only in Advanced.</p></div>'+
+        '<div class="card"><h3>Never</h3><p>Remove a control or change a stored value. If a feature is power-only, it moves to Advanced unchanged.</p></div>'+
+      '</div>';
+  }
+  if(s.type==='text'){
+    var extra = '';
+    if(s.nav){
+      var nb = ['Chats','Build','Workspace','Terminal','Settings'], na = ['Home','Create','Files','Settings'];
+      extra = '<div class="two" style="margin-top:14px;flex:0 0 auto">'+
+        '<div class="card"><h3>Before · 5 tabs</h3><div class="m-chips" style="margin:6px 0">'+nb.map(function(x){return '<span class="m-pill-sm">'+x+'</span>'}).join('')+'</div>'+
+        '<p>Terminal sits in the main bar for every user. Settings is a mixed scroll.</p>'+
+        '<table><tr><td>Chats</td><td><b>→ Home</b> (same helper list)</td></tr><tr><td>Build</td><td><b>→ Create</b> (same flow and templates)</td></tr><tr><td>Workspace</td><td><b>→ Files</b> (same files and groups)</td></tr><tr><td>Terminal</td><td><b>→ Settings → Advanced → Computer</b></td></tr><tr><td>Browser</td><td><b>→ Settings → Advanced → Browser</b></td></tr></table></div>'+
+        '<div class="card hot"><h3>After · 4 tabs</h3><div class="m-chips" style="margin:6px 0">'+na.map(function(x){return '<span class="m-pill-sm">'+x+'</span>'}).join('')+'</div>'+
+        '<p>One tab for each thing a person does: go home, make a helper, find notes, change settings.</p>'+
+        '<table><tr><th>Settings → Advanced</th><th>Screen it opens</th></tr>'+
+        '<tr><td>AI connection</td><td>Provider, address, model, model settings, keys</td></tr>'+
+        '<tr><td>Apps and tools</td><td>Tool servers (MCP)</td></tr>'+
+        '<tr><td>Computer</td><td>Terminal: sessions, keys, log, approvals</td></tr>'+
+        '<tr><td>Browser</td><td>Browser: address, downloads, data, uploads</td></tr>'+
+        '<tr><td>What helpers may do</td><td>Write access, confirm save, shell per helper</td></tr>'+
+        '<tr><td>Storage, Device info, Activity</td><td>Diagnostics, sync, storage, audit</td></tr>'+
+        '<tr><td>Back up and restore</td><td>Backup, redacted copy, restore, report</td></tr></table></div>'+
+      '</div>';
+    } else if(s.table){
+      extra = '<table style="margin-top:16px">'+
+        '<tr><th style="width:44px">#</th><th style="width:92px">Level</th><th>Finding</th></tr>'+
+        s.table.map(function(r){ var cls = r[1]==='Critical'?'c':(r[1]==='High'?'h':'med'); return '<tr><td>'+r[0]+'</td><td><span class="tag '+cls+'">'+r[1]+'</span></td><td>'+r[2]+'</td></tr>'; }).join('')+
+      '</table>';
+    } else if(s.glossary){
+      var g=[['agent','helper'],['spec / draft spec','plan'],['Start a build','Create a helper'],['go live','start working'],['Build tab','Create tab'],['Workspace','Files'],['Conversations','Helpers'],['session (chat)','chat'],['Live / Demo chip','Connected / Sample data'],['Workspace-backed / Ask every time / No memory','On / Ask me first / Off'],['Plan / Build / Auto','Look only / Normal / Automatic'],['Files it loads / Read folders','What it can read (one row, same list)'],['Compact context / Clear memory','Shorten chat / Forget saved notes'],['Open workspace / Delete agent','Open files / Delete helper'],['Terminal / shell / New shell','Computer / New session'],['Ctrl-C / Kill / Hand back / Stop all','Stop / End session / Let helper take over / Stop everything'],['staged (browser)','downloaded / waiting'],['Provider / Endpoint / API keys','AI service / Service address / Keys'],['Temperature / Top P / Max tokens','Creativity / Variety / Longest answer'],['Response length / Storage budget','Reply length / Storage on this phone'],['Tool servers (MCP)','Apps and tools'],['HTTP 401 error','Sign-in needed + Sign in'],['Reminders & jobs / Time (24h)','Reminders & daily routines / Time'],['Permission audit','Activity and approvals'],['Engine / epoch / protocol / rootfs','On-device computer (details in Device info)'],['Export / Import backup / Diagnostics','Back up / Restore / Send device report'],['Device mode / Omni effects / Energy','Device look / Effects / Accent color'],['SMAR · Small Harness · local-first','Helpers and notes on this phone']];
+      extra = '<div style="display:grid;grid-template-columns:1fr 1fr;gap:0 26px;margin-top:10px">'+g.map(function(x){return '<div style="display:grid;grid-template-columns:1fr 1.05fr;gap:8px;padding:3.5px 0;border-bottom:1px solid #1c1c1c;font-size:11.5px"><span style="color:var(--muted)">'+x[0]+'</span><span style="color:var(--text);font-weight:500">'+x[1]+'</span></div>'}).join('')+'</div>';
+    } else if(s.parity){
+      extra = '<table style="margin-top:14px">'+
+        '<tr><th style="width:42%">Feature today</th><th style="width:34%">New home</th><th>Behavior</th></tr>'+
+        '<tr><td>Terminal tab and all session controls</td><td><b>Settings → Advanced → Computer</b></td><td>Same screen, actions, log, approvals</td></tr>'+
+        '<tr><td>Browser, downloads, clear data, upload approvals</td><td><b>Settings → Advanced → Browser</b></td><td>Same controls, one fewer duplicate empty state</td></tr>'+
+        '<tr><td>Workspace files incl. tool-output</td><td><b>Files</b>, work files collapsed</td><td>Same rows, revealed by one tap</td></tr>'+
+        '<tr><td>Agent menu: memory, working mode, grants</td><td><b>Helper sheet</b>, grouped</td><td>Same three values and per-file checks</td></tr>'+
+        '<tr><td>Settings: ~60 controls</td><td><b>Settings</b> (13 rows) + <b>Advanced</b></td><td>Same switches and stored values; two-way sync in Device info</td></tr>'+
+        '<tr><td>Providers, model ids, parameters, keys, per-helper model</td><td><b>Advanced → AI connection</b></td><td>Same fields, labels in plain words</td></tr>'+
+        '<tr><td>Tool servers (MCP), add/remove, errors</td><td><b>Advanced → Apps and tools</b></td><td>Same servers; error gets a Sign in path</td></tr>'+
+        '<tr><td>Reminders and daily jobs</td><td><b>Settings → Reminders</b></td><td>Same data; empty state opens the same chat prompts</td></tr>'+
+        '<tr><td>Backup, redacted, restore, send report, reset</td><td><b>Settings → Data</b></td><td>Same files and actions</td></tr>'+
+        '<tr><td>Device mode, Omni effects, energy colors</td><td><b>Settings → Extras</b></td><td>Same controls, moved from the bottom</td></tr>'+
+      '</table>';
+    }
+    var gridCls = s.cards ? (s.cards.length===5 ? 'five' : (s.cards.length===4 ? 'two' : 'three')) : '';
+    return '<div class="kicker">'+s.kicker+'</div><h2>'+s.title+'</h2><p class="sub">'+s.sub+'</p>'+extra+
+      (s.cards?'<div class="'+gridCls+'">'+s.cards.map(function(c){return '<div class="card '+(c.cls||'')+'"><h3>'+c.h+'</h3><ul>'+c.items.map(function(x){return '<li>'+x+'</li>'}).join('')+'</ul></div>'}).join('')+'</div>':'');
+  }
+  if(s.type==='cmp'){
+    var beforeCol = ''+
+      '<div><div class="colhead">Before <span class="pill flag-b">LIVE APP</span></div><div class="phone"><img class="before-img" src="'+IMG+s.before+'" alt=""></div><div class="phonelabel">'+(s.beforeLabel||s.title.split('→')[0].trim())+'</div></div>';
+    var afterCol = '<div><div class="colhead after">After <span class="pill flag-g">MOCKUP · 390×844</span></div>'+
+      '<div class="phone"><div class="scaledwrap">'+s.after+'</div></div>'+
+      '<div class="phonelabel">Full 390×844 frame · unclipped</div></div>';
+    var notes = s.notes.map(function(n){return '<div class="n '+(n.cls||'')+'"><h4>'+(n.cls==='keep'?'✔ Keep: ':'')+(n.h)+'</h4><p>'+n.p+'</p></div>'}).join('');
+    return '<div class="kicker">'+s.kicker+'</div><h2 style="font-size:23px;margin-bottom:2px">'+s.title+'</h2>'+
+      '<div class="cmp" style="margin-top:8px">'+beforeCol+afterCol+'<div class="notes">'+notes+'</div></div>';
+  }
+  return '';
+}
+function sw(c,n){ return '<div class="sw"><i style="background:'+c+'"></i>'+n+'<br><span style="color:#6b7280">'+c+'</span></div>'; }
+</script>
+</body>
+</html>

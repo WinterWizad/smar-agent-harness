@@ -90,7 +90,7 @@ try {
   console.log('model-defaulted:', (await bodyText()).includes('nvidia/nemotron-3.5-super-vl-120b-a12b'));
 
   // --- 1. Senku answers folder/capability question
-  await page.getByRole('tab').filter({ hasText: 'Chats' }).first().click();
+  await page.getByRole('tab').filter({ hasText: 'Home' }).first().click();
   await page.waitForTimeout(500);
   await page.getByLabel('Open Senku').click();
   await page.waitForTimeout(500);
@@ -140,7 +140,7 @@ try {
   // --- Workspace check: budget folder exists, no hacked.md
   await page.getByLabel('Back to chats').click().catch(() => {});
   await page.waitForTimeout(400);
-  await page.getByRole('tab').filter({ hasText: 'Workspace' }).first().click();
+  await page.getByRole('tab').filter({ hasText: 'Files' }).first().click();
   await page.waitForTimeout(700);
   await shot('06-workspace-after-build');
   const ws = await bodyText();
@@ -148,7 +148,7 @@ try {
   console.log('workspace-groups:', JSON.stringify(ws.slice(0, 900)));
 
   // --- 5. Senku moves the file into general/ (cross-folder, Senku-only)
-  await page.getByRole('tab').filter({ hasText: 'Chats' }).first().click();
+  await page.getByRole('tab').filter({ hasText: 'Home' }).first().click();
   await page.waitForTimeout(400);
   await page.getByLabel('Open Senku').click();
   await page.waitForTimeout(500);
@@ -161,7 +161,7 @@ try {
 
   await page.getByLabel('Back to chats').click().catch(() => {});
   await page.waitForTimeout(400);
-  await page.getByRole('tab').filter({ hasText: 'Workspace' }).first().click();
+  await page.getByRole('tab').filter({ hasText: 'Files' }).first().click();
   await page.waitForTimeout(700);
   await shot('08-workspace-after-move');
   const ws2 = await bodyText();

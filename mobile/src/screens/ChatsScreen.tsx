@@ -28,7 +28,7 @@ import type { RootStackParamList } from '../navigation';
 const DEFAULT_AGENT: Agent = {
   id: 'builder',
   name: 'Senku',
-  role: 'General agent — builds and changes agents, runs the workspace',
+  role: 'General helper — builds and changes helpers, runs your files',
   art: 'flask',
   portrait: 'portrait-senku.jpg',
   theme: 'slate',
@@ -86,6 +86,20 @@ function CaseLens({ energy }: { energy: string }) {
   );
 }
 
+/** Strip inline markdown for clean 1-line helper previews. */
+function stripMarkdown(text: string): string {
+  return text
+    .replace(/^\s*#{1,6}\s+/gm, '')
+    .replace(/^\s*[-*+]\s+/gm, '')
+    .replace(/^\s*>\s+/gm, '')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/(\*\*|__)(.*?)\1/g, '$2')
+    .replace(/(\*|_)(.*?)\1/g, '$2')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
 export default function ChatsScreen() {
   const { state, apiKeys } = useStore();
   const { colors, energy, omni } = useTheme();
@@ -141,10 +155,13 @@ export default function ChatsScreen() {
   const previews = useMemo(() => {
     const map: Record<string, string> = {};
     state.agents.forEach((agent) => {
-      map[agent.id] = previewFor(state, agent.id);
+      const raw = previewFor(state, agent.id).replace(/^Drafted a spec:/i, 'Drafted a plan:');
+      map[agent.id] = stripMarkdown(raw);
     });
     return map;
   }, [state]);
+
+  const configured = isConfigured(state.settings, apiKeys);
 
   const openChat = (agentId: string) => navigation.navigate('Chat', { agentId });
 
@@ -161,12 +178,12 @@ export default function ChatsScreen() {
             </View>
             <View style={{ flexDirection: 'row', gap: 10, alignItems: 'center' }}>
               <WatchReadout
-                label={isConfigured(state.settings, apiKeys) ? 'LIVE' : 'DEMO'}
-                color={isConfigured(state.settings, apiKeys) ? energy : WATCH.silverDim}
+                label={configured ? 'CONNECTED' : 'SAMPLE'}
+                color={configured ? energy : WATCH.silverDim}
               />
               <WatchCrownButton
                 icon={searching ? 'close-outline' : 'search-outline'}
-                label={searching ? 'Close search' : 'Search agents'}
+                label={searching ? 'Close search' : 'Search helpers'}
                 color={energy}
                 active={searching}
                 onPress={() => {
@@ -176,7 +193,7 @@ export default function ChatsScreen() {
               />
               <WatchCrownButton
                 icon="add-outline"
-                label="Create an agent"
+                label="Create a helper"
                 color={energy}
                 onPress={() => navigation.navigate('Chat', { agentId: 'builder' })}
               />
@@ -199,7 +216,7 @@ export default function ChatsScreen() {
             <View style={{ flexDirection: 'row', gap: 6, alignItems: 'center' }}>
               <IconButton
                 icon={searching ? 'close-outline' : 'search-outline'}
-                label={searching ? 'Close search' : 'Search agents'}
+                label={searching ? 'Close search' : 'Search helpers'}
                 onPress={() => {
                   setSearching((value) => !value);
                   if (searching) setQuery('');
@@ -207,7 +224,7 @@ export default function ChatsScreen() {
               />
               <IconButton
                 icon="add-outline"
-                label="Create an agent"
+                label="Create a helper"
                 onPress={() => navigation.navigate('Chat', { agentId: 'builder' })}
               />
             </View>
@@ -219,20 +236,24 @@ export default function ChatsScreen() {
         <View style={{ paddingHorizontal: space.md, paddingBottom: searching ? 0 : space.sm }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
             <Text style={{ fontSize: 12, color: colors.muted, flex: 1 }}>
-              Your agents and their files, stored on this phone.
+              Your helpers and their notes stay on this phone.
             </Text>
-            <View
-              style={{
-                paddingHorizontal: 8,
-                paddingVertical: 3,
+            <Pressable
+              onPress={() => navigation.navigate('Tabs', { screen: 'Settings' })}
+              accessibilityRole="button"
+              accessibilityLabel={configured ? 'Connected. Open Settings' : 'Sample data. Set up your AI service'}
+              style={({ pressed }) => ({
+                paddingHorizontal: 10,
+                paddingVertical: 4,
                 borderRadius: 99,
                 backgroundColor: colors.soft2,
-              }}
+                opacity: pressed ? 0.7 : 1,
+              })}
             >
               <Text style={{ fontSize: 11, fontWeight: '600', color: colors.text2 }}>
-                {isConfigured(state.settings, apiKeys) ? 'Live' : 'Demo'}
+                {configured ? 'Connected' : 'Sample data'}
               </Text>
-            </View>
+            </Pressable>
           </View>
         </View>
       )}
@@ -259,7 +280,7 @@ export default function ChatsScreen() {
           <TextInput
             value={query}
             onChangeText={setQuery}
-            placeholder="Search agents"
+            placeholder="Search helpers"
             placeholderTextColor={deviceMode ? WATCH.silverDim : colors.muted}
             autoFocus
             style={{
@@ -269,7 +290,7 @@ export default function ChatsScreen() {
             }}
             selectionColor={deviceMode ? energy : undefined}
             returnKeyType="search"
-            accessibilityLabel="Search agents"
+            accessibilityLabel="Search helpers"
           />
         </View>
       ) : null}
@@ -287,7 +308,7 @@ export default function ChatsScreen() {
             paddingTop: 6,
           }}
         >
-          No agents match
+          No helpers match
         </Text>
       ) : null}
 
@@ -329,13 +350,13 @@ export default function ChatsScreen() {
                   ) : null}
                 </View>
                 <Text style={{ fontSize: 14, color: colors.text2, marginTop: 3, lineHeight: 20 }}>
-                  Describe the agent you need. Senku drafts the spec — you approve before it goes live.
+                  Tell Senku what you need. It drafts a plan — you approve it first. Then your helper starts working.
                 </Text>
               </View>
             </View>
           </Pressable>
           <Button
-            label="Start a build"
+            label="Create a helper"
             variant="primary"
             icon="arrow-forward"
             onPress={() => openChat('builder')}
@@ -343,13 +364,25 @@ export default function ChatsScreen() {
           />
         </View>
 
-        <SectionLabel>Conversations</SectionLabel>
+        <SectionLabel>Helpers</SectionLabel>
 
-        {agents.length === 0 ? (
+        {roster.length === 0 ? (
           <View style={{ paddingVertical: space.xl, alignItems: 'center' }}>
-            <Text style={{ color: colors.text, fontWeight: '600' }}>No agents match</Text>
+            <Text style={{ color: colors.text, fontWeight: '600' }}>No helpers yet</Text>
             <Text style={{ color: colors.muted, marginTop: 4, textAlign: 'center' }}>
-              Try another name, or clear the search to see all conversations.
+              Start by telling Senku what you need.
+            </Text>
+            <Button
+              label="Create your first helper"
+              onPress={() => openChat('builder')}
+              style={{ marginTop: space.md }}
+            />
+          </View>
+        ) : agents.length === 0 ? (
+          <View style={{ paddingVertical: space.xl, alignItems: 'center' }}>
+            <Text style={{ color: colors.text, fontWeight: '600' }}>No helpers match</Text>
+            <Text style={{ color: colors.muted, marginTop: 4, textAlign: 'center' }}>
+              Try another name, or clear the search to see all helpers.
             </Text>
           </View>
         ) : (
@@ -380,15 +413,15 @@ export default function ChatsScreen() {
                   </Text>
                   {agent.demo ? (
                     <View style={{ backgroundColor: colors.soft2, borderRadius: 99, paddingHorizontal: 6, paddingVertical: 1 }}>
-                      <Text style={{ fontSize: 10, fontWeight: '600', color: colors.text2 }}>Demo</Text>
+                      <Text style={{ fontSize: 10, fontWeight: '600', color: colors.text2 }}>Sample</Text>
                     </View>
                   ) : null}
                 </View>
                 <Text style={{ fontSize: 14, color: colors.muted, marginTop: 2 }} numberOfLines={1}>
-                  {previewFor(state, agent.id)}
+                  {previews[agent.id] || 'No messages yet'}
                 </Text>
               </View>
-              <View style={{ alignItems: 'flex-end', gap: 4 }}>
+              <View style={{ alignItems: 'flex-end', gap: 6 }}>
                 <Text style={{ fontSize: 12, color: colors.muted }}>
                   {formatRelative(
                     state.messages[agent.id]?.at(-1)?.at ??
@@ -399,30 +432,43 @@ export default function ChatsScreen() {
                 {agent.unread ? (
                   <View
                     style={{
-                      minWidth: 18,
-                      height: 18,
-                      borderRadius: 9,
-                      paddingHorizontal: 5,
-                      backgroundColor: colors.badge,
-                      alignItems: 'center',
-                      justifyContent: 'center',
+                      width: 8,
+                      height: 8,
+                      borderRadius: 4,
+                      backgroundColor: colors.accent,
                     }}
-                  >
-                    <Text style={{ color: '#fff', fontSize: 11, fontWeight: '700' }}>{agent.unread}</Text>
-                  </View>
+                  />
                 ) : null}
               </View>
             </Pressable>
           ))
         )}
 
-        <SectionLabel>Add an agent</SectionLabel>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+          <SectionLabel>New helper</SectionLabel>
+          <Pressable
+            onPress={() => navigation.navigate('Tabs', { screen: 'Build' })}
+            accessibilityRole="button"
+            accessibilityLabel="See all helper templates"
+            style={({ pressed }) => ({
+              minHeight: 44,
+              justifyContent: 'center',
+              paddingLeft: space.sm,
+              marginTop: space.lg - space.sm,
+              opacity: pressed ? 0.6 : 1,
+            })}
+          >
+            <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text2 }}>See all</Text>
+          </Pressable>
+        </View>
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
+          snapToInterval={168 + space.sm}
+          decelerationRate="fast"
           contentContainerStyle={{ gap: space.sm, paddingRight: space.md }}
         >
-          {TEMPLATES.map((template) => (
+          {TEMPLATES.slice(0, 3).map((template) => (
             <Pressable
               key={template.id}
               onPress={() => navigation.navigate('Chat', { agentId: 'builder' })}

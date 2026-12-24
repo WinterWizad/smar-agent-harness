@@ -17,10 +17,29 @@ import {
   totalSizeLabel,
 } from '../lib/actions';
 import { FileCover } from '../components/FileCover';
-import { Button, IconButton, SectionLabel, Sheet } from '../components/ui';
+import { Button, SectionLabel, Sheet } from '../components/ui';
 import { DemoBanner } from '../components/DemoBanner';
 import type { RootStackParamList } from '../navigation';
 import { uid, slugify } from '../lib/id';
+
+/** Convert large KB labels from `totalSizeLabel` / `fileSizeLabel` into MB. */
+function formatCleanSize(label: string): string {
+  const match = /^([\d.]+)\s*KB$/i.exec(label.trim());
+  if (!match) return label;
+  const kb = parseFloat(match[1]);
+  if (!Number.isFinite(kb) || kb < 1024) return label;
+  return `${(kb / 1024).toFixed(1)} MB`;
+}
+
+/** Detect machine-generated tool-output or timestamped work files. */
+function isHelperWorkFile(file: { name: string; path?: string }): boolean {
+  const path = filePath(file as Parameters<typeof filePath>[0]).toLowerCase();
+  const name = file.name.toLowerCase();
+  if (path.includes('tool-output') || path.includes('tool_output')) return true;
+  if (/[-_]\d{10,13}(\.[a-z0-9]+)?$/i.test(name)) return true;
+  if (/^\d{4}-\d{2}-\d{2}[-_t]\d{2}/i.test(name)) return true;
+  return false;
+}
 
 export default function WorkspaceScreen() {
   const { state, update, showToast } = useStore();
@@ -29,6 +48,7 @@ export default function WorkspaceScreen() {
   const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
+  const [showWorkFiles, setShowWorkFiles] = useState(false);
 
   const createFile = () => {
     let path = normalizePath(name.trim() || 'notes.md');
@@ -50,7 +70,7 @@ export default function WorkspaceScreen() {
         agent: null,
         cover: 'person',
         rows: [],
-        notes: 'Written by hand. Agents read this first.',
+        notes: 'Written by hand. Helpers read this first.',
         updatedAt: Date.now(),
       });
     });
@@ -59,11 +79,22 @@ export default function WorkspaceScreen() {
     showToast(`${path} created`);
   };
 
-  // Folders first (root shared files, then each agent folder, alphabetically),
+  const { regularFiles, workFiles } = React.useMemo(() => {
+    const regular: typeof state.files = [];
+    const work: typeof state.files = [];
+    for (const file of state.files) {
+      if (isHelperWorkFile(file)) work.push(file);
+      else regular.push(file);
+    }
+    work.sort((x, y) => y.updatedAt - x.updatedAt);
+    return { regularFiles: regular, workFiles: work };
+  }, [state.files]);
+
+  // Folders first (root shared files, then each helper folder, alphabetically),
   // files inside a folder keep recency order.
   const groups = React.useMemo(() => {
     const byFolder = new Map<string, typeof state.files>();
-    for (const file of state.files) {
+    for (const file of regularFiles) {
       const folder = pathTopFolder(filePath(file));
       const list = byFolder.get(folder) ?? [];
       list.push(file);
@@ -71,9 +102,9 @@ export default function WorkspaceScreen() {
     }
     const labelFor = (folder: string) => {
       if (!folder) return 'Shared';
-      if (folder === 'general') return 'general · Senku';
+      if (folder === 'general') return "Senku's notes";
       const owner = state.agents.find((agent) => agentFolder(agent) === folder);
-      return owner ? `${folder} · ${owner.name}` : folder;
+      return owner ? `${owner.name}'s notes` : `${folder}'s notes`;
     };
     return [...byFolder.entries()]
       .sort(([a], [b]) => {
@@ -86,7 +117,7 @@ export default function WorkspaceScreen() {
         label: labelFor(folder),
         files: [...files].sort((x, y) => y.updatedAt - x.updatedAt),
       }));
-  }, [state.files, state.agents]);
+  }, [regularFiles, state.agents]);
 
   const renderFile = (file: (typeof state.files)[number]) => (
     <Pressable
@@ -100,11 +131,11 @@ export default function WorkspaceScreen() {
       <View style={{ flex: 1 }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
           <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text, flexShrink: 1 }} numberOfLines={1}>
-            {file.name}
+            {file.name.replace(/\.md$/i, '')}
           </Text>
           {file.demo ? (
             <View style={{ backgroundColor: colors.soft2, borderRadius: 99, paddingHorizontal: 6, paddingVertical: 1 }}>
-              <Text style={{ fontSize: 10, fontWeight: '600', color: colors.text2 }}>Demo</Text>
+              <Text style={{ fontSize: 10, fontWeight: '600', color: colors.text2 }}>Sample</Text>
             </View>
           ) : null}
         </View>
@@ -113,22 +144,26 @@ export default function WorkspaceScreen() {
           {file.owner} · {formatRelative(file.updatedAt)}
         </Text>
       </View>
-      <Text style={{ fontSize: 12, color: colors.muted }}>{fileSizeLabel(file)}</Text>
+      <Text style={{ fontSize: 12, color: colors.muted }}>{formatCleanSize(fileSizeLabel(file))}</Text>
     </Pressable>
   );
 
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvas, paddingTop: insets.top }}>
       <View style={styles.header}>
-        <Text style={{ fontSize: 28, fontWeight: '600', letterSpacing: -0.6, color: colors.text }}>Workspace</Text>
-        <View style={{ flexDirection: 'row', gap: 4 }}>
-          <IconButton icon="add" label="New file" onPress={() => setCreating(true)} />
-          <IconButton
-            icon="settings-outline"
-            label="Workspace settings"
-            onPress={() => navigation.navigate('Tabs', { screen: 'Settings' })}
-          />
-        </View>
+        <Text style={{ fontSize: 28, fontWeight: '600', letterSpacing: -0.6, color: colors.text }}>Files</Text>
+        <Pressable
+          onPress={() => setCreating(true)}
+          accessibilityRole="button"
+          accessibilityLabel="New file"
+          style={({ pressed }) => [
+            styles.newFileBtn,
+            { backgroundColor: colors.soft, opacity: pressed ? 0.7 : 1 },
+          ]}
+        >
+          <Ionicons name="add" size={18} color={colors.text} />
+          <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text }}>New file</Text>
+        </Pressable>
       </View>
 
       <ScrollView contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.xl }}>
@@ -139,30 +174,76 @@ export default function WorkspaceScreen() {
             <Text style={[styles.figureCap, { color: colors.muted }]}>Files</Text>
           </View>
           <View style={{ flex: 1 }}>
-            <Text style={[styles.figureNum, { color: colors.text }]}>{totalSizeLabel(state)}</Text>
-            <Text style={[styles.figureCap, { color: colors.muted }]}>Used</Text>
+            <Text style={[styles.figureNum, { color: colors.text }]}>{formatCleanSize(totalSizeLabel(state))}</Text>
+            <Text style={[styles.figureCap, { color: colors.muted }]}>used</Text>
           </View>
           <View style={{ flex: 1 }}>
             <Text style={[styles.figureNum, { color: colors.text }]}>{groups.length}</Text>
             <Text style={[styles.figureCap, { color: colors.muted }]}>Folders</Text>
           </View>
         </View>
+        <Pressable
+          onPress={() => navigation.navigate('Advanced', { section: 'storage' } as never)}
+          accessibilityRole="button"
+          accessibilityLabel="Storage details"
+          style={({ pressed }) => ({
+            minHeight: 44,
+            flexDirection: 'row',
+            alignItems: 'center',
+            justifyContent: 'flex-end',
+            gap: 4,
+            opacity: pressed ? 0.6 : 1,
+          })}
+        >
+          <Text style={{ fontSize: 13, color: colors.muted }}>Storage details</Text>
+          <Ionicons name="chevron-forward" size={14} color={colors.muted} />
+        </Pressable>
 
         {groups.map((group) => (
           <View key={group.folder || 'shared'}>
             <SectionLabel>
-              {group.folder ? `${group.label} — ${group.files.length}` : `Shared — ${group.files.length}`}
+              {group.label} — {group.files.length}
             </SectionLabel>
             {group.files.map(renderFile)}
           </View>
         ))}
+
+        {workFiles.length > 0 ? (
+          <View style={{ marginTop: space.md }}>
+            <Pressable
+              onPress={() => setShowWorkFiles((prev) => !prev)}
+              accessibilityRole="button"
+              accessibilityLabel={
+                showWorkFiles
+                  ? 'Hide helper work files'
+                  : `Show ${workFiles.length} helper work file${workFiles.length === 1 ? '' : 's'}`
+              }
+              style={({ pressed }) => [
+                styles.workToggle,
+                { backgroundColor: colors.soft, opacity: pressed ? 0.75 : 1 },
+              ]}
+            >
+              <Text style={{ fontSize: 14, color: colors.text2, flex: 1 }}>
+                {showWorkFiles
+                  ? `Hide ${workFiles.length} helper work file${workFiles.length === 1 ? '' : 's'}`
+                  : `Show ${workFiles.length} helper work file${workFiles.length === 1 ? '' : 's'}`}
+              </Text>
+              <Ionicons
+                name={showWorkFiles ? 'chevron-up' : 'chevron-down'}
+                size={16}
+                color={colors.muted}
+              />
+            </Pressable>
+            {showWorkFiles ? workFiles.map(renderFile) : null}
+          </View>
+        ) : null}
 
       </ScrollView>
 
       <Sheet
         visible={creating}
         onClose={() => setCreating(false)}
-        title="New workspace file"
+        title="New file"
         footer={
           <View style={{ flexDirection: 'row', gap: space.sm }}>
             <Button label="Cancel" onPress={() => setCreating(false)} style={{ flex: 1 }} />
@@ -171,12 +252,12 @@ export default function WorkspaceScreen() {
         }
       >
         <Text style={{ fontSize: 13, color: colors.muted, lineHeight: 19 }}>
-          Files are the shared memory every agent can read. Give it a name; add facts later. Use a folder prefix (e.g. fashion/wardrobe.md) to put a file in an agent folder.
+          Files are notes every helper can read. Choose a folder or type one (for example gifts). .md is added automatically.
         </Text>
         <TextInput
           value={name}
           onChangeText={setName}
-          placeholder="gift-ideas.md or photos/fit.jpg"
+          placeholder="Gift ideas or fashion/wardrobe"
           placeholderTextColor={colors.muted}
           autoFocus
           style={{
@@ -212,6 +293,22 @@ const styles = StyleSheet.create({
   figureNum: { fontSize: 20, fontWeight: '600', textAlign: 'center' },
   figureCap: { fontSize: 11, textAlign: 'center', marginTop: 2 },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: 11 },
+  newFileBtn: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    minHeight: 44,
+    paddingHorizontal: 14,
+    borderRadius: radius,
+  },
+  workToggle: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 44,
+    borderRadius: radius,
+    paddingHorizontal: space.md,
+    paddingVertical: 10,
+  },
   panel: { borderRadius: radius, padding: space.md },
   settingRow: { flexDirection: 'row', alignItems: 'center' },
 });

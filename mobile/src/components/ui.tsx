@@ -323,9 +323,9 @@ export function SectionLabel({ children }: { children: React.ReactNode }) {
       style={{
         color: colors.muted,
         fontSize: 12,
-        letterSpacing: 0.6,
+        letterSpacing: 0,
         fontWeight: '600',
-        textTransform: 'uppercase',
+        textTransform: 'none',
         marginTop: space.lg,
         marginBottom: space.sm,
       }}

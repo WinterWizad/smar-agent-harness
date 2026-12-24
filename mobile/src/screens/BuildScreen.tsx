@@ -21,9 +21,9 @@ export default function BuildScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvas, paddingTop: insets.top }}>
       <View style={styles.header}>
-        <Text style={{ fontSize: 28, fontWeight: '600', letterSpacing: -0.6, color: colors.text }}>Build</Text>
+        <Text style={{ fontSize: 28, fontWeight: '600', letterSpacing: -0.6, color: colors.text }}>Create</Text>
         <Text style={{ fontSize: 13, color: colors.muted }}>
-          {built.length} agent{built.length === 1 ? '' : 's'}
+          {built.length} helper{built.length === 1 ? '' : 's'}
         </Text>
       </View>
       <ScrollView contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.xl }}>
@@ -35,10 +35,10 @@ export default function BuildScreen() {
             accessibilityIgnoresInvertColors
           />
           <Text style={{ fontSize: 14, color: colors.text2, lineHeight: 20, marginTop: 10 }}>
-            Describe the job. Senku drafts the spec, you edit it, and only then does the agent go live.
+            Describe what you need. Senku drafts a plan, you review it, and only then does your helper start working.
           </Text>
           <Button
-            label="Start a build"
+            label="Create a helper"
             variant="primary"
             icon="arrow-forward"
             onPress={() => navigation.navigate('Chat', { agentId: 'builder' })}
@@ -47,70 +47,82 @@ export default function BuildScreen() {
         </View>
 
         <SectionLabel>Templates</SectionLabel>
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerStyle={{ gap: space.sm, paddingRight: space.md }}
-        >
+        <View style={{ gap: space.sm }}>
           {TEMPLATES.map((template) => {
             const exists = state.agents.some((agent) => agent.id === template.agentId);
             return (
-              <Pressable
+              <View
                 key={template.id}
-                onPress={() => navigation.navigate('Chat', { agentId: 'builder' })}
-                accessibilityRole="button"
-                accessibilityLabel={`${template.name} template`}
-                style={({ pressed }) => [
-                  styles.template,
-                  { backgroundColor: colors.soft, opacity: pressed ? 0.8 : 1 },
-                ]}
+                style={[styles.templateCard, { backgroundColor: colors.soft }]}
               >
-                <Avatar agent={{ name: template.name, portrait: template.portrait, theme: template.theme }} size={34} />
-                <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text, marginTop: 8 }} numberOfLines={1}>
-                  {template.name}
-                </Text>
-                <Text style={{ fontSize: 12, color: colors.muted, marginTop: 2 }} numberOfLines={3}>
-                  {template.note}
-                </Text>
-                {exists ? (
-                  <Text style={{ fontSize: 11, color: colors.success, marginTop: 6, fontWeight: '600' }}>Live</Text>
-                ) : null}
-              </Pressable>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm }}>
+                  <Avatar
+                    agent={{ name: template.name, portrait: template.portrait, theme: template.theme }}
+                    size={40}
+                  />
+                  <View style={{ flex: 1 }}>
+                    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+                      <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text, flexShrink: 1 }} numberOfLines={1}>
+                        {template.name}
+                      </Text>
+                      {exists ? (
+                        <Text style={{ fontSize: 11, color: colors.success, fontWeight: '600' }}>Active</Text>
+                      ) : null}
+                    </View>
+                    <Text style={{ fontSize: 13, color: colors.muted, marginTop: 2, lineHeight: 18 }}>
+                      {template.note}
+                    </Text>
+                  </View>
+                </View>
+                <Button
+                  label="Use template"
+                  onPress={() => navigation.navigate('Chat', { agentId: 'builder' })}
+                  style={{ marginTop: space.sm }}
+                />
+              </View>
             );
           })}
-        </ScrollView>
+        </View>
 
-        <SectionLabel>Your agents</SectionLabel>
+        <SectionLabel>Your helpers</SectionLabel>
         {built.length === 0 ? (
-          <Text style={{ fontSize: 14, color: colors.muted }}>No agents yet. Start a build above.</Text>
+          <Text style={{ fontSize: 14, color: colors.muted }}>
+            Start from a template, or tell Senku what you need.
+          </Text>
         ) : (
-          built.map((agent) => (
-            <Pressable
-              key={agent.id}
-              onPress={() => navigation.navigate('Chat', { agentId: agent.id })}
-              style={({ pressed }) => [styles.row, { opacity: pressed ? 0.65 : 1 }]}
-              accessibilityRole="button"
-              accessibilityLabel={`Open ${agent.name}`}
-            >
-              <Avatar agent={agent} size={42} />
-              <View style={{ flex: 1 }}>
-                <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }} numberOfLines={1}>
-                  {agent.name}
-                </Text>
-                <Text style={{ fontSize: 13, color: colors.muted }} numberOfLines={1}>
-                  {agent.role}
-                </Text>
-              </View>
-              <View style={{ alignItems: 'flex-end' }}>
-                <Text style={{ fontSize: 12, color: colors.muted }}>
-                  {agent.memory} file{agent.memory === 1 ? '' : 's'}
-                </Text>
-                <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>
-                  {formatRelative(agent.createdAt)}
-                </Text>
-              </View>
-            </Pressable>
-          ))
+          built.map((agent) => {
+            const lastActive =
+              state.messages[agent.id]?.at(-1)?.at ??
+              state.sessions[agent.id]?.[0]?.updatedAt ??
+              agent.createdAt;
+            return (
+              <Pressable
+                key={agent.id}
+                onPress={() => navigation.navigate('Chat', { agentId: agent.id })}
+                style={({ pressed }) => [styles.row, { opacity: pressed ? 0.65 : 1 }]}
+                accessibilityRole="button"
+                accessibilityLabel={`Open ${agent.name}`}
+              >
+                <Avatar agent={agent} size={42} />
+                <View style={{ flex: 1 }}>
+                  <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }} numberOfLines={1}>
+                    {agent.name}
+                  </Text>
+                  <Text style={{ fontSize: 13, color: colors.muted }} numberOfLines={1}>
+                    {agent.role}
+                  </Text>
+                </View>
+                <View style={{ alignItems: 'flex-end' }}>
+                  <Text style={{ fontSize: 12, color: colors.muted }}>
+                    {agent.memory} {agent.memory === 1 ? 'note' : 'notes'}
+                  </Text>
+                  <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }}>
+                    {formatRelative(lastActive)}
+                  </Text>
+                </View>
+              </Pressable>
+            );
+          })
         )}
       </ScrollView>
     </View>
@@ -126,6 +138,6 @@ const styles = StyleSheet.create({
     paddingVertical: space.sm,
   },
   flow: { borderRadius: radius, padding: space.md, marginTop: space.sm },
-  template: { width: 168, borderRadius: radius, padding: 12 },
+  templateCard: { borderRadius: radius, padding: space.md },
   row: { flexDirection: 'row', alignItems: 'center', gap: space.sm, paddingVertical: 11 },
 });

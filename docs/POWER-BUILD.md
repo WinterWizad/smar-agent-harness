@@ -5,7 +5,7 @@ SMAR ships one codebase as two products:
 | | Normal build | Power build |
 |---|---|---|
 | Where | Expo Go, Play, GitHub release | GitHub release (sideload) |
-| Linux Terminal tab | no | yes |
+| Computer / Browser UI | no | yes (under Settings → Advanced) |
 | Engine client / browser automation UI | no | yes |
 | Power-only native modules | not bundled | bundled in the Power build |
 | Application id | `com.smar.harness` | `com.smar.harness` |
@@ -17,8 +17,8 @@ Play-signed install cannot be replaced by it: back up and uninstall first.
 
 `EXPO_PUBLIC_SMAR_POWER=1` (also accepts `true`). It is read at build time by:
 
-- `mobile/src/lib/buildFlavor.ts` — `POWER_BUILD`, which gates the Terminal tab
-  and every terminal/browser UI path;
+- `mobile/src/lib/buildFlavor.ts` — `POWER_BUILD`, which gates the Computer
+  (`Terminal` stack route under `Settings → Advanced`) and every terminal/browser UI path;
 - `mobile/app.config.ts` — adds `REQUEST_INSTALL_PACKAGES` (needed to install the
   Linux engine APK) and `extra.powerBuild` to the Power config only.
 
@@ -47,7 +47,7 @@ EXPO_PUBLIC_SMAR_POWER=1 npx expo config --type public   # Power: permission + e
 
 ## Rules
 
-- The normal build must stay unchanged: no Terminal tab, no engine code, no
+- The normal build must stay unchanged: no Computer/Terminal UI, no engine code, no
   Power-only imports at module scope. `POWER_BUILD` is the only switch.
 - Never put provider keys, MCP tokens or the engine signing material in the
   Power config or JS bundle.

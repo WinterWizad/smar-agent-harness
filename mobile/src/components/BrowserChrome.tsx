@@ -1,5 +1,6 @@
 import React from 'react';
-import { ActivityIndicator, StyleSheet, Text, TextInput, View } from 'react-native';
+import { ActivityIndicator, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
 import { useTheme, radius, space } from '../theme';
 import { Button, SectionLabel } from './ui';
 import type { BrowserViewModel, SnapshotRow, Tone } from '../services/browser/browserViewModel';
@@ -76,7 +77,7 @@ export function BrowserChrome({
           value={addressDraft}
           onChangeText={onAddressChange}
           onSubmitEditing={onOpen}
-          placeholder="https://…"
+          placeholder="Type a web address"
           placeholderTextColor={colors.muted}
           autoCapitalize="none"
           autoCorrect={false}
@@ -100,7 +101,22 @@ export function BrowserChrome({
       <View style={styles.controls}>
         <Button label="Back" variant="ghost" small disabled={!view.buttons.back} onPress={onBack} />
         <Button label="Reload" variant="ghost" small disabled={!connected} onPress={onRefresh} />
-        <Button label="Close" variant="danger" small disabled={!view.buttons.close} onPress={onClose} />
+        <Pressable
+          onPress={onClose}
+          disabled={!view.buttons.close}
+          accessibilityRole="button"
+          accessibilityLabel="Close"
+          hitSlop={8}
+          style={({ pressed }) => ({
+            minWidth: 36,
+            minHeight: 36,
+            alignItems: 'center',
+            justifyContent: 'center',
+            opacity: !view.buttons.close ? 0.35 : pressed ? 0.6 : 1,
+          })}
+        >
+          <Ionicons name="close" size={18} color={colors.muted} />
+        </Pressable>
         {view.buttons.screenshot ? (
           <Button label="Screenshot" variant="ghost" small onPress={onScreenshot} />
         ) : null}
@@ -108,14 +124,14 @@ export function BrowserChrome({
           <Button label="Take control" variant="ghost" small onPress={onTakeOver} />
         ) : null}
         {view.buttons.resume ? (
-          <Button label="Resume agent" variant="ghost" small onPress={onResume} />
+          <Button label="Let helper continue" variant="ghost" small onPress={onResume} />
         ) : null}
         {upload ? (
           <Button label={upload.label} variant="ghost" small disabled={upload.disabled} onPress={upload.onPress} />
         ) : null}
       </View>
 
-      {view.banner ? (
+      {view.banner && !(view.generation === undefined && view.banner.text === 'No page is open.') ? (
         <View
           style={[
             styles.banner,
@@ -172,7 +188,7 @@ export function BrowserChrome({
 
       {view.actions.length ? (
         <>
-          <SectionLabel>Agent actions</SectionLabel>
+          <SectionLabel>Helper actions</SectionLabel>
           {view.actions.map((action) => (
             <View key={action.id} style={styles.row}>
               <Text style={{ flex: 1, fontSize: 12, color: colors.text2 }}>

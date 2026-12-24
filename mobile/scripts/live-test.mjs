@@ -147,7 +147,7 @@ try {
   await shot('01-settings-configured');
 
   // --- real chat reply
-  await page.getByRole('tab').filter({ hasText: 'Chats' }).first().click();
+  await page.getByRole('tab').filter({ hasText: 'Home' }).first().click();
   await page.waitForTimeout(500);
   await page.getByLabel('Open Fashion Helper').click();
   await page.waitForTimeout(500);
