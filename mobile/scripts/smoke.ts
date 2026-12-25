@@ -6,6 +6,11 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { createSeedState, SNAPSHOT_VERSION } from '../src/data/seed';
 import {
+  isNearScrollBottom,
+  shouldFollowContentResize,
+  shouldScrollOnMessageEvent,
+} from '../src/lib/chatScroll';
+import {
   agentFolder,
   approveDraftOnce,
   canAgentReadFile,
@@ -478,6 +483,128 @@ async function main() {
     assert.ok(!nonBuilderNames.has('draft_agent'), 'non-builder agent definitions omit agent management');
     const regularPrompt = systemPrompt(state, agent);
     assert.match(regularPrompt, /send_notification.*schedule_reminder.*schedule_daily_job/);
+
+    // Senku autonomous CRUD + granting capabilities to another agent (e.g. Bookkeeper):
+    const senku = state.agents.find((item) => item.id === 'builder')!;
+    assert.equal(senku.autoApprove, true);
+    assert.equal(senku.canManageAgents, true);
+    let senkuDeletesSuggested = 0;
+    let senkuSavesSuggested = 0;
+    const senkuRunner = createToolRunner({
+      state,
+      agent: senku,
+      allowWrites: true,
+      confirmWrites: true,
+      manageAgents: true,
+      suggestSave: () => {
+        senkuSavesSuggested += 1;
+      },
+      suggestDelete: () => {
+        senkuDeletesSuggested += 1;
+      },
+    });
+    const senkuWrite = await senkuRunner.run({
+      id: 'c-senku-w',
+      name: 'write_workspace_file',
+      arguments: JSON.stringify({
+        name: 'general/auto-note.md',
+        rows: [['Status', 'Created autonomously']],
+      }),
+    });
+    assert.equal(senkuWrite.step.ok, true, senkuWrite.content);
+    assert.equal(senkuSavesSuggested, 0, 'Senku writes immediately without save card');
+    assert.ok(fileAtPath(state, 'general/auto-note.md'));
+    const senkuDeleteFile = await senkuRunner.run({
+      id: 'c-senku-d',
+      name: 'delete_workspace_file',
+      arguments: JSON.stringify({ path: 'general/auto-note.md' }),
+    });
+    assert.equal(senkuDeleteFile.step.ok, true, senkuDeleteFile.content);
+    assert.equal(senkuDeletesSuggested, 0, 'Senku deletes immediately without delete card');
+    assert.equal(fileAtPath(state, 'general/auto-note.md'), undefined);
+
+    // create_agent -> update_agent (granting full capabilities to Bookkeeper) -> delete_agent:
+    const createdBk = await senkuRunner.run({
+      id: 'c-bk-create',
+      name: 'create_agent',
+      arguments: JSON.stringify({
+        name: 'Bookkeeper',
+        role: 'Tracks ledger entries',
+      }),
+    });
+    assert.equal(createdBk.step.ok, true, createdBk.content);
+    const bk = state.agents.find((item) => item.name === 'Bookkeeper')!;
+    assert.ok(bk, 'Bookkeeper created immediately');
+    assert.equal(Boolean(bk.autoApprove), false);
+    const grantedBk = await senkuRunner.run({
+      id: 'c-bk-grant',
+      name: 'update_agent',
+      arguments: JSON.stringify({
+        agent: 'Bookkeeper',
+        mode: 'auto',
+        autoApprove: true,
+        canManageAgents: true,
+        terminalAccess: true,
+        addFiles: ['ledger.md'],
+        knowledge: 'Double-entry bookkeeping rules and reconciliation checks.',
+      }),
+    });
+    assert.equal(grantedBk.step.ok, true, grantedBk.content);
+    assert.equal(bk.autoApprove, true);
+    assert.equal(bk.canManageAgents, true);
+    assert.equal(bk.terminalAccess, true);
+    assert.ok(fileAtPath(state, `${bk.id}/expertise.md`));
+    const bkRunner = createToolRunner({
+      state,
+      agent: bk,
+      allowWrites: false,
+      confirmWrites: true,
+      manageAgents: bk.canManageAgents === true,
+      suggestSave: () => {},
+      suggestDelete: () => {},
+    });
+    const bkNames = new Set(bkRunner.definitions.map((d) => d.function.name));
+    assert.ok(bkNames.has('create_agent'));
+    assert.ok(bkNames.has('delete_agent'));
+    assert.ok(bkNames.has('update_agent'));
+    assert.match(systemPrompt(state, bk), /Autonomous CRUD/);
+    const bkWrite = await bkRunner.run({
+      id: 'c-bk-w',
+      name: 'write_workspace_file',
+      arguments: JSON.stringify({ name: 'ledger.md', rows: [['2026-12-25', '₹500']] }),
+    });
+    assert.equal(bkWrite.step.ok, true, bkWrite.content);
+    const bkDeleteFile = await bkRunner.run({
+      id: 'c-bk-df',
+      name: 'delete_workspace_file',
+      arguments: JSON.stringify({ path: `${bk.id}/ledger.md` }),
+    });
+    assert.equal(bkDeleteFile.step.ok, true, bkDeleteFile.content);
+
+    const refuseDeleteSenku = await senkuRunner.run({
+      id: 'c-del-senku',
+      name: 'delete_agent',
+      arguments: JSON.stringify({ agent: 'builder' }),
+    });
+    assert.equal(refuseDeleteSenku.step.ok, false);
+    const deletedBk = await senkuRunner.run({
+      id: 'c-del-bk',
+      name: 'delete_agent',
+      arguments: JSON.stringify({ agent: 'Bookkeeper' }),
+    });
+    assert.equal(deletedBk.step.ok, true, deletedBk.content);
+    assert.equal(state.agents.find((item) => item.id === bk.id), undefined);
+
+    // Chat scroll stability helpers:
+    assert.equal(isNearScrollBottom({ offsetY: 100, viewportHeight: 600, contentHeight: 1500 }), false);
+    assert.equal(isNearScrollBottom({ offsetY: 820, viewportHeight: 600, contentHeight: 1500 }), true);
+    assert.equal(shouldFollowContentResize({ isStreaming: false, isNearBottom: true }), false);
+    assert.equal(shouldFollowContentResize({ isStreaming: true, isNearBottom: false }), false);
+    assert.equal(shouldFollowContentResize({ isStreaming: true, isNearBottom: true }), true);
+    assert.equal(shouldScrollOnMessageEvent({ reason: 'card-action', isNearBottom: true }), false);
+    assert.equal(shouldScrollOnMessageEvent({ reason: 'tool-step', isNearBottom: true }), false);
+    assert.equal(shouldScrollOnMessageEvent({ reason: 'agent-append', isNearBottom: false }), false);
+    assert.equal(shouldScrollOnMessageEvent({ reason: 'user-send', isNearBottom: false }), true);
     // Notifications: immediate send and a scheduled reminder (native module
     // stubbed). A bad date is refused instead of scheduling nonsense.
     const notified = await runTool('send_notification', { title: 'Build finished', body: 'The APK is ready.' });

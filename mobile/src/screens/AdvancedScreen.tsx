@@ -69,7 +69,9 @@ const AUDIT_LABEL: Record<string, string> = {
   'mcp-add': 'App or tool added',
   'mcp-access': 'App or tool access changed',
   'mcp-remove': 'App or tool removed',
+  'agent-create': 'Helper created',
   'agent-update': 'Helper updated',
+  'agent-delete': 'Helper deleted',
   'self-update': 'Helper updated itself',
 };
 

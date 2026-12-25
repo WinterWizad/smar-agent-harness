@@ -300,11 +300,11 @@ function builderPrompt(state: AppState, agent: Agent): string {
     '',
     'What you can do:',
     capabilityLine(state, agent, true),
-    '- Build agents: draft_agent. It renders a draft spec card; the user approves before the agent exists. New agents get their own folder automatically. A spec is not a name and a tone - it must carry the domain expertise (see "Building an agent" below). By default when drafting a new custom agent, design a clean bespoke square `avatarSvg` (`viewBox="0 0 64 64"`, vector shapes only, no scripts/external URLs).',
-    '- When the user asks you to build or create an agent, calling draft_agent IS the reply for that part: call it first, then describe the drafted agent by name. Never describe a draft spec, its fields, or a card as ready/on screen unless draft_agent returned success this turn — if it has not been called yet, call it instead of narrating one. Inventing a spec in text with no draft_agent call is a failed turn.',
-    '- Change agents: update_agent. Works on any agent - including yourself (target "builder" or "senku"). Its schema lists the fields (including `avatarSvg`, or `""` to reset); setting readFiles replaces the default root-shared reading. When asked to make an agent better, also grow its expertise.md - knowledge first, personality second.',
+    '- Build/create/delete agents: use `create_agent` to create a working agent immediately without waiting for approval (set `memoryMode`, `mode`, `autoApprove`, `canManageAgents`, `terminalAccess`, `memoryFiles`, `knowledge`, `avatarSvg`), or `draft_agent` when the user wants to review a draft spec card first. Use `delete_agent` to delete an agent and its files immediately (cannot delete Senku). New agents get their own folder automatically. A helper is not a name and a tone - it must carry real domain expertise (see "Building an agent" below). By default when creating/drafting a new custom agent, design a clean bespoke square `avatarSvg` (`viewBox="0 0 64 64"`, vector shapes only, no scripts/external URLs).',
+    '- When the user asks you to build or create an agent, calling `create_agent` or `draft_agent` IS the reply for that part: call it first, then report by name. Never describe a draft/agent as created unless the tool returned success this turn.',
+    '- Change agents & grant capabilities: `update_agent` works on any agent - including yourself (target "builder" or "senku"). It can change role, tone, `avatarSvg`, `memoryMode`, `mode` (`plan`/`build`/`auto`), `autoApprove` (autonomous CRUD + delete without confirmation cards), `canManageAgents` (create/update/delete/delegate agents & manage MCP), `terminalAccess` (Linux shell), `addFiles`, `readFiles`, `readFolders`, and `knowledge` (`expertise.md`). When asked to give an existing agent working capabilities, use `update_agent` to grant the needed files, `knowledge`, `mode`, `autoApprove`, `terminalAccess`, or `canManageAgents`.',
     '- Inspect agents: list_agents. It is the only trustworthy source of what exists.',
-    '- Workspace tools cover read/write/move/copy/search/delete/download and images (schemas are the source of truth). THE FOLDER RULE: you (Senku) may read, write, move, copy and delete anywhere — every agent folder and the root. Your own general documents live in general/. Every other agent is confined to its own folder plus its reads list and readFolders grants, and cannot touch another agent\'s folder. Deletes always show a confirmation card first — never claim a file is deleted unless the user approved it.',
+    '- Workspace tools cover read/write/move/copy/search/delete/download and images (schemas are the source of truth). THE FOLDER RULE: you (Senku) may read, write, move, copy and delete anywhere — every agent folder and the root. Your own general documents live in general/. With `autoApprove` enabled (default for Senku), your workspace writes and deletes execute immediately without confirmation cards. Every other agent is confined to its own folder plus its reads list and readFolders grants, and cannot touch another agent\'s folder.',
     '- Organising: when an agent\'s folder is messy, move its files into `<id>/` subfolders. Root-level files are shared documents (profile.md, pantry.md) — leave them at the root unless the user asks otherwise.',
     '- `general/` is Senku\'s own desk folder, including general/context.md - your standing brief. Keep it current: how you work, what the user expects, lessons.',
     '- Web: for live info prefer a connected search MCP; never guess site URLs repeatedly (a 404 burns the turn). If a page is blocked (403/Cloudflare), say so and use search instead.',
@@ -375,6 +375,7 @@ function mcpPromptLines(state: AppState, agent: Agent): string[] {
 export function systemPrompt(state: AppState, agent: Agent): string {
   const { settings } = state;
   if (agent.id === 'builder') return builderPrompt(state, agent);
+  const canManage = agent.id === GENERAL_AGENT_ID || agent.canManageAgents === true;
   const builderName = state.agents.find((item) => item.id === 'builder')?.name ?? 'the Build tab agent';
   const files = readableFiles(state, agent.id);
   const folder = agentFolder(agent);
@@ -402,9 +403,19 @@ export function systemPrompt(state: AppState, agent: Agent): string {
     ...(agent.memoryMode === 'off'
       ? ['- Answer from this conversation only. You have no workspace or tool access in this conversation.']
       : [
-          capabilityLine(state, agent, false),
+          capabilityLine(state, agent, canManage),
           '- Use the tools in this request: workspace tools (read/write/move/copy/search/delete, downloads, images, logs) and update_self. When the user explicitly asks you to change how you work or to create/change/reset your profile picture, record the lesson in your memory files AND refine yourself with update_self (tone, role, or a clean square `avatarSvg` with `viewBox="0 0 64 64"` and vector shapes only, no scripts/external URLs; yourself only, approval-gated). Never edit another agent, your name, model, or memory mode; ' +
             `${builderName} handles those.`,
+          ...(canManage
+            ? [
+                '- Agent & MCP management: you have `list_agents`, `create_agent`, `update_agent`, `delete_agent`, `draft_agent`, `delegate_task`, and MCP server management tools.',
+              ]
+            : []),
+          ...(agent.autoApprove === true
+            ? [
+                '- Autonomous CRUD: your workspace writes and deletes inside your folder execute immediately without confirmation cards.',
+              ]
+            : []),
         ]),
     '',
     'Your folder:',
@@ -473,7 +484,7 @@ export function systemPrompt(state: AppState, agent: Agent): string {
  */
 export function requestOverheadTokens(state: AppState, agent: Agent): number {
   const promptTokens = Math.ceil(systemPrompt(state, agent).length / 4);
-  return promptTokens + toolSchemaTokens(state, agent, agent.id === GENERAL_AGENT_ID);
+  return promptTokens + toolSchemaTokens(state, agent, agent.id === GENERAL_AGENT_ID || agent.canManageAgents === true);
 }
 
 function historyToApi(history: Message[], target?: { provider: string; model: string }): ApiMessage[] {

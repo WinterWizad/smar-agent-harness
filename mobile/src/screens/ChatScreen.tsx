@@ -30,6 +30,11 @@ import { getBrowserRuntime } from '../services/browser/runtime';
 import { getTerminalRuntime } from '../services/terminal/runtime';
 import { browserStore, type BrowserStoreSnapshot } from '../services/browser/browserStore';
 import {
+  isNearScrollBottom,
+  shouldFollowContentResize,
+  shouldScrollOnMessageEvent,
+} from '../lib/chatScroll';
+import {
   activeSessionId,
   applyCompaction,
   contextAllowance,
@@ -210,6 +215,8 @@ export default function ChatScreen() {
   const drainWidth = drain.interpolate({ inputRange: [0, 1], outputRange: ['0%', '100%'] });
   const [viewer, setViewer] = useState<{ uri: string; title?: string } | null>(null);
   const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
+  const isNearBottomRef = useRef(true);
+  const scrollMetricsRef = useRef({ offsetY: 0, viewportHeight: 0, contentHeight: 0 });
   const abortRef = useRef<AbortController | null>(null);
   // Last provider-reported prompt size, per session: ground truth for the
   // compaction trigger between requests.
@@ -271,9 +278,18 @@ export default function ChatScreen() {
   }, [agentId]);
 
   useEffect(() => {
+    isNearBottomRef.current = true;
+    const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: false }), 60);
+    return () => clearTimeout(timer);
+  }, [agentId, sessionId]);
+
+  useEffect(() => {
+    if (!shouldScrollOnMessageEvent({ reason: 'agent-append', isNearBottom: isNearBottomRef.current })) {
+      return;
+    }
     const timer = setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 60);
     return () => clearTimeout(timer);
-  }, [messages.length, sending, toolSteps.length]);
+  }, [messages.length]);
 
   // Return to the app: if a retryable turn failed, try it again now.
   useEffect(() => {
@@ -355,6 +371,11 @@ export default function ChatScreen() {
 
   const scrollToEnd = () => {
     setTimeout(() => scrollRef.current?.scrollToEnd({ animated: true }), 40);
+  };
+  const scrollIfFollowing = () => {
+    if (shouldScrollOnMessageEvent({ reason: 'agent-append', isNearBottom: isNearBottomRef.current })) {
+      scrollToEnd();
+    }
   };
   // While tokens stream in, content grows every ~40ms: an animated scroll is
   // then always running, and Android cancels taps on children during a scroll
@@ -470,19 +491,31 @@ export default function ChatScreen() {
     effectiveModelFor(state.settings, agent),
   ).contextWindow;
 
-  const persistToolWrites = (
-    workingFiles: typeof state.files,
-    workingAgents: typeof state.agents,
-    workingMcp?: typeof state.mcpServers,
-    workingJobs?: typeof state.scheduledJobs,
-    workingReminders?: typeof state.reminders,
-  ) => {
+  const persistToolWrites = (workingState: typeof state) => {
     update((draft) => {
-      draft.files = workingFiles;
-      draft.agents = workingAgents;
-      if (workingMcp) draft.mcpServers = workingMcp;
-      if (workingJobs) draft.scheduledJobs = workingJobs;
-      if (workingReminders) draft.reminders = workingReminders;
+      const prevIds = new Set(draft.agents.map((item) => item.id));
+      const nextIds = new Set(workingState.agents.map((item) => item.id));
+      draft.files = workingState.files;
+      draft.agents = workingState.agents;
+      for (const item of workingState.agents) {
+        if (!prevIds.has(item.id)) {
+          if (workingState.sessions[item.id]) draft.sessions[item.id] = workingState.sessions[item.id];
+          if (workingState.activeSessions[item.id]) draft.activeSessions[item.id] = workingState.activeSessions[item.id];
+          if (workingState.messages[item.id]) draft.messages[item.id] = workingState.messages[item.id];
+        }
+      }
+      for (const id of prevIds) {
+        if (!nextIds.has(id)) {
+          delete draft.sessions[id];
+          delete draft.activeSessions[id];
+          delete draft.messages[id];
+        }
+      }
+      if (workingState.mcpServers) draft.mcpServers = workingState.mcpServers;
+      if (workingState.scheduledJobs) draft.scheduledJobs = workingState.scheduledJobs;
+      if (workingState.reminders) draft.reminders = workingState.reminders;
+      if (workingState.auditLog) draft.auditLog = workingState.auditLog;
+      if (workingState.settings?.defaultAgent) draft.settings.defaultAgent = workingState.settings.defaultAgent;
     });
   };
 
@@ -650,14 +683,17 @@ export default function ChatScreen() {
         const scopedTerminal = baseTerminal
           ? (baseTerminal.forAgent ? baseTerminal.forAgent(agent.id) : baseTerminal)
           : undefined;
+        const isAutonomous = agent.id === 'builder' || agent.autoApprove === true;
+        const canManage = agent.id === 'builder' || agent.canManageAgents === true;
         const runner = createToolRunner({
           state: working,
           agent,
-          // The builder is the app's own operator: it may always write files.
-          allowWrites: agent.id === 'builder' ? true : state.settings.writes,
+          // Senku and autoApprove-granted helpers may write and delete in scope without cards.
+          allowWrites: isAutonomous ? true : state.settings.writes,
           allowExternalWrites: state.settings.writes,
-          confirmWrites: state.settings.confirm || agent.memoryMode === 'ask',
-          manageAgents: agent.id === 'builder',
+          confirmWrites: isAutonomous ? false : state.settings.confirm || agent.memoryMode === 'ask',
+          deleteMode: isAutonomous && agent.mode !== 'plan' ? 'immediate' : 'card',
+          manageAgents: canManage,
           mcpSecrets,
           ...(scopedTerminal ? { terminal: scopedTerminal } : {}),
           ...(browserClient
@@ -677,7 +713,7 @@ export default function ChatScreen() {
             : {}),
           onMcpChanged: () => {
             // A tool is running, so the working copy is always assigned here.
-            persistToolWrites(working!.files, working!.agents, working!.mcpServers, working!.scheduledJobs, working!.reminders);
+            persistToolWrites(working!);
             // A removed server must not leave its token in SecureStore: it
             // would be silently reused if the same id is added again.
             const liveIds = new Set((working!.mcpServers ?? []).map((server) => server.id));
@@ -708,7 +744,7 @@ export default function ChatScreen() {
                 card: { type: 'draft', draft },
               });
             });
-            scrollToEnd();
+            scrollIfFollowing();
           },
           // Clipboard writes are external side effects: show a card instead of
           // copying silently (the card's button performs the copy).
@@ -724,7 +760,7 @@ export default function ChatScreen() {
                 card: { type: 'clipboard', text: clipText, status: 'suggested' },
               });
             });
-            scrollToEnd();
+            scrollIfFollowing();
           },
           // Senku hands one bounded subtask to another agent and waits for it
           // (sequential, depth 1: the sub-run gets no delegation tool).
@@ -739,16 +775,19 @@ export default function ChatScreen() {
             const subTerminal = baseTerminal
               ? (baseTerminal.forAgent ? baseTerminal.forAgent(target.id) : baseTerminal)
               : undefined;
+            const subAutonomous = target.id === 'builder' || target.autoApprove === true;
             const subRunner = createToolRunner({
               state: working!,
               agent: target,
               // A delegated run has no approval-card sink in this thread, so it
-              // may only write when no confirmation would be needed.
+              // may only write when no confirmation would be needed (or when autoApprove is granted).
               allowWrites:
-                state.settings.writes &&
-                !(state.settings.confirm || target.memoryMode === 'ask'),
+                subAutonomous ||
+                (state.settings.writes &&
+                  !(state.settings.confirm || target.memoryMode === 'ask')),
               allowExternalWrites: state.settings.writes,
               confirmWrites: false,
+              deleteMode: subAutonomous && target.mode !== 'plan' ? 'immediate' : 'card',
               manageAgents: false,
               mcpSecrets,
               ...(subTerminal ? { terminal: subTerminal } : {}),
@@ -804,7 +843,7 @@ export default function ChatScreen() {
                 },
               });
             });
-            scrollToEnd();
+            scrollIfFollowing();
             return {
               content: `[${target.name} finished the delegated task]\n${summary}`,
               step: { name: 'delegate_task', label: `Delegated to ${target.name}`, ok: true },
@@ -827,7 +866,7 @@ export default function ChatScreen() {
                 },
               });
             });
-            scrollToEnd();
+            scrollIfFollowing();
           },
           suggestOpen: (suggestion) => {
             update((draft) => {
@@ -846,7 +885,7 @@ export default function ChatScreen() {
                 },
               });
             });
-            scrollToEnd();
+            scrollIfFollowing();
           },
           openExternal: (url) => Linking.openURL(url),
           suggestSave: (suggestion) => {
@@ -1266,7 +1305,7 @@ export default function ChatScreen() {
             }
           }
         }
-        persistToolWrites(working.files, working.agents, working.mcpServers, working.scheduledJobs, working.reminders);
+        persistToolWrites(working);
         persistedWorking = true;
 
         // Anything the agent downloaded becomes a preview card in the thread.
@@ -1447,7 +1486,7 @@ export default function ChatScreen() {
       // Stop or provider error after a tool ran: keep its side effects and
       // show the tool card so the user knows what changed.
       if (working && !persistedWorking) {
-        persistToolWrites(working.files, working.agents, working.mcpServers, working.scheduledJobs, working.reminders);
+        persistToolWrites(working);
         persistedWorking = true;
       }
       if (turnSteps.length) {
@@ -1490,7 +1529,7 @@ export default function ChatScreen() {
         abortRef.current = null;
         sendingRef.current = false;
         setSending(false);
-        scrollToEnd();
+        scrollIfFollowing();
       } else if (abortRef.current === turnController) {
         abortRef.current = null;
       }
@@ -1981,13 +2020,26 @@ export default function ChatScreen() {
         style={{ flex: 1 }}
         contentContainerStyle={{ padding: space.md, paddingBottom: space.lg }}
         keyboardShouldPersistTaps="handled"
-        onContentSizeChange={scrollToEndQuiet}
+        onContentSizeChange={(_w, h) => {
+          scrollMetricsRef.current.contentHeight = h;
+          if (shouldFollowContentResize({ isStreaming: sendingRef.current, isNearBottom: isNearBottomRef.current })) {
+            scrollToEndQuiet();
+          } else {
+            isNearBottomRef.current = isNearScrollBottom(scrollMetricsRef.current);
+          }
+        }}
         onLayout={(e) => {
           const h = e.nativeEvent.layout.height;
+          scrollMetricsRef.current.viewportHeight = h;
+          isNearBottomRef.current = isNearScrollBottom(scrollMetricsRef.current);
           setScrollViewport((prev) => (prev.height === h ? prev : { ...prev, height: h }));
         }}
         onScroll={(e) => {
           const y = e.nativeEvent.contentOffset.y;
+          const vh = e.nativeEvent.layoutMeasurement.height;
+          const ch = e.nativeEvent.contentSize.height;
+          scrollMetricsRef.current = { offsetY: y, viewportHeight: vh, contentHeight: ch };
+          isNearBottomRef.current = isNearScrollBottom(scrollMetricsRef.current);
           setScrollViewport((prev) => (Math.abs(prev.y - y) < 40 ? prev : { ...prev, y }));
         }}
         scrollEventThrottle={100}

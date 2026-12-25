@@ -111,6 +111,9 @@ export function normalize(state: AppState): AppState {
           }
         : {}),
       memoryMode: agent.id === 'builder' ? 'workspace' : agent.memoryMode ?? 'workspace',
+      mode: agent.id === 'builder' ? (agent.mode ?? 'auto') : agent.mode,
+      autoApprove: agent.id === 'builder' ? (agent.autoApprove ?? true) : agent.autoApprove,
+      canManageAgents: agent.id === 'builder' ? (agent.canManageAgents ?? true) : agent.canManageAgents,
       terminalAccess: agent.terminalAccess ?? defaultTerminalAccess(agent.id),
       avatarSvg: normalizeAvatarSvg(agent.avatarSvg),
       memory: agent.memory ?? 0,

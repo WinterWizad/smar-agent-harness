@@ -34,6 +34,8 @@ import {
   agentFolder,
   canAgentReadFile,
   cloneFileForCopy,
+  createAgentFromDraft,
+  deleteAgent,
   ensureFile,
   fileAtPath,
   fileById,
@@ -580,7 +582,26 @@ const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
             type: 'string',
             enum: ['plan', 'build', 'auto'],
             description:
-              'Working mode enforced by the runner: plan = inspect only; build = normal rules; auto = act without per-save approval (deletes still confirm).',
+              'Working mode enforced by the runner: plan = inspect only; build = normal rules; auto = act without per-save approval (deletes still confirm unless autoApprove is true).',
+          },
+          autoApprove: {
+            type: 'boolean',
+            description:
+              'When true, this agent can create, update, and delete files in its scope without confirmation cards, even if global confirmation is on.',
+          },
+          canManageAgents: {
+            type: 'boolean',
+            description:
+              'When true, this agent can list, create, update, delete, and delegate to other agents and manage MCP servers.',
+          },
+          terminalAccess: {
+            type: 'boolean',
+            description: 'When true, grants Linux terminal (shell) tool access to this agent.',
+          },
+          knowledge: {
+            type: 'string',
+            description:
+              'Expert domain knowledge to save into this agent expertise.md file (loaded every turn).',
           },
           model: {
             type: 'string',
@@ -603,6 +624,88 @@ const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
               'Top-level folder names this agent may READ in full, e.g. ["photos"]. Replaces the current folder grants; send an empty array to clear them. Read-only: this never allows writes outside the agent folder.',
             items: { type: 'string' },
           },
+        },
+        required: ['agent'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'create_agent',
+      description:
+        'Create a new working agent immediately without waiting for a draft approval card. Use this when creating an agent directly or giving it full working capabilities.',
+      parameters: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: '2-4 words' },
+          role: { type: 'string', description: 'One short sentence fragment' },
+          tone: { type: 'string', description: '2-4 words' },
+          memoryMode: {
+            type: 'string',
+            enum: ['workspace', 'ask', 'off'],
+            description: 'Default workspace',
+          },
+          mode: {
+            type: 'string',
+            enum: ['plan', 'build', 'auto'],
+            description: 'Default build; use auto for autonomous work',
+          },
+          autoApprove: {
+            type: 'boolean',
+            description: 'Allow workspace CRUD and deletes without confirmation cards',
+          },
+          canManageAgents: {
+            type: 'boolean',
+            description: 'Allow managing/delegating to other agents',
+          },
+          terminalAccess: {
+            type: 'boolean',
+            description: 'Grant Linux shell tool access',
+          },
+          tools: {
+            type: 'array',
+            items: { type: 'string', enum: ['Workspace memory', 'Photo input'] },
+          },
+          memoryFiles: {
+            type: 'array',
+            description: '1-6 *.md file names inside the new agent folder',
+            items: { type: 'string' },
+          },
+          readFiles: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+          readFolders: {
+            type: 'array',
+            items: { type: 'string' },
+          },
+          knowledge: {
+            type: 'string',
+            description: '8-20 dense lines of domain expertise saved as expertise.md',
+          },
+          avatarSvg: {
+            type: 'string',
+            description:
+              'Optional square SVG avatar (<svg viewBox="0 0 64 64">...</svg>, vector shapes only, <= 12 KB).',
+          },
+        },
+        required: ['name', 'role'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_agent',
+      description:
+        'Delete an existing agent and its owned workspace files/sessions immediately. Cannot delete Senku (builder).',
+      parameters: {
+        type: 'object',
+        properties: {
+          agent: { type: 'string', description: 'Agent id or exact name from list_agents' },
         },
         required: ['agent'],
         additionalProperties: false,
@@ -1395,7 +1498,7 @@ export function createToolRunner(params: {
     agent,
     suggestSave,
     suggestDelete,
-    deleteMode,
+    deleteMode: callerDeleteMode,
     manageAgents,
     proposeAgent,
     mcpSecrets,
@@ -1412,11 +1515,12 @@ export function createToolRunner(params: {
     confirmPrivateOrigin,
   } = params;
   const mode = agent.mode ?? 'build';
-  // Enforced here, not in the prompt: AUTO skips per-save approval but never
-  // overrides the user's master write switch (deletes still confirm, folder
-  // confinement is unchanged); PLAN only inspects.
-  const allowWrites = params.allowWrites;
-  const confirmWrites = mode === 'auto' ? false : params.confirmWrites;
+  const isAutonomous = agent.id === GENERAL_AGENT_ID || agent.autoApprove === true;
+  const deleteMode =
+    callerDeleteMode ?? (isAutonomous && mode !== 'plan' ? 'immediate' : 'card');
+  // Enforced here, not in the prompt: AUTO/autoApprove skips per-save approval.
+  const allowWrites = isAutonomous ? true : params.allowWrites;
+  const confirmWrites = mode === 'auto' || isAutonomous ? false : params.confirmWrites;
   const allowExternalWrites = params.allowExternalWrites ?? allowWrites;
   const mcpServers: McpServerConfig[] = state.mcpServers ?? (state.mcpServers = []);
   const seenCalls = new Map<string, number>();
@@ -2622,7 +2726,7 @@ export function createToolRunner(params: {
               : `${item.reads
                   ? `loads ${item.reads.length} file(s) by name`
                   : 'loads shared root files (default)'}; folders: ${(item.readFolders ?? []).join(', ') || 'none'}`;
-          return `${item.id} — ${item.name}; role: ${item.role}; tone: ${item.tone ?? 'none'}; memory: ${item.memoryMode}; model: ${item.model || 'default'}; ${readsInfo}; files: ${files || 'none'}`;
+          return `${item.id} — ${item.name}; role: ${item.role}; tone: ${item.tone ?? 'none'}; memory: ${item.memoryMode}; mode: ${item.mode ?? 'build'}; autoApprove: ${Boolean(item.autoApprove)}; canManageAgents: ${Boolean(item.canManageAgents)}; terminalAccess: ${Boolean(item.terminalAccess)}; model: ${item.model || 'default'}; ${readsInfo}; files: ${files || 'none'}`;
         });
         return {
           content: lines.join('\n'),
@@ -2673,6 +2777,24 @@ export function createToolRunner(params: {
         if (['plan', 'build', 'auto'].includes(String(args.mode))) {
           target.mode = args.mode as Agent['mode'];
           changes.push(`mode: ${target.mode}`);
+        }
+        if (typeof args.autoApprove === 'boolean') {
+          target.autoApprove = args.autoApprove;
+          changes.push(`autoApprove: ${target.autoApprove}`);
+        }
+        if (typeof args.canManageAgents === 'boolean') {
+          target.canManageAgents = args.canManageAgents;
+          changes.push(`canManageAgents: ${target.canManageAgents}`);
+        }
+        if (typeof args.terminalAccess === 'boolean') {
+          target.terminalAccess = args.terminalAccess;
+          changes.push(`terminalAccess: ${target.terminalAccess}`);
+        }
+        if (typeof args.knowledge === 'string' && args.knowledge.trim()) {
+          const expertise = ensureFile(state, 'expertise.md', target);
+          expertise.notes = args.knowledge.trim().slice(0, 4000);
+          expertise.updatedAt = Date.now();
+          changes.push('updated expertise.md');
         }
         if (typeof args.model === 'string') {
           const model = args.model.trim();
@@ -2746,6 +2868,125 @@ export function createToolRunner(params: {
         return {
           content: `Updated ${target.name}: ${changes.join('; ')}.`,
           step: { name: call.name, label: `Updated ${target.name}`, ok: true },
+        };
+      }
+
+      if (call.name === 'create_agent' && manageAgents) {
+        const name = String(args.name ?? '').trim().slice(0, 40) || 'New helper';
+        const role = String(args.role ?? 'Personal assistant').trim().slice(0, 120);
+        const tone = String(args.tone ?? 'Direct and concrete').trim().slice(0, 60);
+        const avatarRes = parseAvatarSvgArg(args.avatarSvg, false);
+        if (!avatarRes.ok) {
+          return {
+            content: JSON.stringify({ ok: false, error: avatarRes.error }),
+            step: { name: call.name, label: 'Invalid avatarSvg', ok: false },
+          };
+        }
+        const memoryFiles = Array.isArray(args.memoryFiles)
+          ? args.memoryFiles
+              .map((file: unknown) => String(file).trim())
+              .filter((file: string) => /^[\w ./-]+\.md$/i.test(file))
+              .slice(0, 6)
+          : [];
+        const tools = Array.isArray(args.tools)
+          ? args.tools
+              .map((tool: unknown) => String(tool))
+              .filter((tool: string) => ['Workspace memory', 'Photo input'].includes(tool))
+          : ['Workspace memory'];
+        const memoryMode = ['workspace', 'ask', 'off'].includes(String(args.memoryMode))
+          ? (args.memoryMode as MemoryMode)
+          : 'workspace';
+        const access =
+          memoryMode === 'off'
+            ? 'No workspace access'
+            : memoryMode === 'ask'
+              ? 'Reads workspace · asks before saving'
+              : 'Reads workspace · writes on request';
+        const created = createAgentFromDraft(state, {
+          id: uid('draft'),
+          name,
+          role,
+          tone,
+          access,
+          tools,
+          memoryFiles: memoryFiles.length ? memoryFiles : ['notes.md'],
+          knowledge:
+            typeof args.knowledge === 'string' && args.knowledge.trim()
+              ? args.knowledge.trim().slice(0, 4000)
+              : undefined,
+          description: role,
+          status: 'approved',
+          createdAt: Date.now(),
+          ...(avatarRes.value ? { avatarSvg: avatarRes.value } : {}),
+        });
+        created.memoryMode = memoryMode;
+        if (['plan', 'build', 'auto'].includes(String(args.mode))) {
+          created.mode = args.mode as Agent['mode'];
+        }
+        if (typeof args.autoApprove === 'boolean') created.autoApprove = args.autoApprove;
+        if (typeof args.canManageAgents === 'boolean') created.canManageAgents = args.canManageAgents;
+        if (typeof args.terminalAccess === 'boolean') created.terminalAccess = args.terminalAccess;
+        if (Array.isArray(args.readFiles)) {
+          const wanted = new Set(args.readFiles.map((n: unknown) => String(n).trim().toLowerCase()));
+          created.reads = state.files
+            .filter(
+              (file) =>
+                file.agent !== created.id &&
+                (wanted.has(file.name.toLowerCase()) || wanted.has(filePath(file).toLowerCase())),
+            )
+            .map((file) => file.id);
+        }
+        if (Array.isArray(args.readFolders)) {
+          created.readFolders = [
+            ...new Set(
+              (args.readFolders as unknown[])
+                .map((n: unknown) => String(n).trim().toLowerCase().replace(/^\/+|\/+$/g, '').split('/')[0])
+                .filter(Boolean),
+            ),
+          ].slice(0, 8);
+        }
+        pushAudit(state, agent, 'agent-create', `Created ${created.name} (${created.id})`);
+        return {
+          content: `Created ${created.name} (id: ${created.id}, folder: ${agentFolder(created)}/, memoryMode: ${created.memoryMode}, mode: ${created.mode ?? 'build'}, autoApprove: ${Boolean(created.autoApprove)}, canManageAgents: ${Boolean(created.canManageAgents)}, terminalAccess: ${Boolean(created.terminalAccess)}).`,
+          step: { name: call.name, label: `Created ${created.name}`, ok: true },
+        };
+      }
+
+      if (call.name === 'delete_agent' && manageAgents) {
+        const key = String(args.agent ?? '').trim().toLowerCase();
+        const target = state.agents.find(
+          (item) => item.id.toLowerCase() === key || item.name.toLowerCase() === key,
+        );
+        if (!target) {
+          return {
+            content: `No agent matching "${args.agent}". Use list_agents for ids.`,
+            step: { name: call.name, label: 'Agent not found', ok: false },
+          };
+        }
+        if (target.id === GENERAL_AGENT_ID) {
+          return {
+            content: 'Refused: Senku (builder) cannot be deleted.',
+            step: { name: call.name, label: 'Cannot delete Senku', ok: false },
+          };
+        }
+        const folder = agentFolder(target).toLowerCase();
+        state.files
+          .filter((file) => file.agent === target.id || pathTopFolder(filePath(file)).toLowerCase() === folder)
+          .forEach((file) => {
+            if (file.binary && file.uri) {
+              try {
+                const saved = new File(file.uri);
+                if (saved.exists) saved.delete();
+              } catch {
+                // Ignore missing/locked local byte cleanup in headless runs.
+              }
+            }
+          });
+        deleteAgent(state, target.id);
+        pushAudit(state, agent, 'agent-delete', `Deleted ${target.name} (${target.id})`);
+        return {
+          content: `Deleted ${target.name} (${target.id}) and its workspace files.`,
+          step: { name: call.name, label: `Deleted ${target.name}`, ok: true },
         };
       }
 

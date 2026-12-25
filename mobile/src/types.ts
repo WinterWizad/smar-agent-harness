@@ -28,6 +28,17 @@ export interface Agent {
    */
   mode?: 'plan' | 'build' | 'auto';
   /**
+   * When true, the agent may perform workspace CRUD (including deletes)
+   * without confirmation cards and write in its own scope even if global
+   * writes are off. Senku (builder) defaults to true.
+   */
+  autoApprove?: boolean;
+  /**
+   * When true, the agent receives agent-management and MCP-management tools
+   * (create/update/delete/list/delegate agents). Senku (builder) defaults to true.
+   */
+  canManageAgents?: boolean;
+  /**
    * Workspace files this agent loads, beyond the ones it owns. Undefined means
    * the default: every root-level shared file. An explicit array replaces
    * that default — the agent then loads only its owned files, this list,
@@ -354,7 +365,7 @@ export interface AuditEntry {
   at: number;
   actorId: string;
   actorName: string;
-  action: 'mcp-add' | 'mcp-access' | 'mcp-remove' | 'agent-update' | 'self-update';
+  action: 'mcp-add' | 'mcp-access' | 'mcp-remove' | 'agent-create' | 'agent-update' | 'agent-delete' | 'self-update';
   summary: string;
 }
 
