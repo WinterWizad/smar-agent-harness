@@ -1,5 +1,6 @@
 import type { AppState, Card, Message } from '../types';
 import { SNAPSHOT_VERSION } from '../data/seed';
+import { isTempWorkspaceFile } from './actions';
 import { normalizeAvatarSvg } from './avatarSvg';
 import { jobStatus } from './jobs';
 
@@ -211,7 +212,9 @@ export function redactState(state: AppState): AppState {
  */
 export function stripLocalMedia(state: AppState): AppState {
   const copy = JSON.parse(JSON.stringify(state)) as AppState;
-  copy.files = copy.files.map((file) => ({ ...file, uri: undefined }));
+  copy.files = copy.files
+    .filter((file) => !isTempWorkspaceFile(file))
+    .map((file) => ({ ...file, uri: undefined }));
   copy.messages = Object.fromEntries(
     Object.entries(copy.messages).map(([agentId, list]) => [
       agentId,

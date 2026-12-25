@@ -11,6 +11,7 @@ import {
   filePath,
   fileSizeLabel,
   formatRelative,
+  isTempWorkspaceFile,
   normalizePath,
   pathFolder,
   pathTopFolder,
@@ -31,8 +32,9 @@ function formatCleanSize(label: string): string {
   return `${(kb / 1024).toFixed(1)} MB`;
 }
 
-/** Detect machine-generated tool-output or timestamped work files. */
+/** Detect machine-generated temporary tool-output or timestamped work files. */
 function isHelperWorkFile(file: { name: string; path?: string }): boolean {
+  if (isTempWorkspaceFile(file)) return true;
   const path = filePath(file as Parameters<typeof filePath>[0]).toLowerCase();
   const name = file.name.toLowerCase();
   if (path.includes('tool-output') || path.includes('tool_output')) return true;
@@ -225,8 +227,8 @@ export default function WorkspaceScreen() {
             >
               <Text style={{ fontSize: 14, color: colors.text2, flex: 1 }}>
                 {showWorkFiles
-                  ? `Hide ${workFiles.length} helper work file${workFiles.length === 1 ? '' : 's'}`
-                  : `Show ${workFiles.length} helper work file${workFiles.length === 1 ? '' : 's'}`}
+                  ? `Hide ${workFiles.length} temp tool log${workFiles.length === 1 ? '' : 's'} (auto-clears in 24h)`
+                  : `Show ${workFiles.length} temp tool log${workFiles.length === 1 ? '' : 's'} (auto-clears in 24h)`}
               </Text>
               <Ionicons
                 name={showWorkFiles ? 'chevron-up' : 'chevron-down'}

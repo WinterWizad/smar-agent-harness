@@ -63,15 +63,24 @@ export function fileById(state: AppState, id: string | null | undefined): Worksp
   return state.files.find((file) => file.id === id);
 }
 
+export const TEMP_LOG_TTL_MS = 24 * 60 * 60 * 1000;
+
+/** True when a workspace file is a temporary tool-output log. */
+export function isTempWorkspaceFile(file: Pick<WorkspaceFile, 'name' | 'path'>): boolean {
+  const path = normalizePath(file.path ?? file.name).toLowerCase();
+  return path.startsWith('temp/') || /(^|\/)tool-output\//.test(path);
+}
+
 export function filesForAgent(state: AppState, agentId: string | null | undefined): WorkspaceFile[] {
   if (!agentId) return [];
   return state.files.filter(
-    (file) => file.agent === agentId || isInAgentFolder(agentId, filePath(file)),
+    (file) => !isTempWorkspaceFile(file) && (file.agent === agentId || isInAgentFolder(agentId, filePath(file))),
   );
 }
 
 export function readableFiles(state: AppState, agentId: string): WorkspaceFile[] {
   // Senku reads everything. Ordinary agents read their own folder plus:
+  // - their own temporary tool-output spill files under temp/tool-output/<folder>/,
   // - files whose ids are in their `reads` list, and
   // - every file under a top-level folder granted in `readFolders`.
   // When `reads` is undefined (legacy/default), root-level shared files are
@@ -80,12 +89,15 @@ export function readableFiles(state: AppState, agentId: string): WorkspaceFile[]
   // silently keep reading root shared docs. Folder grants are read-only.
   if (agentId === GENERAL_AGENT_ID) return [...state.files];
   const agent = agentById(state, agentId);
+  const folderSlug = agentFolder({ id: agentId }).toLowerCase();
+  const tempPrefix = `temp/tool-output/${folderSlug}/`;
   const explicit = agent?.reads;
   const folderGrants = new Set(
     (agent?.readFolders ?? []).map((folder) => folder.trim().toLowerCase()).filter(Boolean),
   );
   return state.files.filter((file) => {
     const path = filePath(file);
+    if (path.toLowerCase().startsWith(tempPrefix)) return true;
     if (file.agent === agentId || isInAgentFolder(agentId, path)) return true;
     if (explicit && explicit.includes(file.id)) return true;
     const top = pathTopFolder(path).toLowerCase();
@@ -551,12 +563,100 @@ export function clearAgentMemory(state: AppState, agentId: string): number {
   return before - state.files.length;
 }
 
+/** Remove expired temporary tool-output logs (default 24h TTL). */
+export function pruneTempFiles(
+  state: AppState,
+  now = Date.now(),
+  maxAgeMs = TEMP_LOG_TTL_MS,
+): WorkspaceFile[] {
+  const removed: WorkspaceFile[] = [];
+  state.files = state.files.filter((file) => {
+    if (!isTempWorkspaceFile(file)) return true;
+    if (now - (file.updatedAt ?? 0) <= maxAgeMs) return true;
+    removed.push(file);
+    return false;
+  });
+  return removed;
+}
+
+/** Delete every workspace entry under a folder path and refresh agent counts. */
+export function deleteWorkspaceFolder(state: AppState, rawFolder: string): WorkspaceFile[] {
+  const normalized = normalizePath(rawFolder).replace(/\/+$/, '').toLowerCase();
+  if (!normalized) return [];
+  const prefix = `${normalized}/`;
+  const removed: WorkspaceFile[] = [];
+  state.files = state.files.filter((file) => {
+    const path = filePath(file).toLowerCase();
+    if (path === normalized || path.startsWith(prefix)) {
+      removed.push(file);
+      return false;
+    }
+    return true;
+  });
+  if (removed.length) {
+    const removedIds = new Set(removed.map((file) => file.id));
+    state.agents.forEach((agent) => {
+      if (agent.reads?.length) {
+        agent.reads = agent.reads.filter((id) => !removedIds.has(id));
+      }
+      agent.memory = filesForAgent(state, agent.id).length;
+    });
+  }
+  return removed;
+}
+
+/**
+ * Remove workspace entries left behind by deleted agents so an agent folder
+ * never remains orphaned without its agent.
+ */
+export function pruneOrphanedAgentFiles(state: AppState): WorkspaceFile[] {
+  const liveIds = new Set(state.agents.map((agent) => agent.id));
+  const liveFolders = new Set(state.agents.map((agent) => agentFolder(agent).toLowerCase()));
+  const reservedFolders = new Set(['general', 'photos', 'temp']);
+  const orphanFolders = new Set<string>();
+
+  for (const file of state.files) {
+    const path = filePath(file);
+    const top = pathTopFolder(path).toLowerCase();
+    if (file.agent && !liveIds.has(file.agent) && top && !reservedFolders.has(top) && !liveFolders.has(top)) {
+      orphanFolders.add(top);
+    }
+    const base = pathName(path).toLowerCase();
+    if (
+      top &&
+      !reservedFolders.has(top) &&
+      !liveFolders.has(top) &&
+      (base === 'context.md' || base === 'expertise.md')
+    ) {
+      orphanFolders.add(top);
+    }
+  }
+
+  const removed: WorkspaceFile[] = [];
+  state.files = state.files.filter((file) => {
+    const path = filePath(file).toLowerCase();
+    const top = pathTopFolder(path).toLowerCase();
+    const deadOwner = Boolean(file.agent && !liveIds.has(file.agent));
+    const deadFolder = Boolean(top && orphanFolders.has(top));
+    const deadTempFolder = Array.from(orphanFolders).some((f) => path.startsWith(`temp/tool-output/${f}/`));
+    if (deadOwner || deadFolder || deadTempFolder) {
+      removed.push(file);
+      return false;
+    }
+    return true;
+  });
+  return removed;
+}
+
 export function deleteAgent(state: AppState, agentId: string): void {
   state.agents = state.agents.filter((agent) => agent.id !== agentId);
-  const folder = agentFolder({ id: agentId });
+  const folder = agentFolder({ id: agentId }).toLowerCase();
+  const tempPrefix = `temp/tool-output/${folder}/`;
   state.files = state.files.filter(
     (file) =>
-      file.agent !== agentId && pathTopFolder(filePath(file)).toLowerCase() !== folder.toLowerCase(),
+      file.agent !== agentId &&
+      pathTopFolder(filePath(file)).toLowerCase() !== folder &&
+      !filePath(file).toLowerCase().startsWith(tempPrefix),
   );
   delete state.messages[agentId];
   delete state.sessions[agentId];

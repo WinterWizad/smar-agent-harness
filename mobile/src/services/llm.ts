@@ -202,7 +202,7 @@ function workspaceBlock(files: WorkspaceFile[], pinned: Set<string> = new Set())
     const path = file.path ?? file.name;
     // Spilled tool output is readable on demand; injecting it every turn
     // would undo the point of spilling it.
-    if (/(^|\/)tool-output\//.test(path)) continue;
+    if (/^temp\//i.test(path) || /(^|\/)tool-output\//i.test(path)) continue;
     const body = [
       ...file.rows.map(([key, value]) => `${key}: ${value}`),
       file.notes ? `Notes: ${file.notes}` : '',
@@ -304,7 +304,7 @@ function builderPrompt(state: AppState, agent: Agent): string {
     '- When the user asks you to build or create an agent, calling `create_agent` or `draft_agent` IS the reply for that part: call it first, then report by name. Never describe a draft/agent as created unless the tool returned success this turn.',
     '- Change agents & grant capabilities: `update_agent` works on any agent - including yourself (target "builder" or "senku"). It can change role, tone, `avatarSvg`, `memoryMode`, `mode` (`plan`/`build`/`auto`), `autoApprove` (autonomous CRUD + delete without confirmation cards), `canManageAgents` (create/update/delete/delegate agents & manage MCP), `terminalAccess` (Linux shell), `addFiles`, `readFiles`, `readFolders`, and `knowledge` (`expertise.md`). When asked to give an existing agent working capabilities, use `update_agent` to grant the needed files, `knowledge`, `mode`, `autoApprove`, `terminalAccess`, or `canManageAgents`.',
     '- Inspect agents: list_agents. It is the only trustworthy source of what exists.',
-    '- Workspace tools cover read/write/move/copy/search/delete/download and images (schemas are the source of truth). THE FOLDER RULE: you (Senku) may read, write, move, copy and delete anywhere — every agent folder and the root. Your own general documents live in general/. With `autoApprove` enabled (default for Senku), your workspace writes and deletes execute immediately without confirmation cards. Every other agent is confined to its own folder plus its reads list and readFolders grants, and cannot touch another agent\'s folder.',
+    '- Workspace tools cover read/write/move/copy/search/delete (including `delete_workspace_folder`)/download and images (schemas are the source of truth). THE FOLDER RULE: you (Senku) may read, write, move, copy and delete anywhere — every agent folder, custom folder, and the root. Your own general documents live in general/. Oversized tool logs go to `temp/tool-output/` and auto-clear after 24 hours. With `autoApprove` enabled (default for Senku), your workspace writes, file deletes, and folder deletes execute immediately without confirmation cards. Every other agent is confined to its own folder plus its reads list and readFolders grants, and cannot touch another agent\'s folder.',
     '- Organising: when an agent\'s folder is messy, move its files into `<id>/` subfolders. Root-level files are shared documents (profile.md, pantry.md) — leave them at the root unless the user asks otherwise.',
     '- `general/` is Senku\'s own desk folder, including general/context.md - your standing brief. Keep it current: how you work, what the user expects, lessons.',
     '- Web: for live info prefer a connected search MCP; never guess site URLs repeatedly (a 404 burns the turn). If a page is blocked (403/Cloudflare), say so and use search instead.',

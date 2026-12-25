@@ -36,16 +36,19 @@ import {
   cloneFileForCopy,
   createAgentFromDraft,
   deleteAgent,
+  deleteWorkspaceFolder,
   ensureFile,
   fileAtPath,
   fileById,
   filePath,
   GENERAL_AGENT_ID,
   isInAgentFolder,
+  isTempWorkspaceFile,
   normalizePath,
   pathFolder,
   pathName,
   pathTopFolder,
+  pruneTempFiles,
   pushAudit,
   readableFiles,
   recordMemory,
@@ -134,6 +137,7 @@ const MUTATING_TOOLS = new Set([
   'move_workspace_file',
   'copy_workspace_file',
   'delete_workspace_file',
+  'delete_workspace_folder',
   'append_workspace_log',
   'update_self',
   'download_file',
@@ -370,6 +374,22 @@ const BASE_TOOL_DEFINITIONS: ToolDef[] = [
         type: 'object',
         properties: { path: { type: 'string', description: 'Path to delete' } },
         required: ['path'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'delete_workspace_folder',
+      description:
+        'Delete an entire workspace folder and all files inside it. Senku can delete any folder; ordinary agents can only delete subfolders inside their own folder. Requires autonomous delete permissions (Senku or autoApprove).',
+      parameters: {
+        type: 'object',
+        properties: {
+          folder: { type: 'string', description: 'Folder path to delete, e.g. "old-notes" or "general/scratch"' },
+        },
+        required: ['folder'],
         additionalProperties: false,
       },
     },
@@ -2012,6 +2032,8 @@ export function createToolRunner(params: {
         let files = readableFiles(state, agent.id);
         if (wantedFolder) {
           files = files.filter((file) => pathTopFolder(filePath(file)).toLowerCase() === wantedFolder);
+        } else {
+          files = files.filter((file) => !isTempWorkspaceFile(file));
         }
         const label = wantedFolder ? `${wantedFolder}/` : 'workspace';
         const content = files.length
@@ -2470,6 +2492,69 @@ export function createToolRunner(params: {
         return {
           content: `Deleted ${filePath(target)}.\n${readBack(state, filePath(target))}`,
           step: { name: call.name, label: `Deleted ${target.name}`, ok: true },
+        };
+      }
+
+      if (call.name === 'delete_workspace_folder') {
+        const rawFolder = normalizePath(String(args.folder ?? '')).replace(/\/+$/, '');
+        if (!rawFolder) {
+          return {
+            content: toolError('invalid_arguments', 'Specify a non-empty folder path to delete.', 'Pass a folder name like "old-notes" or "general/scratch".'),
+            step: { name: call.name, label: 'Missing folder', ok: false },
+          };
+        }
+        const folderLower = rawFolder.toLowerCase();
+        const ownFolder = agentFolder(agent).toLowerCase();
+        if (
+          agent.id !== GENERAL_AGENT_ID &&
+          !folderLower.startsWith(`${ownFolder}/`)
+        ) {
+          return {
+            content: toolError(
+              'blocked',
+              `Refused: "${rawFolder}" is outside your folder (${ownFolder}/). Only Senku can delete top-level or other folders.`,
+              'Target a subfolder inside your own folder, or ask Senku.',
+            ),
+            step: { name: call.name, label: 'Folder delete blocked', ok: false },
+          };
+        }
+        if (!allowWrites || agent.memoryMode === 'off') {
+          return {
+            content: toolError('blocked', 'Workspace writes (including folder deletes) are disabled.', 'Enable "Agents can write" in Settings to allow workspace changes.'),
+            step: { name: call.name, label: 'Folder delete blocked', ok: false },
+          };
+        }
+        if (deleteMode !== 'immediate') {
+          return {
+            content: toolError(
+              'blocked',
+              'Deleting an entire folder requires autonomous delete permission (Senku or autoApprove). Delete individual files instead.',
+              'Use delete_workspace_file per file, or ask Senku to grant autoApprove.',
+            ),
+            step: { name: call.name, label: 'Folder delete needs autoApprove', ok: false },
+          };
+        }
+        const removed = deleteWorkspaceFolder(state, rawFolder);
+        if (!removed.length) {
+          return {
+            content: `No files found under "${rawFolder}/".`,
+            step: { name: call.name, label: `Empty ${rawFolder}/`, ok: false },
+          };
+        }
+        for (const item of removed) {
+          if (item.binary && item.uri) {
+            try {
+              const saved = new File(item.uri);
+              if (saved.exists) saved.delete();
+            } catch {
+              // Ignore missing/locked local byte cleanup.
+            }
+          }
+        }
+        pushAudit(state, agent, 'agent-delete', `Deleted folder ${rawFolder}/ (${removed.length} file(s))`);
+        return {
+          content: `Deleted folder ${rawFolder}/ (${removed.length} file${removed.length === 1 ? '' : 's'} removed).`,
+          step: { name: call.name, label: `Deleted ${rawFolder}/`, ok: true },
         };
       }
 
@@ -3761,10 +3846,36 @@ export function createToolRunner(params: {
    * prompt injection (see workspaceBlock), so they cost nothing until read.
    */
   const spillIfNeeded = (toolName: string, content: string): string => {
+    const expired = pruneTempFiles(state);
+    for (const item of expired) {
+      if (item.binary && item.uri) {
+        try {
+          const saved = new File(item.uri);
+          if (saved.exists) saved.delete();
+        } catch {
+          // Ignore missing/locked local byte cleanup.
+        }
+      }
+    }
     if (content.length <= MAX_TOOL_CHARS) return content;
     try {
       const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-      const file = ensureFile(state, `${agentFolder(agent)}/tool-output/${toolName}-${stamp}.md`, agent);
+      const path = `temp/tool-output/${agentFolder(agent)}/${toolName}-${stamp}.md`;
+      let file = fileAtPath(state, path);
+      if (!file) {
+        file = {
+          id: uid('file'),
+          name: pathName(path),
+          path,
+          owner: agent.name,
+          agent: null,
+          cover: 'flask',
+          rows: [],
+          notes: '',
+          updatedAt: Date.now(),
+        };
+        state.files.push(file);
+      }
       file.rows = [
         ['Tool', toolName],
         ['Captured', stamp],
@@ -3772,7 +3883,7 @@ export function createToolRunner(params: {
       ];
       file.notes = content;
       file.updatedAt = Date.now();
-      return `${content.slice(0, MAX_TOOL_CHARS)}\n… truncated: full output (${content.length} chars) saved to ${filePath(file)}. Read it with read_workspace_file (offset/limit) or search_workspace.`;
+      return `${content.slice(0, MAX_TOOL_CHARS)}\n… truncated: full output (${content.length} chars) saved to ${filePath(file)} (auto-clears after 24h). Read it with read_workspace_file (offset/limit) or search_workspace.`;
     } catch {
       return clip(content);
     }

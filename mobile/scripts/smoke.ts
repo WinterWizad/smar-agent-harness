@@ -17,13 +17,19 @@ import {
   clearAgentMemory,
   cloneFileForCopy,
   createAgentFromDraft,
+  deleteAgent,
+  deleteWorkspaceFolder,
   fileAtPath,
   fileById,
   filePath,
+  isTempWorkspaceFile,
+  pruneOrphanedAgentFiles,
+  pruneTempFiles,
   recordMemory,
   readableFiles,
   removeWorkspaceFile,
   scopedWritePath,
+  TEMP_LOG_TTL_MS,
 } from '../src/lib/actions';
 import {
   applyCompaction,
@@ -1436,7 +1442,14 @@ async function main() {
     assert.match(listed.content, /saved to /, 'oversized output is spilled to the workspace');
     const spilled = spillState.files.find((item) => /(^|\/)tool-output\//.test(filePath(item)));
     assert.ok(spilled, 'spill file exists in the workspace');
+    assert.ok(filePath(spilled!).startsWith('temp/tool-output/'), 'spill file goes into temp/tool-output/');
+    assert.equal(spilled!.agent, null, 'spill file does not count as agent-owned memory');
+    assert.equal(isTempWorkspaceFile(spilled!), true);
     assert.ok((spilled!.notes ?? '').length > 4000, 'full output kept on disk');
+
+    // Default list_workspace hides temp/ files so they do not crowd the workspace.
+    const listedClean = await runner.run({ id: 'c1b', name: 'list_workspace', arguments: '{}' });
+    assert.ok(!listedClean.content.includes(filePath(spilled!)), 'default list_workspace omits temp logs');
 
     // The spilled file pages without spilling again.
     const page1 = await runner.run({
@@ -1448,6 +1461,95 @@ async function main() {
     });
     assert.match(page2.content, /chars 4000-/);
     assert.ok(!/saved to /.test(page2.content), 'paged read does not spill again');
+
+    // Temp pruning keeps fresh logs and removes logs older than 24h.
+    assert.equal(pruneTempFiles(spillState, Date.now()).length, 0);
+    assert.equal(pruneTempFiles(spillState, Date.now() + TEMP_LOG_TTL_MS + 1000).length, 1);
+    assert.equal(spillState.files.some((item) => item.id === spilled!.id), false);
+
+    // Folder deletion & orphaned agent folder cleanup:
+    const folderState = createSeedState();
+    const senkuOp = folderState.agents.find((item) => item.id === 'builder')!;
+    const fashionOp = folderState.agents.find((item) => item.id === 'fashion')!;
+    folderState.files.push(
+      {
+        id: 'f-cf-1',
+        name: 'a.md',
+        path: 'custom-folder/a.md',
+        owner: 'Senku',
+        agent: null,
+        cover: 'flask',
+        rows: [['k', 'v']],
+        notes: '',
+        updatedAt: Date.now(),
+      },
+      {
+        id: 'f-cf-2',
+        name: 'b.md',
+        path: 'custom-folder/sub/b.md',
+        owner: 'Senku',
+        agent: null,
+        cover: 'flask',
+        rows: [['k', 'v']],
+        notes: '',
+        updatedAt: Date.now(),
+      },
+      {
+        id: 'f-orphan-1',
+        name: 'context.md',
+        path: 'ghost/context.md',
+        owner: 'Ghost',
+        agent: 'ghost',
+        cover: 'person',
+        rows: [['Helper', 'Ghost']],
+        notes: '',
+        updatedAt: Date.now(),
+      },
+      {
+        id: 'f-orphan-2',
+        name: 'notes.md',
+        path: 'ghost/notes.md',
+        owner: 'Ghost',
+        agent: null,
+        cover: 'person',
+        rows: [],
+        notes: 'orphaned',
+        updatedAt: Date.now(),
+      },
+    );
+    const senkuFolderRunner = createToolRunner({
+      state: folderState,
+      agent: senkuOp,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+    const delFolder = await senkuFolderRunner.run({
+      id: 'c-del-folder',
+      name: 'delete_workspace_folder',
+      arguments: JSON.stringify({ folder: 'custom-folder' }),
+    });
+    assert.equal(delFolder.step.ok, true, delFolder.content);
+    assert.equal(folderState.files.some((f) => filePath(f).startsWith('custom-folder/')), false);
+
+    const fashionFolderRunner = createToolRunner({
+      state: folderState,
+      agent: fashionOp,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+    });
+    const blockedFolder = await fashionFolderRunner.run({
+      id: 'c-block-folder',
+      name: 'delete_workspace_folder',
+      arguments: JSON.stringify({ folder: 'trip' }),
+    });
+    assert.equal(blockedFolder.step.ok, false);
+
+    const prunedOrphans = pruneOrphanedAgentFiles(folderState);
+    assert.equal(prunedOrphans.length, 2);
+    assert.equal(folderState.files.some((f) => filePath(f).startsWith('ghost/')), false);
+    assert.ok(fileAtPath(folderState, 'profile.md'), 'shared root files preserved');
     console.log('SPILL CHECKS OK');
   }
 

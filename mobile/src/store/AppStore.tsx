@@ -27,6 +27,7 @@ function runVisualGc(messages: AppState['messages']): void {
 }
 import { sanitizeMessageCards } from '../lib/cards';
 import { normalizeAvatarSvg } from '../lib/avatarSvg';
+import { pruneOrphanedAgentFiles, pruneTempFiles } from '../lib/actions';
 import { defaultTerminalAccess, normalizeTerminalSettings } from '../lib/terminalState';
 import {
   ApiKeyMap,
@@ -185,6 +186,10 @@ export function normalize(state: AppState): AppState {
     });
   });
 
+  // Prune expired (>24h) temp tool logs and any orphaned agent folders.
+  pruneTempFiles(normalized);
+  pruneOrphanedAgentFiles(normalized);
+
   // Finalize any in-progress streaming/Thinking placeholder left behind by a force-stop/crash.
   finalizeStaleStreamingMessages(normalized.messages);
   // Cards written by older versions (or restored from an old backup) may miss
@@ -277,7 +282,16 @@ export function AppStoreProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const subscription = NativeAppState.addEventListener('change', (next) => {
-      if (next !== 'active' && ready) void saveSnapshot(state);
+      if (!ready) return;
+      if (next !== 'active') {
+        void saveSnapshot(state);
+        return;
+      }
+      setState((previous) => {
+        const nextState = clone(previous);
+        if (pruneTempFiles(nextState).length > 0) return nextState;
+        return previous;
+      });
     });
     return () => subscription.remove();
   }, [state, ready]);
