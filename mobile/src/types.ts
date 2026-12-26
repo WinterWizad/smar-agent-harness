@@ -302,6 +302,8 @@ export interface Settings {
   terminalBrowserProfile: boolean;
   /** Prompt when a Linux engine update is available. */
   terminalEngineAutoUpdatePrompt: boolean;
+  /** Record whitebox execution traces (prompts, reasoning, tool calls) locally. */
+  whiteboxTraceEnabled?: boolean;
 }
 
 /** One cached tool advertised by an MCP server (tools/list). */

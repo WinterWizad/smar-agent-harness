@@ -142,6 +142,8 @@ const MUTATING_TOOLS = new Set([
   'update_self',
   'download_file',
   'update_agent',
+  'create_agent',
+  'delete_agent',
   'add_mcp_server',
   'set_mcp_access',
   'test_mcp_server',
@@ -581,11 +583,12 @@ const AGENT_TOOL_DEFINITIONS: ToolDef[] = [
     function: {
       name: 'update_agent',
       description:
-        'Change an existing agent in place: role, tone, avatarSvg, memory mode, per-agent model, or the workspace files it owns. Only send the fields that change.',
+        'Change an existing agent in place: name, role, tone, avatarSvg, memory mode, per-agent model, or the workspace files it owns. Only send the fields that change.',
       parameters: {
         type: 'object',
         properties: {
           agent: { type: 'string', description: 'Agent id or exact name from list_agents' },
+          name: { type: 'string', description: 'New display name (up to 40 characters)' },
           role: { type: 'string', description: 'One short sentence fragment' },
           tone: { type: 'string', description: '2-4 words' },
           avatarSvg: {
@@ -2838,6 +2841,14 @@ export function createToolRunner(params: {
           };
         }
         const changes: string[] = [];
+        if (typeof args.name === 'string' && args.name.trim()) {
+          const previousName = target.name;
+          const nextName = args.name.trim().slice(0, 40);
+          if (nextName !== previousName) {
+            target.name = nextName;
+            changes.push(`name: ${previousName} -> ${nextName}`);
+          }
+        }
         if (typeof args.role === 'string' && args.role.trim()) {
           target.role = args.role.trim().slice(0, 120);
           changes.push(`role: ${target.role}`);
@@ -3420,7 +3431,10 @@ export function createToolRunner(params: {
           return { content: 'A notification needs a title.', step: { name: call.name, label: 'Missing title', ok: false } };
         }
         try {
-          await sendNotification(title, body, state.settings.muteAll ?? false);
+          await sendNotification(title, body, state.settings.muteAll ?? false, {
+            kind: 'alert',
+            agentId: agent.id,
+          });
           return {
             content: `Notification shown: "${title}".`,
             step: { name: call.name, label: `Notified: ${title}`, ok: true },
@@ -3450,7 +3464,10 @@ export function createToolRunner(params: {
           };
         }
         try {
-          const id = await scheduleReminder(title, body, when, repeat, state.settings.muteAll ?? false);
+          const id = await scheduleReminder(title, body, when, repeat, state.settings.muteAll ?? false, {
+            kind: 'reminder',
+            agentId: agent.id,
+          });
           (state.reminders ??= []).push({
             id,
             agentId: agent.id,

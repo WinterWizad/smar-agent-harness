@@ -7845,6 +7845,23 @@ async function main() {
     assert.equal(updClear.step.ok, true, updClear.content);
     assert.equal(targetAgent.avatarSvg, undefined);
 
+    const prevAgentName = targetAgent.name;
+    const updRename = await senkuAvRunner.run({
+      id: 'ag_upd_rename',
+      name: 'update_agent',
+      arguments: JSON.stringify({ agent: targetAgent.id, name: '  Renamed Helper  ' }),
+    });
+    assert.equal(updRename.step.ok, true, updRename.content);
+    assert.equal(targetAgent.name, 'Renamed Helper');
+    assert.ok(updRename.content.includes(`name: ${prevAgentName} -> Renamed Helper`));
+    const updBlankName = await senkuAvRunner.run({
+      id: 'ag_upd_blank_name',
+      name: 'update_agent',
+      arguments: JSON.stringify({ agent: targetAgent.id, name: '   ' }),
+    });
+    assert.equal(updBlankName.step.ok, false);
+    assert.equal(targetAgent.name, 'Renamed Helper');
+
     // draft_agent forwards sanitized avatarSvg & rejects invalid
     const draftBad = await senkuAvRunner.run({
       id: 'av_draft_bad',
@@ -8311,6 +8328,129 @@ async function main() {
     });
     assert.ok(lightDoc.includes('#1f2937'), 'light theme leaves source colors untouched');
     console.log('TOOL-COPY + GATE + DARK-VISUAL CHECKS OK');
+  }
+
+  // --- WHITEBOX TRACE FLIGHT RECORDER CHECKS ---
+  {
+    const {
+      appendWhiteboxTurn,
+      clearWhiteboxTurns,
+      createMemoryWhiteboxStore,
+      formatWhiteboxBundle,
+      readWhiteboxTurns,
+      trimWhiteboxLines,
+    } = await import('../src/lib/whiteboxTrace');
+    const wbStore = createMemoryWhiteboxStore();
+    await appendWhiteboxTurn(
+      {
+        turnId: 'turn-1',
+        timestamp: '2026-12-25T12:00:00.000Z',
+        sessionId: 'sess-1',
+        agentId: 'builder',
+        agentName: 'Senku',
+        provider: 'openai',
+        model: 'gpt-4.1',
+        mode: 'auto',
+        userText: 'Build my resume PDF using Bearer supersecret_token_123456',
+        promptSnapshot: {
+          systemPrompt: 'System prompt with sk-1234567890abcdef123456',
+          messages: [{ role: 'user', content: 'Build my resume PDF' }],
+          toolNames: ['terminal_start', 'terminal_read'],
+        },
+        rounds: [
+          {
+            roundIndex: 0,
+            durationMs: 420,
+            finishReason: 'tool_calls',
+            reasoningText: 'I should inspect python3 and weasyprint in Linux.',
+            assistantText: '',
+            toolCalls: [{ id: 'c1', name: 'terminal_start', rawArgs: '{"command":"python3 --version"}', parsedArgs: { command: 'python3 --version' } }],
+            toolResults: [{ id: 'c1', name: 'terminal_start', ok: true, durationMs: 95, rawOutput: 'Python 3.11.2' }],
+          },
+        ],
+        verification: {
+          triggered: true,
+          reason: 'tools',
+          criteria: ['PDF created and verified'],
+          attempts: [{ attempt: 0, passed: true }],
+          finalVerdict: 'pass',
+          totalDurationMs: 110,
+        },
+        finalOutcome: {
+          status: 'done',
+          replyText: 'Created resume.pdf',
+          totalDurationMs: 650,
+        },
+      },
+      wbStore,
+    );
+    const loaded = await readWhiteboxTurns(wbStore);
+    assert.equal(loaded.length, 1);
+    assert.ok(!JSON.stringify(loaded[0]).includes('supersecret_token_123456'), 'bearer token redacted');
+    assert.ok(!JSON.stringify(loaded[0]).includes('sk-1234567890abcdef123456'), 'api key redacted');
+    assert.equal(loaded[0].rounds[0].reasoningText, 'I should inspect python3 and weasyprint in Linux.');
+
+    const trimmed = trimWhiteboxLines(['a', 'b', 'c', 'd'], 2, 1000);
+    assert.deepEqual(trimmed, ['c', 'd']);
+
+    const bundle = JSON.parse(
+      formatWhiteboxBundle({
+        turns: loaded,
+        diagnostics: 'diag-ok',
+        auditEntries: [{ action: 'terminal' }],
+      }),
+    );
+    assert.equal(bundle.schema, 'smar-whitebox-v1');
+    assert.equal(bundle.turnCount, 1);
+    assert.equal(bundle.turns[0].promptSnapshot.toolNames.length, 2);
+
+    await clearWhiteboxTurns(wbStore);
+    assert.equal((await readWhiteboxTurns(wbStore)).length, 0);
+    console.log('WHITEBOX TRACE CHECKS OK');
+  }
+
+  // --- NOTIFICATION ACTIONS CHECKS ---
+  {
+    const { parseNotificationResponse } = await import('../src/services/notificationActions');
+    const snooze = parseNotificationResponse({
+      actionIdentifier: 'snooze-15m',
+      notification: {
+        request: {
+          identifier: 'notif-1',
+          content: {
+            title: 'Standup',
+            body: 'Join call',
+            data: { kind: 'reminder', agentId: 'builder', reminderId: 'rem-1', muted: false },
+          },
+        },
+      },
+    });
+    assert.equal(snooze.action, 'snooze-15m');
+    assert.equal(snooze.kind, 'reminder');
+    assert.equal(snooze.agentId, 'builder');
+    assert.equal(snooze.reminderId, 'rem-1');
+    assert.equal(snooze.notificationId, 'notif-1');
+
+    const defaultTap = parseNotificationResponse({
+      actionIdentifier: 'expo.modules.notifications.actions.DEFAULT',
+      notification: {
+        request: {
+          identifier: 'notif-2',
+          content: { title: 'Done', body: 'Report ready', data: { kind: 'alert', agentId: 'bookkeeper' } },
+        },
+      },
+    });
+    assert.equal(defaultTap.action, 'open-chat');
+    assert.equal(defaultTap.agentId, 'bookkeeper');
+    assert.equal(defaultTap.kind, 'alert');
+
+    const doneTap = parseNotificationResponse({
+      actionIdentifier: 'mark-done',
+      notification: { request: { identifier: 'notif-3', content: { data: { kind: 'reminder', title: 'Pay rent' } } } },
+    });
+    assert.equal(doneTap.action, 'mark-done');
+    assert.equal(doneTap.title, 'Pay rent');
+    console.log('NOTIFICATION ACTIONS CHECKS OK');
   }
 
   console.log('SMOKE OK -', {

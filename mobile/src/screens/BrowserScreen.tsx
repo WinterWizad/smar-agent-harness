@@ -1,11 +1,13 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Alert, ScrollView, Text, View } from 'react-native';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, TextInput, View } from 'react-native';
+import { Ionicons } from '@expo/vector-icons';
+import { useNavigation } from '@react-navigation/native';
 import * as DocumentPicker from 'expo-document-picker';
 import { File } from 'expo-file-system';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTheme, space } from '../theme';
 import { useStore } from '../store/AppStore';
-import { BrowserChrome } from '../components/BrowserChrome';
+import { Button, Divider, IconButton, Panel, SectionLabel, Sheet } from '../components/ui';
 import { BrowserPageHost } from '../components/BrowserPageHost';
 import { BrowserDownloadsPanel } from '../components/BrowserDownloadsPanel';
 import { BrowserDataPanel } from '../components/BrowserDataPanel';
@@ -55,6 +57,7 @@ const UPLOAD_KINDS = ['upload'] as const;
  * inbox after the user approves them.
  */
 export default function BrowserScreen() {
+  const navigation = useNavigation();
   const { colors } = useTheme();
   const insets = useSafeAreaInsets();
   const { state, update, showToast } = useStore();
@@ -67,11 +70,29 @@ export default function BrowserScreen() {
   };
   const [addressDraft, setAddressDraft] = useState(() => browserStore.session.url);
   const [upload, setUpload] = useState<PendingUpload | null>(null);
+  const [toolsOpen, setToolsOpen] = useState(false);
   // Bumped when the upload approval changes, so the approval panel re-reads.
   const [approvalRevision, setApprovalRevision] = useState(0);
   const [, setRevision] = useState(0);
   const sync = () => setRevision((value) => value + 1);
   const slotRef = useRef<any>(null);
+
+  const measureSlot = useCallback(() => {
+    slotRef.current?.measureInWindow((x: number, y: number, width: number, height: number) => {
+      if (width > 0 && height > 0) {
+        browserStore.setSurfaceLayout({ x, y, width, height });
+      }
+    });
+  }, []);
+
+  useEffect(() => {
+    browserStore.setBrowserScreenVisible(!toolsOpen);
+    if (!toolsOpen) {
+      const id = setTimeout(measureSlot, 30);
+      return () => clearTimeout(id);
+    }
+    return undefined;
+  }, [toolsOpen, measureSlot]);
 
   useEffect(() => {
     browserStore.setBrowserScreenVisible(true);
@@ -374,65 +395,225 @@ export default function BrowserScreen() {
     control: controller.control(),
   });
 
+  const downloadsList = controller.downloads();
+  const activeDownloads = view.downloads.filter((d) => d.status !== 'imported').length;
+  const urlChanged = addressDraft.trim() !== (session.url ?? '').trim();
+
   return (
-    <View style={{ flex: 1, backgroundColor: colors.canvas, paddingTop: insets.top }}>
-      <ScrollView contentContainerStyle={{ paddingBottom: space.xl }}>
-        <BrowserChrome
-          view={view}
-          addressDraft={addressDraft}
-          connected={runtime.client !== undefined}
-          onAddressChange={setAddressDraft}
-          onOpen={open}
-          onBack={back}
-          onClose={close}
-          onResume={resume}
-          onTakeOver={takeOver}
-          onScreenshot={screenshot}
-          onRefresh={refresh}
-          upload={
-            terminal
-              ? upload
-                ? { label: 'Send upload', onPress: sendUpload }
-                : { label: 'Upload', onPress: pickUpload }
-              : undefined
-          }
+    <View style={{ flex: 1, backgroundColor: colors.canvas, paddingTop: insets.top, paddingBottom: insets.bottom }}>
+      {/* Compact top browser bar */}
+      <View
+        style={{
+          flexDirection: 'row',
+          alignItems: 'center',
+          paddingHorizontal: space.xs,
+          paddingVertical: 6,
+          gap: 4,
+          borderBottomWidth: StyleSheet.hairlineWidth,
+          borderBottomColor: colors.line,
+          backgroundColor: colors.canvas,
+        }}
+      >
+        <IconButton
+          icon="arrow-back"
+          label="Back to app"
+          onPress={() => navigation.goBack()}
+          size={20}
+        />
+        <View style={{ opacity: view.buttons.back ? 1 : 0.35 }} pointerEvents={view.buttons.back ? 'auto' : 'none'}>
+          <IconButton
+            icon="chevron-back"
+            label="Page back"
+            onPress={back}
+            size={20}
+          />
+        </View>
+        <View
+          style={{
+            flex: 1,
+            flexDirection: 'row',
+            alignItems: 'center',
+            height: 36,
+            borderRadius: 18,
+            borderWidth: StyleSheet.hairlineWidth,
+            borderColor: view.address.valid ? colors.line : colors.accent,
+            backgroundColor: colors.soft,
+            paddingHorizontal: 12,
+            gap: 6,
+          }}
         >
-          {host.showSurface ? (
+          <Ionicons
+            name={session.url.startsWith('https://') ? 'lock-closed-outline' : 'globe-outline'}
+            size={13}
+            color={colors.muted}
+          />
+          <TextInput
+            value={addressDraft}
+            onChangeText={setAddressDraft}
+            onSubmitEditing={open}
+            placeholder="Search or enter URL"
+            placeholderTextColor={colors.muted}
+            autoCapitalize="none"
+            autoCorrect={false}
+            keyboardType="url"
+            returnKeyType="go"
+            selectTextOnFocus
+            accessibilityLabel="Address"
+            style={{ flex: 1, fontSize: 13, color: colors.text, paddingVertical: 0 }}
+          />
+          {view.busy ? <ActivityIndicator size="small" color={colors.accent} /> : null}
+        </View>
+        <View
+          style={{ opacity: (urlChanged ? view.buttons.open : runtime.client !== undefined) ? 1 : 0.35 }}
+          pointerEvents={(urlChanged ? view.buttons.open : runtime.client !== undefined) ? 'auto' : 'none'}
+        >
+          <IconButton
+            icon={urlChanged ? 'arrow-forward-circle-outline' : 'refresh'}
+            label={urlChanged ? 'Open URL' : 'Reload'}
+            onPress={urlChanged ? open : refresh}
+            size={20}
+          />
+        </View>
+        <Pressable
+          onPress={() => setToolsOpen(true)}
+          accessibilityRole="button"
+          accessibilityLabel="Browser tools and downloads"
+          style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
+        >
+          <Ionicons name="ellipsis-vertical" size={19} color={colors.text} />
+          {activeDownloads > 0 ? (
             <View
-              ref={slotRef}
-              style={{ minHeight: 360 }}
-              onLayout={() => {
-                slotRef.current?.measureInWindow((x: number, y: number, width: number, height: number) => {
-                  if (width > 0 && height > 0) {
-                    browserStore.setSurfaceLayout({ x, y, width, height });
-                  }
-                });
+              style={{
+                position: 'absolute',
+                top: 4,
+                right: 4,
+                minWidth: 14,
+                height: 14,
+                borderRadius: 7,
+                backgroundColor: colors.accent,
+                alignItems: 'center',
+                justifyContent: 'center',
+                paddingHorizontal: 3,
               }}
-            />
-          ) : (
-            <BrowserPageHost state={host} surface={runtime.PageSurface} onTakeOver={takeOver} />
-          )}
-        </BrowserChrome>
-        <View style={{ paddingHorizontal: space.md }}>
-          <Text style={{ fontSize: 12, color: colors.muted, marginTop: space.sm }}>
-            Files you download in the browser stay here.
+            >
+              <Text style={{ color: '#fff', fontSize: 9, fontWeight: '700' }}>{activeDownloads}</Text>
+            </View>
+          ) : null}
+        </Pressable>
+      </View>
+
+      {/* Slim control / status strip */}
+      {view.banner || (page && controller.control() === 'agent') || view.error || view.note ? (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            paddingHorizontal: space.sm,
+            paddingVertical: 6,
+            gap: 8,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: colors.line,
+            backgroundColor: view.error ? colors.soft2 : colors.soft,
+          }}
+        >
+          <Text
+            numberOfLines={1}
+            style={{
+              flex: 1,
+              fontSize: 12,
+              color: view.error ? colors.accent : colors.text2,
+              fontWeight: view.banner ? '600' : '400',
+            }}
+          >
+            {view.error
+              ? view.error
+              : view.banner
+                ? view.banner.text
+                : view.note
+                  ? view.note
+                  : 'Agent browsing · tap page or take control'}
           </Text>
+          {view.banner ? (
+            <Button
+              label={view.banner.action === 'resume' ? 'Give control back' : 'Close'}
+              variant="primary"
+              small
+              onPress={view.banner.action === 'resume' ? resume : close}
+            />
+          ) : page && controller.control() === 'agent' ? (
+            <Button label="Take control" variant="ghost" small onPress={takeOver} />
+          ) : null}
+        </View>
+      ) : null}
+
+      {/* Full-height WebView stage */}
+      <View style={{ flex: 1 }}>
+        {host.showSurface ? (
+          <View ref={slotRef} style={{ flex: 1 }} onLayout={measureSlot} />
+        ) : (
+          <View style={{ flex: 1, padding: space.md, justifyContent: 'center' }}>
+            <BrowserPageHost state={host} surface={runtime.PageSurface} onTakeOver={takeOver} />
+          </View>
+        )}
+      </View>
+
+      {/* Browser tools, downloads, uploads & data sheet */}
+      <Sheet visible={toolsOpen} onClose={() => setToolsOpen(false)} title="Browser tools" scroll>
+        <Panel flush style={{ paddingHorizontal: space.md, marginBottom: space.md }}>
+          <View style={{ paddingVertical: 10 }}>
+            <Text style={{ fontSize: 14, fontWeight: '600', color: colors.text }} numberOfLines={1}>
+              {view.title}
+            </Text>
+            <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2 }} numberOfLines={1}>
+              {session.url || 'No page loaded'}
+              {view.generation !== undefined ? ` · page ${view.generation}` : ''}
+            </Text>
+          </View>
+          <Divider />
+          <View style={{ flexDirection: 'row', gap: 8, paddingVertical: 10, flexWrap: 'wrap' }}>
+            {view.buttons.close ? (
+              <Button
+                label="Close page"
+                variant="ghost"
+                small
+                onPress={() => {
+                  close();
+                  setToolsOpen(false);
+                }}
+              />
+            ) : null}
+            {view.buttons.screenshot ? (
+              <Button label="Screenshot" variant="ghost" small onPress={screenshot} />
+            ) : null}
+            {terminal ? (
+              <Button
+                label={upload ? 'Send upload' : 'Upload file'}
+                variant="ghost"
+                small
+                onPress={upload ? sendUpload : pickUpload}
+              />
+            ) : null}
+          </View>
+        </Panel>
+
+        <View style={{ marginBottom: space.md }}>
+          <SectionLabel>Downloads ({downloadsList.length})</SectionLabel>
           <BrowserDownloadsPanel
-            downloads={controller.downloads()}
+            downloads={downloadsList}
             onImport={(ids) => sendDownloads(ids, 'import')}
             onSendToTerminal={(ids) => sendDownloads(ids, 'inbox')}
             onDiscard={discardDownload}
           />
-          <Text style={{ fontSize: 12, color: colors.muted, marginTop: space.sm }}>
-            Clear browsing data — Removes cookies and cache from the in-app browser.
-          </Text>
+        </View>
+
+        <View style={{ marginBottom: space.md }}>
+          <SectionLabel>Browsing data</SectionLabel>
           <BrowserDataPanel
-            downloads={controller.downloads()}
+            downloads={downloadsList}
             activeActions={controller.active().length}
             hasPage={page !== undefined}
             onClear={() => {
               const result = controller.clearData({ confirm: true });
-              // Clearing closes the page, so there is nothing left to take over.
               if (result.cleared) controller.resumeAgent();
               setSession(reduceBrowserClosed());
               setAddressDraft('');
@@ -442,11 +623,23 @@ export default function BrowserScreen() {
             {...(runtime.clearProfile ? { onClearProfile: runtime.clearProfile } : {})}
           />
         </View>
+
+        {view.snapshot && view.snapshot.rows.length > 0 ? (
+          <View style={{ marginBottom: space.md }}>
+            <SectionLabel>Page outline ({view.snapshot.rows.length})</SectionLabel>
+            <Panel>
+              {view.snapshot.rows.slice(0, 12).map((row, idx) => (
+                <Text key={row.ref ?? String(idx)} style={{ fontSize: 12, color: colors.text2, paddingVertical: 2 }} numberOfLines={1}>
+                  [{row.ref ?? row.kind}] {row.label}
+                </Text>
+              ))}
+            </Panel>
+          </View>
+        ) : null}
+
         {terminal ? (
-          <View style={{ paddingHorizontal: space.md }}>
-            <Text style={{ fontSize: 12, color: colors.muted, marginTop: space.sm }}>
-              Approve uploads from the Computer screen.
-            </Text>
+          <View style={{ marginBottom: space.md }}>
+            <SectionLabel>Upload approvals</SectionLabel>
             <ApprovalPanel
               client={terminal}
               kinds={UPLOAD_KINDS}
@@ -465,7 +658,7 @@ export default function BrowserScreen() {
             />
           </View>
         ) : null}
-      </ScrollView>
+      </Sheet>
     </View>
   );
 }

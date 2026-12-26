@@ -7,7 +7,7 @@
  * slot; otherwise keeps it hidden-but-alive off-screen.
  */
 import React, { useEffect, useState } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { Dimensions, StyleSheet, View } from 'react-native';
 import { browserStore, type BrowserStoreSnapshot } from '../services/browser/browserStore';
 import { getBrowserRuntime } from '../services/browser/runtime';
 
@@ -30,6 +30,9 @@ export function PersistentBrowserHost() {
 
   const visible = snap.browserScreenVisible && snap.surfaceLayout !== null;
   const layout = snap.surfaceLayout;
+  const windowSize = Dimensions.get('window');
+  const hiddenWidth = Math.max(360, Math.round(windowSize.width));
+  const hiddenHeight = Math.max(540, Math.round(windowSize.height - 140));
 
   return (
     <View
@@ -45,7 +48,7 @@ export function PersistentBrowserHost() {
                 height: layout.height,
               },
             ]
-          : styles.hidden
+          : [styles.hidden, { width: hiddenWidth, height: hiddenHeight }]
       }
     >
       <PageSurface
@@ -67,10 +70,10 @@ const styles = StyleSheet.create({
   },
   hidden: {
     position: 'absolute',
-    left: -9999,
-    top: -9999,
-    width: 1,
-    height: 1,
-    opacity: 0,
+    left: -4000,
+    top: 0,
+    // Keep non-zero viewport and non-zero alpha so Android System WebView
+    // does not pause JS timers or collapse layout metrics while in Chat.
+    opacity: 0.01,
   },
 });

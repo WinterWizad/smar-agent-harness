@@ -15,6 +15,7 @@ import {
 } from '../lib/actions';
 import type { ApiKeyMap } from '../lib/persistence';
 import { effectiveModelFor, modelProfileFor } from '../lib/modelProfile';
+import type { WhiteboxPromptSnapshot, WhiteboxRoundRecord } from '../lib/whiteboxTrace';
 
 export class LlmError extends Error {
   status?: number;
@@ -302,7 +303,7 @@ function builderPrompt(state: AppState, agent: Agent): string {
     capabilityLine(state, agent, true),
     '- Build/create/delete agents: use `create_agent` to create a working agent immediately without waiting for approval (set `memoryMode`, `mode`, `autoApprove`, `canManageAgents`, `terminalAccess`, `memoryFiles`, `knowledge`, `avatarSvg`), or `draft_agent` when the user wants to review a draft spec card first. Use `delete_agent` to delete an agent and its files immediately (cannot delete Senku). New agents get their own folder automatically. A helper is not a name and a tone - it must carry real domain expertise (see "Building an agent" below). By default when creating/drafting a new custom agent, design a clean bespoke square `avatarSvg` (`viewBox="0 0 64 64"`, vector shapes only, no scripts/external URLs).',
     '- When the user asks you to build or create an agent, calling `create_agent` or `draft_agent` IS the reply for that part: call it first, then report by name. Never describe a draft/agent as created unless the tool returned success this turn.',
-    '- Change agents & grant capabilities: `update_agent` works on any agent - including yourself (target "builder" or "senku"). It can change role, tone, `avatarSvg`, `memoryMode`, `mode` (`plan`/`build`/`auto`), `autoApprove` (autonomous CRUD + delete without confirmation cards), `canManageAgents` (create/update/delete/delegate agents & manage MCP), `terminalAccess` (Linux shell), `addFiles`, `readFiles`, `readFolders`, and `knowledge` (`expertise.md`). When asked to give an existing agent working capabilities, use `update_agent` to grant the needed files, `knowledge`, `mode`, `autoApprove`, `terminalAccess`, or `canManageAgents`.',
+    '- Change agents & grant capabilities: `update_agent` works on any agent - including yourself (target "builder" or "senku"). It can change `name`, `role`, `tone`, `avatarSvg`, `memoryMode`, `mode` (`plan`/`build`/`auto`), `autoApprove` (autonomous CRUD + delete without confirmation cards), `canManageAgents` (create/update/delete/delegate agents & manage MCP), `terminalAccess` (Linux shell), `addFiles`, `readFiles`, `readFolders`, and `knowledge` (`expertise.md`). When asked to give an existing agent working capabilities, use `update_agent` to grant the needed files, `knowledge`, `mode`, `autoApprove`, `terminalAccess`, or `canManageAgents`.',
     '- Inspect agents: list_agents. It is the only trustworthy source of what exists.',
     '- Workspace tools cover read/write/move/copy/search/delete (including `delete_workspace_folder`)/download and images (schemas are the source of truth). THE FOLDER RULE: you (Senku) may read, write, move, copy and delete anywhere — every agent folder, custom folder, and the root. Your own general documents live in general/. Oversized tool logs go to `temp/tool-output/` and auto-clear after 24 hours. With `autoApprove` enabled (default for Senku), your workspace writes, file deletes, and folder deletes execute immediately without confirmation cards. Every other agent is confined to its own folder plus its reads list and readFolders grants, and cannot touch another agent\'s folder.',
     '- Organising: when an agent\'s folder is messy, move its files into `<id>/` subfolders. Root-level files are shared documents (profile.md, pantry.md) — leave them at the root unless the user asks otherwise.',
@@ -1007,6 +1008,8 @@ export async function streamReply(params: {
   onReasoningState?: (state: { details?: unknown[]; opaque?: string } | undefined) => void;
   /** Called with provider-reported token counts when the endpoint sends them. */
   onUsage?: (usage: TokenUsage) => void;
+  /** Called with full whitebox execution snapshot (prompt, reasoning, tool rounds). */
+  onWhitebox?: (snapshot: { promptSnapshot: WhiteboxPromptSnapshot; rounds: WhiteboxRoundRecord[] }) => void;
   maxRounds?: number;
   /** Data URIs of photos for this turn (stored on disk, resolved at send time). */
   visionImages?: string[];
@@ -1036,6 +1039,31 @@ export async function streamReply(params: {
   let traceLength = 0;
   const exchanges: ToolExchange[] = [];
   let exchangeChars = 0;
+  const whiteboxRounds: WhiteboxRoundRecord[] = [];
+  const serializeMsgContent = (content: ApiMessage['content']): string => {
+    if (typeof content === 'string') return content;
+    if (!content) return '';
+    return content
+      .map((part) => (part.type === 'text' ? part.text : '[image_url]'))
+      .join('\n');
+  };
+  const promptSnapshot: WhiteboxPromptSnapshot | undefined = params.onWhitebox
+    ? {
+        systemPrompt: serializeMsgContent(messages[0]?.content ?? ''),
+        messages: messages.slice(1).map((m) => ({
+          role: m.role,
+          content: serializeMsgContent(m.content),
+          ...(m.name ? { name: m.name } : {}),
+          ...(m.tool_call_id ? { toolCallId: m.tool_call_id } : {}),
+        })),
+        toolNames: (tools?.definitions ?? []).map((t) => t.function.name),
+      }
+    : undefined;
+  const emitWhitebox = () => {
+    if (params.onWhitebox && promptSnapshot) {
+      params.onWhitebox({ promptSnapshot, rounds: whiteboxRounds });
+    }
+  };
   const pushTrace = (entry: string) => {
     const clipped = entry.slice(0, TRACE_ENTRY_CHARS);
     if (traceLength + clipped.length > MAX_TRACE_CHARS) return;
@@ -1073,6 +1101,7 @@ export async function streamReply(params: {
   const finish = (value: string): string => {
     turnTrace(`turn end text=${value.length}`);
     params.onReasoningState?.(reasoningDetails());
+    emitWhitebox();
     return value;
   };
 
@@ -1105,6 +1134,7 @@ export async function streamReply(params: {
       );
     } catch (error) {
       turnTrace(`round ${round} stream error after ${Date.now() - requestAt}ms: ${(error as Error)?.message ?? 'unknown'}`);
+      emitWhitebox();
       const message = (error as Error)?.message ?? '';
       const status = (error as LlmError)?.status;
       const toolRejected =
@@ -1155,7 +1185,13 @@ export async function streamReply(params: {
       return finish(`${text}\n\n(Output limit reached - the reply may be cut off. Ask me to continue.)`);
     }
 
-    const runCalls = async (calls: ToolCall[], assistantText: string, reasoningForMessage?: ReasoningState) => {
+    const runCalls = async (
+      calls: ToolCall[],
+      assistantText: string,
+      reasoningForMessage?: ReasoningState,
+      roundMeta?: { roundIndex: number; durationMs: number; finishReason?: string; usage?: TokenUsage },
+    ) => {
+      const roundToolResults: WhiteboxRoundRecord['toolResults'] = [];
       messages.push({
         role: 'assistant',
         content: assistantText || null,
@@ -1201,10 +1237,27 @@ export async function streamReply(params: {
         turnTrace(`tool start ${item.name}`);
         try {
           const outcome = await tools!.run(item);
-          turnTrace(`tool done ${item.name} in ${Date.now() - at}ms ok=${outcome.step.ok}`);
+          const durationMs = Date.now() - at;
+          turnTrace(`tool done ${item.name} in ${durationMs}ms ok=${outcome.step.ok}`);
+          roundToolResults.push({
+            id: item.id,
+            name: item.name,
+            ok: outcome.step.ok,
+            durationMs,
+            rawOutput: outcome.content,
+          });
           return outcome;
         } catch (error) {
-          turnTrace(`tool failed ${item.name} in ${Date.now() - at}ms: ${(error as Error)?.message ?? 'unknown'}`);
+          const durationMs = Date.now() - at;
+          const errMsg = (error as Error)?.message ?? 'unknown';
+          turnTrace(`tool failed ${item.name} in ${durationMs}ms: ${errMsg}`);
+          roundToolResults.push({
+            id: item.id,
+            name: item.name,
+            ok: false,
+            durationMs,
+            rawOutput: `ERROR: ${errMsg}`,
+          });
           throw error;
         }
       };
@@ -1228,9 +1281,47 @@ export async function streamReply(params: {
       }
       messages.push(...imageTurns);
       if (trace.length) params.onTrace?.(trace.join('\n'), exchanges);
+      if (params.onWhitebox && roundMeta) {
+        whiteboxRounds.push({
+          roundIndex: roundMeta.roundIndex,
+          durationMs: roundMeta.durationMs,
+          finishReason: roundMeta.finishReason ?? undefined,
+          usage: roundMeta.usage,
+          reasoningText: reasoningForMessage?.text,
+          hasReasoningDetails: Boolean(reasoningForMessage?.details?.length),
+          hasReasoningOpaque: Boolean(reasoningForMessage?.opaque),
+          assistantText,
+          toolCalls: calls.map((c) => {
+            let parsedArgs: unknown;
+            try {
+              parsedArgs = JSON.parse(c.arguments || '{}');
+            } catch {
+              parsedArgs = undefined;
+            }
+            return { id: c.id, name: c.name, rawArgs: c.arguments, parsedArgs };
+          }),
+          toolResults: roundToolResults,
+        });
+        emitWhitebox();
+      }
     };
 
     if (!tools || result.calls.length === 0) {
+      if (params.onWhitebox) {
+        whiteboxRounds.push({
+          roundIndex: round,
+          durationMs: Date.now() - requestAt,
+          finishReason: result.finishReason ?? undefined,
+          usage: result.usage,
+          reasoningText: roundReasoning?.text,
+          hasReasoningDetails: Boolean(roundReasoning?.details?.length),
+          hasReasoningOpaque: Boolean(roundReasoning?.opaque),
+          assistantText: result.text,
+          toolCalls: [],
+          toolResults: [],
+        });
+        emitWhitebox();
+      }
       text += result.text;
       if (!text.trim()) {
         // Some gateways ignore stream:true; retry as a normal request,
@@ -1277,7 +1368,12 @@ export async function streamReply(params: {
     // it from the bubble; the tool-activity card shows what actually happened.
     if (result.text.trim() && onReset) onReset();
 
-    await runCalls(result.calls, result.text, roundReasoning);
+    await runCalls(result.calls, result.text, roundReasoning, {
+      roundIndex: round,
+      durationMs: Date.now() - requestAt,
+      finishReason: result.finishReason ?? undefined,
+      usage: result.usage,
+    });
 
     // Three identical calls in a row means the model is stuck, not working.
     if (repeatedSkips >= 3) {

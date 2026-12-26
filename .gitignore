@@ -16,3 +16,7 @@ mobile/dist/
 engine/app/src/main/jniLibs/
 engine/app/src/main/assets/rootfs/
 engine/build/runtime-fetch/
+
+# Pulled device whitebox test runs
+tester/runs/*
+!tester/runs/.gitkeep

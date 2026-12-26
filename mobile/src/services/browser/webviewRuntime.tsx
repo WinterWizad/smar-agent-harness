@@ -80,12 +80,15 @@ export const WebViewPageSurface: BrowserPageSurface = function WebViewPageSurfac
 
   useEffect(() => {
     activeWebView = ref.current;
-    currentUrl = url;
     return () => {
       if (activeWebView === ref.current) {
         activeWebView = null;
       }
     };
+  }, []);
+
+  useEffect(() => {
+    currentUrl = url;
   }, [url]);
 
   const handleMessage = (event: WebViewMessageEvent) => {
@@ -111,7 +114,10 @@ export const WebViewPageSurface: BrowserPageSurface = function WebViewPageSurfac
       }}
     >
       <NativeWebView
-        ref={ref}
+        ref={(node: any) => {
+          ref.current = node;
+          if (node) activeWebView = node;
+        }}
         source={{ uri: url }}
         style={styles.webview}
         javaScriptEnabled

@@ -35,6 +35,12 @@ import {
   shouldScrollOnMessageEvent,
 } from '../lib/chatScroll';
 import {
+  appendWhiteboxTurn,
+  type WhiteboxPromptSnapshot,
+  type WhiteboxRoundRecord,
+  type WhiteboxVerificationRecord,
+} from '../lib/whiteboxTrace';
+import {
   activeSessionId,
   applyCompaction,
   contextAllowance,
@@ -668,6 +674,14 @@ export default function ChatScreen() {
     let reasoningState: { details?: unknown[]; opaque?: string } | undefined;
     let turnSteps: ToolStep[] = [];
     let turnController: AbortController | null = null;
+    const turnStartedAt = Date.now();
+    let whiteboxSnapshot: { promptSnapshot: WhiteboxPromptSnapshot; rounds: WhiteboxRoundRecord[] } | undefined;
+    let whiteboxVerification: WhiteboxVerificationRecord | undefined;
+    let whiteboxStatus: 'done' | 'stopped' | 'failed' = 'done';
+    let whiteboxReply = '';
+    let whiteboxError: string | undefined;
+    let verifyStarted = 0;
+    const verifyAttempts: NonNullable<WhiteboxVerificationRecord['attempts']> = [];
 
     try {
       if (configured) {
@@ -1028,6 +1042,9 @@ export default function ChatScreen() {
             traceText = trace;
             toolExchanges = exchanges;
           },
+          onWhitebox: (snapshot) => {
+            whiteboxSnapshot = snapshot;
+          },
           onReasoningState: (reasoning) => {
             reasoningState = reasoning;
           },
@@ -1076,7 +1093,15 @@ export default function ChatScreen() {
           ensureActive();
 
           const MAX_REPAIRS = 2;
-          const verifyStarted = Date.now();
+          verifyStarted = Date.now();
+          whiteboxVerification = {
+            triggered: true,
+            reason: postTrigger.reason,
+            expectVisual: postTrigger.expectVisual,
+            criteria,
+            attempts: verifyAttempts,
+            finalVerdict: 'skipped',
+          };
           for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
             ensureActive();
             if (Date.now() - verifyStarted > 80_000) {
@@ -1132,10 +1157,21 @@ export default function ChatScreen() {
             }
 
             if (allFailures.length === 0) {
+              verifyAttempts.push({ attempt, passed: true });
+              if (whiteboxVerification) {
+                whiteboxVerification.finalVerdict = attempt === 0 ? 'pass' : 'repaired';
+                whiteboxVerification.totalDurationMs = Date.now() - verifyStarted;
+              }
               verificationMeta = undefined;
               break;
             }
 
+            verifyAttempts.push({
+              attempt,
+              passed: false,
+              feedback: allFailures.join('; '),
+              repaired: attempt < MAX_REPAIRS && !controller.signal.aborted,
+            });
             if (attempt < MAX_REPAIRS && !controller.signal.aborted) {
               setPlaceholder((message) => {
                 message.text = `Repairing output (${attempt + 1}/${MAX_REPAIRS})…`;
@@ -1232,6 +1268,11 @@ export default function ChatScreen() {
         }
         // Rebuild finalText as cleaned prose for persistence.
         const cleanedText = textParts || (hasVisual ? '' : finalText);
+        whiteboxReply = cleanedText;
+        if (whiteboxVerification && whiteboxVerification.finalVerdict === 'skipped' && verifyAttempts.length > 0) {
+          whiteboxVerification.finalVerdict = 'exhausted';
+          whiteboxVerification.totalDurationMs = Date.now() - verifyStarted;
+        }
 
         setPlaceholder((message) => {
           message.text = cleanedText;
@@ -1437,6 +1478,8 @@ export default function ChatScreen() {
       const message = (caught as Error)?.message ?? 'Something went wrong.';
       const partial = streamed.trim();
       if ((caught as Error)?.name === 'AbortError') {
+        whiteboxStatus = 'stopped';
+        whiteboxReply = partial;
         // Keep whatever streamed before Stop, but never persist partial HTML
         // from an unclosed visual fence.
         const safePartial = parseVisualSegments(partial, { streaming: true })
@@ -1451,6 +1494,8 @@ export default function ChatScreen() {
         });
         if (!isStale()) retryRef.current = null;
       } else if (isStale()) {
+        whiteboxStatus = 'stopped';
+        whiteboxReply = partial;
         // The chat/turn context changed mid-flight: settle the old bubble
         // without arming retries or touching the new chat's state.
         setPlaceholder((item) => {
@@ -1459,6 +1504,9 @@ export default function ChatScreen() {
           item.error = undefined;
         });
       } else {
+        whiteboxStatus = 'failed';
+        whiteboxReply = partial;
+        whiteboxError = message;
         // Keep partial text, but mark the turn as failed. Never persist partial
         // HTML from an unclosed visual fence.
         const safePartialFailed = parseVisualSegments(partial, { streaming: true })
@@ -1485,6 +1533,28 @@ export default function ChatScreen() {
     } finally {
       // Stop or provider error after a tool ran: keep its side effects and
       // show the tool card so the user knows what changed.
+      if (configured && state.settings.whiteboxTraceEnabled === true) {
+        void appendWhiteboxTurn({
+          turnId: placeholderId,
+          timestamp: new Date(turnStartedAt).toISOString(),
+          sessionId: sessionId ?? 'default',
+          agentId,
+          agentName: agent.name,
+          provider: state.settings.provider,
+          model: effectiveModelFor(state.settings, agent),
+          mode: agent.mode ?? 'auto',
+          userText: text,
+          promptSnapshot: whiteboxSnapshot?.promptSnapshot,
+          rounds: whiteboxSnapshot?.rounds ?? [],
+          verification: whiteboxVerification,
+          finalOutcome: {
+            status: whiteboxStatus,
+            replyText: whiteboxReply || streamed,
+            ...(whiteboxError ? { error: whiteboxError } : {}),
+            totalDurationMs: Date.now() - turnStartedAt,
+          },
+        }).catch(() => undefined);
+      }
       if (working && !persistedWorking) {
         persistToolWrites(working);
         persistedWorking = true;

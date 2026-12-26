@@ -1,6 +1,23 @@
 import { Platform } from 'react-native';
 import * as Notifications from 'expo-notifications';
 import type { ScheduledReminder } from '../types';
+import {
+  NOTIFICATION_CATEGORY_ALERT,
+  NOTIFICATION_CATEGORY_REMINDER,
+  parseNotificationResponse,
+  type NotificationActionId,
+  type NotificationMeta,
+  type ParsedNotificationAction,
+} from './notificationActions';
+
+export {
+  NOTIFICATION_CATEGORY_ALERT,
+  NOTIFICATION_CATEGORY_REMINDER,
+  parseNotificationResponse,
+  type NotificationActionId,
+  type NotificationMeta,
+  type ParsedNotificationAction,
+};
 
 /**
  * Local notifications for the agent tools (`send_notification`,
@@ -76,11 +93,68 @@ async function ensurePermission(): Promise<boolean> {
   }
 }
 
-function contentFor(title: string, body: string, muted: boolean): Notifications.NotificationContentInput {
+let categoriesRegistered = false;
+
+/** Register interactive action buttons on Android/iOS notifications. */
+export async function registerNotificationCategories(): Promise<void> {
+  if (categoriesRegistered) return;
+  if (typeof Notifications.setNotificationCategoryAsync !== 'function') return;
+  try {
+    await Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORY_REMINDER, [
+      {
+        identifier: 'snooze-15m',
+        buttonTitle: 'Snooze 15m',
+        options: { opensAppToForeground: false },
+      },
+      {
+        identifier: 'mark-done',
+        buttonTitle: 'Mark done',
+        options: { opensAppToForeground: false },
+      },
+      {
+        identifier: 'open-chat',
+        buttonTitle: 'Open chat',
+        options: { opensAppToForeground: true },
+      },
+    ]);
+    await Notifications.setNotificationCategoryAsync(NOTIFICATION_CATEGORY_ALERT, [
+      {
+        identifier: 'open-chat',
+        buttonTitle: 'Open chat',
+        options: { opensAppToForeground: true },
+      },
+      {
+        identifier: 'dismiss',
+        buttonTitle: 'Dismiss',
+        options: { opensAppToForeground: false },
+      },
+    ]);
+    categoriesRegistered = true;
+  } catch {
+    // Non-fatal on unsupported platforms.
+  }
+}
+
+function contentFor(
+  title: string,
+  body: string,
+  muted: boolean,
+  meta?: NotificationMeta,
+): Notifications.NotificationContentInput {
+  const kind = meta?.kind ?? 'alert';
   return {
     title,
     body,
     sound: muted ? false : 'default',
+    categoryIdentifier: kind === 'reminder' ? NOTIFICATION_CATEGORY_REMINDER : NOTIFICATION_CATEGORY_ALERT,
+    data: {
+      kind,
+      ...(meta?.agentId ? { agentId: meta.agentId } : {}),
+      ...(meta?.reminderId ? { reminderId: meta.reminderId } : {}),
+      title,
+      body,
+      muted,
+    },
     ...(Platform.OS === 'android' ? { channelId: muted ? SILENT_CHANNEL_ID : CHANNEL_ID } : {}),
   };
 }
@@ -89,11 +163,17 @@ const deniedMessage =
   'Notifications are blocked on this phone (system settings > SMAR > Notifications). Nothing was scheduled.';
 
 /** Shows a notification immediately. */
-export async function sendNotification(title: string, body: string, muted = false): Promise<void> {
+export async function sendNotification(
+  title: string,
+  body: string,
+  muted = false,
+  meta?: NotificationMeta,
+): Promise<void> {
   if (!(await ensurePermission())) throw new Error(deniedMessage);
   await ensureChannel(muted);
+  await registerNotificationCategories();
   await Notifications.scheduleNotificationAsync({
-    content: contentFor(title, body, muted),
+    content: contentFor(title, body, muted, { ...meta, kind: meta?.kind ?? 'alert' }),
     trigger: null,
   });
 }
@@ -106,6 +186,7 @@ export async function scheduleReminder(
   when: Date,
   repeat: 'once' | 'daily' | 'weekly' = 'once',
   muted = false,
+  meta?: NotificationMeta,
 ): Promise<string> {
   if (Number.isNaN(when.getTime())) throw new Error('That is not a valid date.');
   // Only a one-off must be in the future; a daily/weekly reminder only takes
@@ -113,6 +194,7 @@ export async function scheduleReminder(
   if (repeat === 'once' && when.getTime() <= Date.now() + 5_000) throw new Error('That time is in the past.');
   if (!(await ensurePermission())) throw new Error(deniedMessage);
   await ensureChannel(muted);
+  await registerNotificationCategories();
   const channel = Platform.OS === 'android' ? { channelId: muted ? SILENT_CHANNEL_ID : CHANNEL_ID } : {};
   const trigger: Notifications.NotificationTriggerInput =
     repeat === 'once'
@@ -133,9 +215,52 @@ export async function scheduleReminder(
             ...channel,
           };
   return Notifications.scheduleNotificationAsync({
-    content: contentFor(title, body, muted),
+    content: contentFor(title, body, muted, { ...meta, kind: 'reminder' }),
     trigger,
   });
+}
+
+/** Execute a user-tapped notification action (snooze, mark-done, dismiss, or open chat). */
+export async function executeNotificationAction(
+  parsed: ParsedNotificationAction,
+  handlers: {
+    onOpenChat?: (agentId: string | undefined, kind: 'reminder' | 'alert') => void;
+    onCompleteReminder?: (reminderId: string | undefined, title: string) => void;
+    onNotice?: (message: string) => void;
+  },
+): Promise<void> {
+  const dismissCurrent = async () => {
+    if (parsed.notificationId && typeof Notifications.dismissNotificationAsync === 'function') {
+      await Notifications.dismissNotificationAsync(parsed.notificationId).catch(() => undefined);
+    }
+  };
+  if (parsed.action === 'snooze-15m') {
+    await scheduleReminder(
+      parsed.title,
+      parsed.body,
+      new Date(Date.now() + 15 * 60_000),
+      'once',
+      parsed.muted,
+      { kind: 'reminder', agentId: parsed.agentId, reminderId: parsed.reminderId },
+    ).catch(() => undefined);
+    await dismissCurrent();
+    handlers.onNotice?.(`Snoozed "${parsed.title}" for 15 minutes`);
+    return;
+  }
+  if (parsed.action === 'mark-done') {
+    if (parsed.reminderId) {
+      await cancelReminder(parsed.reminderId).catch(() => undefined);
+    }
+    handlers.onCompleteReminder?.(parsed.reminderId, parsed.title);
+    await dismissCurrent();
+    handlers.onNotice?.(`Marked "${parsed.title}" done`);
+    return;
+  }
+  if (parsed.action === 'dismiss') {
+    await dismissCurrent();
+    return;
+  }
+  handlers.onOpenChat?.(parsed.agentId, parsed.kind);
 }
 
 /** Cancels every OS reminder and schedules the stored list again (used after
@@ -155,6 +280,7 @@ export async function rescheduleReminders(
         new Date(reminder.when),
         reminder.repeat,
         muted,
+        { kind: 'reminder', agentId: reminder.agentId, reminderId: reminder.id },
       );
       restored.push({ ...reminder, id });
     } catch {

@@ -33,6 +33,7 @@ import { AuditLogPanel } from '../components/AuditLogPanel';
 import { ApprovalPanel } from '../components/ApprovalPanel';
 import type { AuditEntry } from '../services/terminal/auditLog';
 import { buildDiagnostics, exportBackup, MAX_SHARE_CHARS, parseBackup } from '../lib/backup';
+import { clearWhiteboxTurns, formatWhiteboxBundle, readWhiteboxTurns } from '../lib/whiteboxTrace';
 import { pingProvider } from '../services/llm';
 import type { McpServerConfig, ProviderId } from '../types';
 import { Avatar, Button, Divider, IconButton, Panel, Segmented, Sheet, Switch } from '../components/ui';
@@ -335,6 +336,47 @@ export function AdvancedScreen() {
     } catch {
       showToast('Could not open the share sheet');
     }
+  };
+
+  const exportWhiteboxTrace = async () => {
+    try {
+      const turns = await readWhiteboxTurns();
+      const audit = await appAuditLog()
+        .entries(100)
+        .then((res) => res.entries)
+        .catch(() => []);
+      const bundle = formatWhiteboxBundle({
+        turns,
+        diagnostics: buildDiagnostics(state),
+        auditEntries: audit,
+      });
+      if (bundle.length > MAX_SHARE_CHARS) {
+        const permissions = await FileSystemLegacy.StorageAccessFramework.requestDirectoryPermissionsAsync();
+        if (!permissions.granted) return;
+        const stamp = new Date().toISOString().slice(0, 16).replace(/[:T]/g, '-');
+        const uri = await FileSystemLegacy.StorageAccessFramework.createFileAsync(
+          permissions.directoryUri,
+          `smar-whitebox-${stamp}.json`,
+          'application/json',
+        );
+        await FileSystemLegacy.StorageAccessFramework.writeAsStringAsync(uri, bundle, {
+          encoding: FileSystemLegacy.EncodingType.UTF8,
+        });
+        showToast(`Whitebox trace (${turns.length} turns) saved`);
+        return;
+      }
+      await Share.share({
+        title: `SMAR whitebox trace (${turns.length} turns)`,
+        message: bundle,
+      });
+    } catch {
+      showToast('Could not export whitebox trace');
+    }
+  };
+
+  const clearWhiteboxTrace = async () => {
+    await clearWhiteboxTurns().catch(() => undefined);
+    showToast('Whitebox traces cleared');
   };
 
   const { importSnapshot } = useStore();
@@ -1163,6 +1205,35 @@ export function AdvancedScreen() {
           <SettingsSyncPanel client={terminalClient} local={state.settings} onNotice={showToast} />
           <Divider />
           <ReleaseStatusPanel runtime={getTerminalRuntime()} />
+        </Panel>
+
+        <Text style={styles.sectionTitle}>Whitebox testing</Text>
+        <Panel flush style={{ paddingHorizontal: space.md, marginBottom: space.md }}>
+          <View style={styles.row}>
+            <Ionicons name="bug-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Whitebox trace recording</Text>
+            <Switch
+              label="Whitebox trace recording"
+              value={state.settings.whiteboxTraceEnabled === true}
+              onChange={(value) => {
+                setSetting('whiteboxTraceEnabled', value);
+                showToast(value ? 'Whitebox trace recording enabled' : 'Whitebox trace recording disabled');
+              }}
+            />
+          </View>
+          <Divider />
+          <Pressable style={styles.row} onPress={exportWhiteboxTrace} accessibilityRole="button">
+            <Ionicons name="download-outline" size={18} color={colors.text2} />
+            <Text style={styles.rowLabel}>Export whitebox trace</Text>
+            <Text style={styles.rowValue}>Prompts, reasoning, tools</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
+          <Divider />
+          <Pressable style={styles.row} onPress={clearWhiteboxTrace} accessibilityRole="button">
+            <Ionicons name="trash-outline" size={18} color={colors.accent} />
+            <Text style={[styles.rowLabel, { color: colors.accent }]}>Clear whitebox traces</Text>
+            <Ionicons name="chevron-forward" size={16} color={colors.muted} />
+          </Pressable>
         </Panel>
 
         <Text style={styles.sectionTitle}>Computer & browser engine</Text>

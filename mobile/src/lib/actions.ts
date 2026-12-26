@@ -618,9 +618,6 @@ export function pruneOrphanedAgentFiles(state: AppState): WorkspaceFile[] {
   for (const file of state.files) {
     const path = filePath(file);
     const top = pathTopFolder(path).toLowerCase();
-    if (file.agent && !liveIds.has(file.agent) && top && !reservedFolders.has(top) && !liveFolders.has(top)) {
-      orphanFolders.add(top);
-    }
     const base = pathName(path).toLowerCase();
     if (
       top &&
