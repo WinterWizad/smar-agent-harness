@@ -20,7 +20,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useStore } from '../store/AppStore';
 import { useTheme, radius, space } from '../theme';
 import { PROVIDERS, providerById } from '../lib/providers';
-import { requestProfileLine } from '../lib/modelProfile';
+import { CAPABILITY_PRESETS, requestProfileLine } from '../lib/modelProfile';
 import { clearDemoData, hasDemoData, pushAudit } from '../lib/actions';
 import { TERMINAL_SETTING_BOUNDS } from '../lib/terminalState';
 import { appAuditLog, recordShellAccess, uiCorrelation } from '../services/terminal/auditService';
@@ -35,7 +35,7 @@ import type { AuditEntry } from '../services/terminal/auditLog';
 import { buildDiagnostics, exportBackup, MAX_SHARE_CHARS, parseBackup } from '../lib/backup';
 import { clearWhiteboxTurns, formatWhiteboxBundle, readWhiteboxTurns } from '../lib/whiteboxTrace';
 import { pingProvider } from '../services/llm';
-import type { McpServerConfig, ProviderId } from '../types';
+import type { CapabilityPreset, McpServerConfig, ProviderId, ReasoningMode } from '../types';
 import { Avatar, Button, Divider, IconButton, Panel, Segmented, Sheet, Switch } from '../components/ui';
 import type { RootStackParamList } from '../navigation';
 
@@ -244,12 +244,50 @@ export function AdvancedScreen() {
     showToast('Custom model selected');
   };
 
+  const applyPreset = (presetId: Exclude<CapabilityPreset, 'custom'>) => {
+    const preset = CAPABILITY_PRESETS[presetId];
+    update((draft) => {
+      draft.settings.capabilityPreset = preset.id;
+      draft.settings.reasoningMode = preset.reasoningMode;
+      draft.settings.maxTokens = preset.maxTokens;
+      draft.settings.historyBudgetTokens = preset.historyBudgetTokens;
+      draft.settings.maxToolRounds = preset.maxToolRounds;
+    });
+    showToast(`${preset.label} preset applied`);
+  };
+
+  const setReasoningMode = (mode: ReasoningMode) => {
+    update((draft) => {
+      draft.settings.reasoningMode = mode;
+      draft.settings.capabilityPreset = 'custom';
+    });
+  };
+
+  const setHistoryBudget = (tokens: number) => {
+    update((draft) => {
+      draft.settings.historyBudgetTokens = tokens;
+      draft.settings.capabilityPreset = 'custom';
+    });
+  };
+
+  const stepRounds = (direction: 1 | -1) => {
+    const current = state.settings.maxToolRounds ?? 48;
+    const next = Math.min(96, Math.max(16, current + direction * 8));
+    update((draft) => {
+      draft.settings.maxToolRounds = next;
+      draft.settings.capabilityPreset = 'custom';
+    });
+  };
+
   const stepParam = (key: ParamKey, direction: 1 | -1) => {
     const meta = PARAM_META[key];
     const current = Number(state.settings[key]);
     const next = Math.min(meta.max, Math.max(meta.min, current + direction * meta.step));
     const rounded = Number(next.toFixed(meta.decimals));
-    setSetting(key, rounded);
+    update((draft) => {
+      draft.settings[key] = rounded;
+      if (key === 'maxTokens') draft.settings.capabilityPreset = 'custom';
+    });
   };
 
   const confirmClearDemo = () => {
@@ -589,7 +627,7 @@ export function AdvancedScreen() {
             <Ionicons name="options-outline" size={18} color={colors.text2} />
             <Text style={styles.rowLabel}>Model settings</Text>
             <Text style={styles.rowValue}>
-              {state.settings.temperature.toFixed(1)} · {state.settings.maxTokens}
+              {state.settings.temperature.toFixed(1)} · {state.settings.maxTokens} · {state.settings.reasoningMode ?? 'auto'}
             </Text>
             <Ionicons name="chevron-forward" size={16} color={colors.muted} />
           </Pressable>
@@ -600,6 +638,73 @@ export function AdvancedScreen() {
             <Text style={styles.rowValue}>{keyCount ? `${keyCount} saved` : 'None saved'}</Text>
             <Ionicons name="chevron-forward" size={16} color={colors.muted} />
           </Pressable>
+        </Panel>
+
+        <Text style={styles.sectionTitle}>Capability preset & reasoning</Text>
+        <Panel flush style={{ paddingHorizontal: space.md, paddingVertical: 12, marginBottom: space.md, gap: 10 }}>
+          <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+            <Text style={{ fontSize: 13, fontWeight: '500', color: colors.text }}>Capability preset</Text>
+            <Text style={{ fontSize: 12, color: colors.muted }}>
+              {state.settings.capabilityPreset === 'custom'
+                ? 'Custom'
+                : CAPABILITY_PRESETS[state.settings.capabilityPreset ?? 'balanced'].label}
+            </Text>
+          </View>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {(['fast', 'balanced', 'deep'] as const).map((id) => {
+              const active = state.settings.capabilityPreset === id;
+              return (
+                <Pressable
+                  key={id}
+                  onPress={() => applyPreset(id)}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 8,
+                    borderRadius: radius,
+                    borderWidth: 1,
+                    borderColor: active ? colors.accent : colors.line,
+                    backgroundColor: active ? colors.badge : colors.soft,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 13, fontWeight: '600', color: active ? colors.accent : colors.text }}>
+                    {CAPABILITY_PRESETS[id].label}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+          <Text style={{ fontSize: 12, color: colors.muted }}>
+            {state.settings.capabilityPreset === 'custom'
+              ? 'Custom limits active (manual values preserved).'
+              : CAPABILITY_PRESETS[state.settings.capabilityPreset ?? 'balanced'].description}
+          </Text>
+          <Divider />
+          <Text style={{ fontSize: 13, fontWeight: '500', color: colors.text }}>Reasoning effort</Text>
+          <View style={{ flexDirection: 'row', gap: 6 }}>
+            {(['off', 'auto', 'low', 'medium', 'high'] as const).map((mode) => {
+              const active = (state.settings.reasoningMode ?? 'auto') === mode;
+              return (
+                <Pressable
+                  key={mode}
+                  onPress={() => setReasoningMode(mode)}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 7,
+                    borderRadius: radius,
+                    borderWidth: 1,
+                    borderColor: active ? colors.accent : colors.line,
+                    backgroundColor: active ? colors.badge : colors.soft,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: active ? colors.accent : colors.text }}>
+                    {mode}
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
         </Panel>
 
         <Text style={styles.sectionTitle}>Helper models</Text>
@@ -648,7 +753,22 @@ export function AdvancedScreen() {
             <TextInput
               value={state.settings.verifierModel ?? ''}
               onChangeText={(value) => setSetting('verifierModel', value)}
-              placeholder="Leave blank to use active helper model"
+              placeholder="Leave blank to use utility or helper model"
+              placeholderTextColor={colors.muted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              style={styles.compactInput}
+            />
+          </View>
+          <Divider />
+          <View style={{ paddingVertical: 10, gap: 6 }}>
+            <Text style={{ fontSize: 13, fontWeight: '500', color: colors.text }}>
+              Fast utility model (summaries & fallback)
+            </Text>
+            <TextInput
+              value={state.settings.utilityModel ?? ''}
+              onChangeText={(value) => setSetting('utilityModel', value)}
+              placeholder="Optional non-reasoning model for compaction"
               placeholderTextColor={colors.muted}
               autoCapitalize="none"
               autoCorrect={false}
@@ -761,7 +881,7 @@ export function AdvancedScreen() {
       </Sheet>
 
       {/* Model settings */}
-      <Sheet visible={sheet === 'params'} onClose={() => setSheet('ai')} title="Model settings">
+      <Sheet visible={sheet === 'params'} onClose={() => setSheet('ai')} title="Model settings" scroll>
         <Text style={styles.sheetCopy}>Used for every chat unless a helper has its own model.</Text>
         {(Object.keys(PARAM_META) as ParamKey[]).map((key) => {
           const meta = PARAM_META[key];
@@ -786,6 +906,67 @@ export function AdvancedScreen() {
             </View>
           );
         })}
+        <View style={[styles.row, { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={{ fontSize: 14, color: colors.text }}>Max tool rounds</Text>
+            <Text style={{ fontSize: 11, color: colors.muted }}>Loop ceiling per turn</Text>
+          </View>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
+            <Pressable onPress={() => stepRounds(-1)} accessibilityLabel="Decrease max tool rounds" hitSlop={8}>
+              <Ionicons name="remove-circle-outline" size={24} color={colors.muted} />
+            </Pressable>
+            <Text style={{ fontSize: 14, color: colors.text, minWidth: 58, textAlign: 'center' }}>
+              {state.settings.maxToolRounds ?? 48}
+            </Text>
+            <Pressable onPress={() => stepRounds(1)} accessibilityLabel="Increase max tool rounds" hitSlop={8}>
+              <Ionicons name="add-circle-outline" size={24} color={colors.muted} />
+            </Pressable>
+          </View>
+        </View>
+        <View style={{ paddingVertical: 10, gap: 8, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line }}>
+          <Text style={{ fontSize: 14, color: colors.text }}>History token budget</Text>
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            {[9000, 24000, 48000, 64000].map((budget) => {
+              const active = (state.settings.historyBudgetTokens ?? 24000) === budget;
+              return (
+                <Pressable
+                  key={budget}
+                  onPress={() => setHistoryBudget(budget)}
+                  style={{
+                    flex: 1,
+                    paddingVertical: 7,
+                    borderRadius: radius,
+                    borderWidth: 1,
+                    borderColor: active ? colors.accent : colors.line,
+                    backgroundColor: active ? colors.badge : colors.soft,
+                    alignItems: 'center',
+                  }}
+                >
+                  <Text style={{ fontSize: 12, fontWeight: '600', color: active ? colors.accent : colors.text }}>
+                    {Math.round(budget / 1000)}k
+                  </Text>
+                </Pressable>
+              );
+            })}
+          </View>
+        </View>
+        <View style={{ paddingVertical: 10, gap: 6, borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.line }}>
+          <Text style={{ fontSize: 14, color: colors.text }}>Custom context window (optional)</Text>
+          <Text style={{ fontSize: 11, color: colors.muted }}>
+            Tokens (leave 0/blank to use model profile)
+          </Text>
+          <TextInput
+            value={state.settings.contextWindowOverride ? String(state.settings.contextWindowOverride) : ''}
+            onChangeText={(raw) => {
+              const num = Number(raw.replace(/[^\d]/g, ''));
+              setSetting('contextWindowOverride', Number.isFinite(num) && num > 0 ? num : 0);
+            }}
+            placeholder="Auto from model profile"
+            placeholderTextColor={colors.muted}
+            keyboardType="number-pad"
+            style={styles.compactInput}
+          />
+        </View>
       </Sheet>
 
       {/* Keys */}

@@ -70,7 +70,7 @@ async function runJob(
         placeholder.text = (placeholder.text ?? '') + delta;
       },
       tools: runner,
-      maxRounds: 6,
+      maxRounds: 18,
     });
     const finalText = (reply || placeholder.text || '').trim();
     if (!finalText) throw new Error('The model returned an empty reply.');

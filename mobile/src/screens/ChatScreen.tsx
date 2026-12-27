@@ -56,7 +56,7 @@ import {
   switchSession,
   transcriptForSummary,
 } from '../lib/sessions';
-import { effectiveModelFor, modelProfileFor } from '../lib/modelProfile';
+import { effectiveModelFor, modelProfileFor, verifierProfileFor } from '../lib/modelProfile';
 import { likelyVisionModel } from '../lib/providers';
 import {
   agentById,
@@ -86,6 +86,27 @@ import {
   summarizeHistory,
 } from '../services/llm';
 import {
+  abortActiveRun,
+  applyCompleteTask,
+  applyUpdatePlan,
+  clearRunPending,
+  createRunStallTracker,
+  createTaskRun,
+  evaluateNoToolResponse,
+  evaluateRunStall,
+  extendRunBudget,
+  formatRunContextBlock,
+  inferRunProfile,
+  latestSessionRun,
+  recordToolEnd,
+  recordToolStart,
+  registerActiveRun,
+  setRunPending,
+  unregisterActiveRun,
+  upsertRunInState,
+} from '../services/agentRun';
+import { TaskRunCard } from '../components/TaskRunCard';
+import {
   buildCriteriaPrompt,
   buildEvaluationPrompt,
   buildRepairPrompt,
@@ -114,7 +135,7 @@ import { VisualActionValidator } from '../visual/validateAction';
 import { parseVisualSegments } from '../visual/uiBlocks';
 import { groupToolSteps, toolGroupLines } from '../lib/toolLog';
 import { plainToolStep, summarizeToolWork } from '../lib/toolCopy';
-import type { Attachment, Draft, Message, WorkspaceFile } from '../types';
+import type { AppState, Attachment, Draft, Message, WorkspaceFile } from '../types';
 import type { RootStackParamList } from '../navigation';
 import {
   Avatar,
@@ -196,6 +217,7 @@ export default function ChatScreen() {
   const [sheet, setSheet] = useState<'agent' | 'sessions' | 'edit' | 'attach' | null>(null);
   const [editingDraft, setEditingDraft] = useState<Draft | null>(null);
   const [compactBusy, setCompactBusy] = useState(false);
+  const [dismissedRunIds, setDismissedRunIds] = useState<Set<string>>(() => new Set());
   const [, forceRetryRender] = useState(0);
 
   // The drain read: a bar that empties while compaction runs, then refills.
@@ -495,6 +517,7 @@ export default function ChatScreen() {
   const modelContextWindow = modelProfileFor(
     state.settings.provider,
     effectiveModelFor(state.settings, agent),
+    state.settings.contextWindowOverride,
   ).contextWindow;
 
   const persistToolWrites = (workingState: typeof state) => {
@@ -525,7 +548,7 @@ export default function ChatScreen() {
     });
   };
 
-  const send = async (preset?: string, options?: { retry?: boolean; auto?: boolean }) => {
+  const send = async (preset?: string, options?: { retry?: boolean; auto?: boolean; resumeRun?: import('../types').TaskRun }) => {
     // `sending` is async state: two fast taps could both pass that guard.
     if (sendingRef.current) return;
     const failed = options?.retry ? retryRef.current : null;
@@ -533,7 +556,19 @@ export default function ChatScreen() {
       if (!failed || autoRetryRef.current >= 3 || !AUTO_RETRYABLE.test(failed.error)) return;
     }
     const retrying = Boolean(failed);
-    const text = retrying ? failed!.text : (preset ?? input).trim();
+    const resumingRun = options?.resumeRun;
+    // A normal reply to a run paused on a blocker (waiting_user) resumes it.
+    const waitingRun =
+      !retrying && !resumingRun
+        ? latestSessionRun(state.runs, agentId, sessionId ?? 'default')
+        : undefined;
+    const resumeTarget =
+      resumingRun ?? (waitingRun && waitingRun.status === 'waiting_user' ? waitingRun : undefined);
+    const text = retrying
+      ? failed!.text
+      : resumingRun
+        ? (preset ?? 'Continue the active task from the checkpoint.').trim()
+        : (preset ?? input).trim();
     const outgoing = retrying ? failed!.attachments : attachments;
     if (!text && !outgoing.length) return;
     if (!retrying && agent.photoInput === false && outgoing.some((item) => item.kind === 'image')) {
@@ -653,7 +688,16 @@ export default function ChatScreen() {
       usageRef.current.model === effectiveModelFor(state.settings, agent)
         ? Math.max(0, usageRef.current.promptTokens - overhead)
         : undefined;
-    if (needsCompaction(history, overhead, modelContextWindow, measured, state.settings.maxTokens)) {
+    if (
+      needsCompaction(
+        history,
+        overhead,
+        modelContextWindow,
+        measured,
+        state.settings.maxTokens,
+        state.settings.historyBudgetTokens,
+      )
+    ) {
       history = await compactSession(history);
     }
     if (isStale()) {
@@ -682,6 +726,42 @@ export default function ChatScreen() {
     let whiteboxError: string | undefined;
     let verifyStarted = 0;
     const verifyAttempts: NonNullable<WhiteboxVerificationRecord['attempts']> = [];
+    const tokensAllowance = Math.max(16000, (state.settings.maxTokens ?? 8192) * 4);
+    let activeRun = resumeTarget
+      ? {
+          ...(JSON.parse(JSON.stringify(resumeTarget)) as import('../types').TaskRun),
+          status: 'running' as const,
+          pending: undefined,
+          updatedAt: Date.now(),
+        }
+      : createTaskRun({
+          agentId,
+          sessionId: sessionId ?? 'default',
+          goal: text,
+          profile: inferRunProfile(text, {
+            terminalAccess: agent.terminalAccess === true && state.settings.terminalEnabled !== false,
+            browserEnabled:
+              state.settings.terminalEnabled !== false && state.settings.terminalBrowserAutomation !== false,
+            canManageAgents: agent.id === 'builder' || agent.canManageAgents === true,
+          }),
+          roundsMax: state.settings.maxToolRounds ?? 48,
+          tokensMax: tokensAllowance,
+        });
+    if (resumeTarget) {
+      extendRunBudget(activeRun, {
+        rounds: state.settings.maxToolRounds ?? 48,
+        tokens: tokensAllowance,
+      });
+    }
+    const baseRounds = resumeTarget?.budget.roundsUsed ?? 0;
+    const baseElapsedMs = resumeTarget?.budget.elapsedMs ?? 0;
+    const remainingRounds = Math.max(1, activeRun.budget.roundsMax - baseRounds);
+    const stallTracker = createRunStallTracker();
+    let runCompletedByTool = false;
+    let runBlockedByTool = false;
+    let runBudgetExhausted = false;
+    let runStalledReason = '';
+    let runPausedReason = '';
 
     try {
       if (configured) {
@@ -689,6 +769,8 @@ export default function ChatScreen() {
         const controller = new AbortController();
         turnController = controller;
         abortRef.current = controller;
+        registerActiveRun(activeRun, controller);
+        update((draft) => upsertRunInState(draft, activeRun));
         let draftedThisTurn = 0;
         let autoOpenedBrowser = false;
         const browserClient = getBrowserRuntime().client;
@@ -709,6 +791,24 @@ export default function ChatScreen() {
           deleteMode: isAutonomous && agent.mode !== 'plan' ? 'immediate' : 'card',
           manageAgents: canManage,
           mcpSecrets,
+          runControl: {
+            onUpdatePlan: (args) => {
+              const res = applyUpdatePlan(activeRun, args);
+              if (res.ok) {
+                update((draft) => upsertRunInState(draft, activeRun));
+              }
+              return res;
+            },
+            onCompleteTask: (args) => {
+              const res = applyCompleteTask(activeRun, args);
+              if (res.ok) {
+                runCompletedByTool = res.completed;
+                runBlockedByTool = res.blocked;
+                update((draft) => upsertRunInState(draft, activeRun));
+              }
+              return res;
+            },
+          },
           ...(scopedTerminal ? { terminal: scopedTerminal } : {}),
           ...(browserClient
             ? {
@@ -864,7 +964,13 @@ export default function ChatScreen() {
             };
           },
           suggestDelete: (suggestion) => {
+            setRunPending(activeRun, {
+              kind: 'approval',
+              toolName: 'delete_workspace_file',
+              description: `Approve deleting ${suggestion.path}`,
+            });
             update((draft) => {
+              upsertRunInState(draft, activeRun);
               const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
               list.push({
                 id: uid('msg'),
@@ -883,7 +989,13 @@ export default function ChatScreen() {
             scrollIfFollowing();
           },
           suggestOpen: (suggestion) => {
+            setRunPending(activeRun, {
+              kind: 'approval',
+              toolName: 'open_external',
+              description: `Approve opening ${suggestion.title || suggestion.url}`,
+            });
             update((draft) => {
+              upsertRunInState(draft, activeRun);
               const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
               list.push({
                 id: uid('msg'),
@@ -907,7 +1019,13 @@ export default function ChatScreen() {
               agent.id === 'builder'
                 ? suggestion.fileName
                 : scopedWritePath(agent.id, suggestion.fileName) ?? suggestion.fileName;
+            setRunPending(activeRun, {
+              kind: 'approval',
+              toolName: 'save_memory',
+              description: `Approve saving ${scopedName}`,
+            });
             update((draft) => {
+              upsertRunInState(draft, activeRun);
               const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
               list.push({
                 id: uid('msg'),
@@ -954,6 +1072,7 @@ export default function ChatScreen() {
             throw stopped;
           }
         };
+        const vProfile = verifierProfileFor(state.settings);
         const preTrigger = shouldVerifyTurn({
           userText: text,
           visualReplies: state.settings.visualReplies,
@@ -969,9 +1088,9 @@ export default function ChatScreen() {
             keys: apiKeys,
             agent,
             messages: buildCriteriaPrompt(text, preTrigger.expectVisual),
-            maxTokens: 450,
+            maxTokens: vProfile.criteriaMaxTokens,
             signal: controller.signal,
-            timeoutMs: 15_000,
+            timeoutMs: vProfile.criteriaTimeoutMs,
           })
             .then(parseCriteriaResult)
             .catch(() => [] as string[]);
@@ -985,6 +1104,58 @@ export default function ChatScreen() {
           signal: controller.signal,
           visionImages,
           tools: runner,
+          maxRounds: remainingRounds,
+          ...(resumeTarget || (activeRun.profile && activeRun.profile !== 'general')
+            ? { runContext: formatRunContextBlock(resumeTarget ?? activeRun) }
+            : {}),
+          runHooks: {
+            onToolStart: (call) => {
+              recordToolStart(activeRun, call);
+            },
+            onToolEnd: (call, ok, summary) => {
+              recordToolEnd(activeRun, call, ok, summary);
+              update((draft) => upsertRunInState(draft, activeRun));
+            },
+            onRoundComplete: ({ round, tokensUsed }) => {
+              activeRun.budget.roundsUsed = baseRounds + round;
+              activeRun.budget.tokensUsed += tokensUsed;
+              activeRun.budget.elapsedMs = baseElapsedMs + (Date.now() - turnStartedAt);
+              activeRun.updatedAt = Date.now();
+              update((draft) => upsertRunInState(draft, activeRun));
+            },
+            onNoToolCalls: ({ text: candidate, stepsCount, continuationsUsed }) => {
+              const decision = evaluateNoToolResponse(activeRun, {
+                text: candidate,
+                stepsCount,
+                completeCalled: runCompletedByTool,
+                continuationsUsed,
+              });
+              if (decision.action === 'pause') {
+                runPausedReason = decision.reason;
+              }
+              return decision;
+            },
+            onStallCheck: (info) => {
+              const res = evaluateRunStall(stallTracker, info);
+              if (res.stalled) {
+                runStalledReason = res.reason ?? 'Repeated failure or no progress.';
+              }
+              return res;
+            },
+            onBudgetExhausted: () => {
+              runBudgetExhausted = true;
+            },
+            checkBudget: () => {
+              const elapsed = baseElapsedMs + (Date.now() - turnStartedAt);
+              if (elapsed >= activeRun.budget.elapsedMaxMs) {
+                return { exhausted: true, reason: 'time budget reached' };
+              }
+              if (activeRun.budget.tokensMax && activeRun.budget.tokensUsed >= activeRun.budget.tokensMax) {
+                return { exhausted: true, reason: 'token budget reached' };
+              }
+              return { exhausted: false };
+            },
+          },
           onToolSteps: (steps) => {
             turnSteps = steps;
             if (isStale()) return;
@@ -1083,16 +1254,16 @@ export default function ChatScreen() {
               keys: apiKeys,
               agent,
               messages: buildCriteriaPrompt(text, postTrigger.expectVisual),
-              maxTokens: 450,
+              maxTokens: vProfile.criteriaMaxTokens,
               signal: controller.signal,
-              timeoutMs: 15_000,
+              timeoutMs: vProfile.criteriaTimeoutMs,
             })
               .then(parseCriteriaResult)
               .catch(() => [] as string[])
           );
           ensureActive();
 
-          const MAX_REPAIRS = 2;
+          const MAX_REPAIRS = vProfile.maxRepairs;
           verifyStarted = Date.now();
           whiteboxVerification = {
             triggered: true,
@@ -1104,13 +1275,17 @@ export default function ChatScreen() {
           };
           for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
             ensureActive();
-            if (Date.now() - verifyStarted > 80_000) {
+            if (Date.now() - verifyStarted > vProfile.totalBudgetMs) {
               verificationMeta = {
                 passed: false,
-                warnings: ['Verification timed out.'],
+                warnings: ['Verification timed out (reply returned unverified).'],
                 criteriaCount: criteria.length,
                 repairAttempts: attempt,
               };
+              if (whiteboxVerification) {
+                whiteboxVerification.finalVerdict = 'error';
+                whiteboxVerification.totalDurationMs = Date.now() - verifyStarted;
+              }
               break;
             }
             const norm = normalizeVisualResponse(candidateText, postTrigger.expectVisual);
@@ -1139,20 +1314,39 @@ export default function ChatScreen() {
               }
             }
 
+            let evalTimedOut = false;
             if (allFailures.length === 0 && criteria.length > 0) {
               const evalRaw = await runVerifierCompletion({
                 state,
                 keys: apiKeys,
                 agent,
                 messages: buildEvaluationPrompt(text, candidateText, criteria, traceText),
-                maxTokens: 450,
+                maxTokens: vProfile.evalMaxTokens,
                 signal: controller.signal,
-                timeoutMs: 15_000,
-              }).catch(() => '');
+                timeoutMs: vProfile.evalTimeoutMs,
+              }).catch((err: Error) => {
+                if (err?.name === 'AbortError' && controller.signal.aborted) throw err;
+                evalTimedOut = true;
+                return '';
+              });
               ensureActive();
-              const evalRes = parseEvaluationResult(evalRaw);
-              if (!evalRes.passed) {
-                allFailures.push(...evalRes.failed);
+              if (evalRaw) {
+                const evalRes = parseEvaluationResult(evalRaw);
+                if (!evalRes.passed) {
+                  allFailures.push(...evalRes.failed);
+                }
+              } else if (evalTimedOut) {
+                verificationMeta = {
+                  passed: false,
+                  warnings: ['Verifier check timed out (reply returned unverified).'],
+                  criteriaCount: criteria.length,
+                  repairAttempts: attempt,
+                };
+                if (whiteboxVerification) {
+                  whiteboxVerification.finalVerdict = 'error';
+                  whiteboxVerification.totalDurationMs = Date.now() - verifyStarted;
+                }
+                break;
               }
             }
 
@@ -1186,11 +1380,15 @@ export default function ChatScreen() {
                   failures: allFailures,
                   expectVisual: postTrigger.expectVisual,
                 }),
-                maxTokens: Math.min(state.settings.maxTokens || 4096, 4096),
+                maxTokens: Math.min(state.settings.maxTokens || vProfile.repairMaxTokens, vProfile.repairMaxTokens),
                 useMainModel: true,
+                reasoningMode: 'low',
                 signal: controller.signal,
-                timeoutMs: 20_000,
-              }).catch(() => '');
+                timeoutMs: vProfile.repairTimeoutMs,
+              }).catch((err: Error) => {
+                if (err?.name === 'AbortError' && controller.signal.aborted) throw err;
+                return '';
+              });
               ensureActive();
               if (repaired.trim()) {
                 candidateText = repaired.trim();
@@ -1346,6 +1544,22 @@ export default function ChatScreen() {
             }
           }
         }
+        if (runPausedReason) {
+          activeRun.status = 'paused_budget';
+          activeRun.checkpoint.lastError = undefined;
+          activeRun.checkpoint.nextAction = `${runPausedReason} Tap Continue to resume.`.slice(0, 240);
+        } else if (runBudgetExhausted || runStalledReason) {
+          activeRun.status = 'paused_budget';
+          if (runStalledReason) activeRun.checkpoint.lastError = runStalledReason;
+          activeRun.checkpoint.nextAction = 'Tap Continue to resume from the latest checkpoint.';
+        } else if (!runBlockedByTool && !runCompletedByTool && activeRun.status === 'running') {
+          activeRun.status = 'completed';
+          activeRun.checkpoint.nextAction = undefined;
+          activeRun.checkpoint.lastError = undefined;
+          activeRun.pending = undefined;
+        }
+        activeRun.updatedAt = Date.now();
+        update((draft) => upsertRunInState(draft, activeRun));
         persistToolWrites(working);
         persistedWorking = true;
 
@@ -1477,7 +1691,22 @@ export default function ChatScreen() {
     } catch (caught) {
       const message = (caught as Error)?.message ?? 'Something went wrong.';
       const partial = streamed.trim();
-      if ((caught as Error)?.name === 'AbortError') {
+      if (isStale()) {
+        whiteboxStatus = 'stopped';
+        whiteboxReply = partial;
+        // Switching chats/helpers or leaving the screen interrupts the run so it
+        // can be continued later; it is not an explicit user Stop.
+        activeRun.status = 'interrupted';
+        activeRun.updatedAt = Date.now();
+        update((draft) => upsertRunInState(draft, activeRun));
+        // The chat/turn context changed mid-flight: settle the old bubble
+        // without arming retries or touching the new chat's state.
+        setPlaceholder((item) => {
+          item.text = partial.replace(/```smar-ui[\s\S]*$/i, '').trim();
+          item.status = 'stopped';
+          item.error = undefined;
+        });
+      } else if ((caught as Error)?.name === 'AbortError') {
         whiteboxStatus = 'stopped';
         whiteboxReply = partial;
         // Keep whatever streamed before Stop, but never persist partial HTML
@@ -1492,17 +1721,10 @@ export default function ChatScreen() {
           item.status = 'stopped';
           item.error = undefined;
         });
-        if (!isStale()) retryRef.current = null;
-      } else if (isStale()) {
-        whiteboxStatus = 'stopped';
-        whiteboxReply = partial;
-        // The chat/turn context changed mid-flight: settle the old bubble
-        // without arming retries or touching the new chat's state.
-        setPlaceholder((item) => {
-          item.text = partial.replace(/```smar-ui[\s\S]*$/i, '').trim();
-          item.status = 'stopped';
-          item.error = undefined;
-        });
+        retryRef.current = null;
+        activeRun.status = 'cancelled';
+        activeRun.updatedAt = Date.now();
+        update((draft) => upsertRunInState(draft, activeRun));
       } else {
         whiteboxStatus = 'failed';
         whiteboxReply = partial;
@@ -1527,10 +1749,15 @@ export default function ChatScreen() {
           error: message,
         };
         autoRetryRef.current = options?.auto ? autoRetryRef.current + 1 : 0;
+        activeRun.status = 'failed';
+        activeRun.checkpoint.lastError = message.slice(0, 400);
+        activeRun.updatedAt = Date.now();
+        update((draft) => upsertRunInState(draft, activeRun));
         playSound('error');
         haptic('error');
       }
     } finally {
+      unregisterActiveRun(activeRun.id);
       // Stop or provider error after a tool ran: keep its side effects and
       // show the tool card so the user knows what changed.
       if (configured && state.settings.whiteboxTraceEnabled === true) {
@@ -1733,10 +1960,20 @@ export default function ChatScreen() {
     navigation.navigate('Chat', { agentId: result.agentId });
   };
 
+  // An approval card settles its run's pending gate, making the run resumable
+  // (Interrupted + Continue) instead of leaving it stuck on "Waiting approval".
+  const settleRunPending = (draft: AppState) => {
+    const run = latestSessionRun(draft.runs, agentId, sessionId ?? 'default');
+    if (run && (run.status === 'waiting_approval' || run.pending)) {
+      clearRunPending(run);
+    }
+  };
+
   const saveMemoryCard = (message: Message) => {
     if (message.card?.type !== 'memory') return;
     const suggestion = message.card;
     update((draft) => {
+      settleRunPending(draft);
       const target = draft.agents.find((item) => item.id === agentId);
       if (!target) return;
       // A self-refinement card carries the persona change it proposed.
@@ -1782,6 +2019,7 @@ export default function ChatScreen() {
     let binary = false;
     let donePath = '';
     update((draft) => {
+      settleRunPending(draft);
       const target = draft.files.find((item) => item.id === card.fileId);
       if (!target) return;
       uri = target.uri;
@@ -1806,6 +2044,7 @@ export default function ChatScreen() {
 
   const dismissDeleteCard = (message: Message) => {
     update((draft) => {
+      settleRunPending(draft);
       const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
       if (live?.card?.type === 'delete') live.card.status = 'dismissed';
     });
@@ -1816,6 +2055,7 @@ export default function ChatScreen() {
     const url = message.card.url;
     const markOpened = () =>
       update((draft) => {
+        settleRunPending(draft);
         const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
         if (live?.card?.type === 'open') live.card.status = 'opened';
       });
@@ -1828,6 +2068,7 @@ export default function ChatScreen() {
 
   const dismissOpenCard = (message: Message) => {
     update((draft) => {
+      settleRunPending(draft);
       const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
       if (live?.card?.type === 'open') live.card.status = 'dismissed';
     });
@@ -1851,6 +2092,7 @@ export default function ChatScreen() {
       return;
     }
     update((draft) => {
+      settleRunPending(draft);
       const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
       if (live?.card?.type === 'clipboard') live.card.status = 'copied';
     });
@@ -1858,6 +2100,7 @@ export default function ChatScreen() {
 
   const dismissClipboardCard = (message: Message) => {
     update((draft) => {
+      settleRunPending(draft);
       const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
       if (live?.card?.type === 'clipboard') live.card.status = 'dismissed';
     });
@@ -1865,6 +2108,7 @@ export default function ChatScreen() {
 
   const dismissMemoryCard = (message: Message) => {
     update((draft) => {
+      settleRunPending(draft);
       const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
       if (live?.card?.type === 'memory') live.card.status = 'dismissed';
     });
@@ -2072,6 +2316,7 @@ export default function ChatScreen() {
               {sending ? 'Replying…' : activeSession?.title ?? agent.role}
             </Text>
           </Pressable>
+
           {sending ? (
             <IconButton icon="stop-circle-outline" label="Stop the turn" onPress={stopTurn} color={colors.accent} />
           ) : null}
@@ -2584,6 +2829,37 @@ export default function ChatScreen() {
         </ScrollView>
       ) : null}
 
+      {(() => {
+        const sessionRun = latestSessionRun(state.runs, agentId, sessionId ?? 'default');
+        const shouldShowRun =
+          sessionRun &&
+          !dismissedRunIds.has(sessionRun.id) &&
+          (sessionRun.status === 'running' ||
+            sessionRun.status === 'paused_budget' ||
+            sessionRun.status === 'interrupted' ||
+            sessionRun.status === 'waiting_user' ||
+            sessionRun.status === 'waiting_approval' ||
+            sessionRun.plan.length > 0);
+        if (!shouldShowRun || !sessionRun) return null;
+        return (
+          <TaskRunCard
+            run={sessionRun}
+            onStop={() => {
+              abortActiveRun(sessionRun.id);
+              stopTurn();
+            }}
+            onContinue={() => void send(undefined, { resumeRun: sessionRun })}
+            onDismiss={() =>
+              setDismissedRunIds((prev) => {
+                const next = new Set(prev);
+                next.add(sessionRun.id);
+                return next;
+              })
+            }
+          />
+        );
+      })()}
+
       {sending ? (
         <View
           style={{
@@ -3008,7 +3284,12 @@ export default function ChatScreen() {
             const fill = Math.min(
               1,
               estimateTokens(sessionMsgs) /
-                contextAllowance(requestOverheadTokens(state, agent), modelContextWindow),
+                contextAllowance(
+                  requestOverheadTokens(state, agent),
+                  modelContextWindow,
+                  state.settings.maxTokens,
+                  state.settings.historyBudgetTokens,
+                ),
             );
             return (
               <Pressable

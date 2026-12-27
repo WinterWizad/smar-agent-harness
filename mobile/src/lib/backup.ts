@@ -202,6 +202,31 @@ export function redactState(state: AppState): AppState {
     actorName: 'Helper',
     summary: '[redacted]',
   }));
+  copy.runs = (copy.runs ?? []).map((run) => ({
+    ...run,
+    goal: '[redacted]',
+    plan: run.plan.map((item) => ({ ...item, title: '[redacted]', detail: undefined })),
+    checks: run.checks.map((c) => ({ ...c, description: '[redacted]', evidence: undefined })),
+    checkpoint: {
+      summary: '[redacted]',
+      facts: [],
+      artifacts: [],
+      lastError: run.checkpoint.lastError ? '[redacted]' : undefined,
+      nextAction: undefined,
+    },
+    pending: run.pending
+      ? {
+          kind: run.pending.kind,
+          description: '[redacted]',
+        }
+      : undefined,
+    toolJournal: Object.fromEntries(
+      Object.entries(run.toolJournal ?? {}).map(([id, entry]) => [
+        id,
+        { name: 'tool', status: entry.status, effect: entry.effect },
+      ]),
+    ),
+  }));
   return copy;
 }
 

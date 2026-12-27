@@ -45,6 +45,10 @@ export interface WhiteboxPromptSnapshot {
   messages: Array<{ role: string; content: string; name?: string; toolCallId?: string }>;
   toolNames: string[];
   estimatedRequestTokens?: number;
+  reasoningMode?: string;
+  effectiveReasoningMode?: string;
+  tokenBudget?: number;
+  idleTimeoutMs?: number;
 }
 
 export interface WhiteboxVerificationRecord {

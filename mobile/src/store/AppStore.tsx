@@ -27,6 +27,8 @@ function runVisualGc(messages: AppState['messages']): void {
 }
 import { sanitizeMessageCards } from '../lib/cards';
 import { normalizeAvatarSvg } from '../lib/avatarSvg';
+import { normalizeCapabilitySettings } from '../lib/modelProfile';
+import { normalizeRuns } from '../services/agentRun';
 import { pruneOrphanedAgentFiles, pruneTempFiles } from '../lib/actions';
 import { defaultTerminalAccess, normalizeTerminalSettings } from '../lib/terminalState';
 import {
@@ -71,6 +73,9 @@ function clone(state: AppState): AppState {
 export function normalize(state: AppState): AppState {
   const seed = createSeedState();
   const fromVersion = state.version ?? 1;
+  // Snapshots from before capability presets existed kept manual limits
+  // (e.g. maxTokens 8192). Label them Custom instead of claiming Balanced.
+  const legacyCapability = typeof state.settings?.capabilityPreset !== 'string';
   const normalized: AppState = {
     ...seed,
     ...state,
@@ -79,6 +84,8 @@ export function normalize(state: AppState): AppState {
     version: SNAPSHOT_VERSION,
     settings: {
       ...normalizeTerminalSettings({ ...seed.settings, ...state.settings }),
+      ...normalizeCapabilitySettings({ ...seed.settings, ...state.settings }),
+      ...(legacyCapability ? { capabilityPreset: 'custom' as const } : {}),
       visualReplies: normalizeVisualSettings(state.settings),
     },
     dismissedCards: state.dismissedCards ?? [],
@@ -86,6 +93,7 @@ export function normalize(state: AppState): AppState {
     scheduledJobs: state.scheduledJobs ?? [],
     reminders: state.reminders ?? [],
     auditLog: state.auditLog ?? [],
+    runs: normalizeRuns(state.runs),
     agents: state.agents.map((agent) => ({
       ...agent,
       // Senku (the builder) is a general agent that runs tools, so it needs

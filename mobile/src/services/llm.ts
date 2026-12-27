@@ -1,7 +1,8 @@
 import { fetch as expoFetch } from 'expo/fetch';
-import type { Agent, AppState, Message, Settings, WorkspaceFile } from '../types';
+import type { Agent, AppState, Message, ReasoningMode, Settings, WorkspaceFile } from '../types';
 import { messageHasContent, projectForModel } from '../visual/parts';
 import { providerById } from '../lib/providers';
+import { contextAllowance, estimateTokens } from '../lib/sessions';
 import { getTerminalRuntime } from './terminal/runtime';
 import { toolSchemaTokens, type ToolCall, type ToolRunner, type ToolStep } from './tools';
 
@@ -14,7 +15,13 @@ import {
   scopedWritePath,
 } from '../lib/actions';
 import type { ApiKeyMap } from '../lib/persistence';
-import { effectiveModelFor, modelProfileFor } from '../lib/modelProfile';
+import {
+  buildReasoningParams,
+  effectiveCompletionMaxTokens,
+  effectiveModelFor,
+  markReasoningEndpointUnsupported,
+  modelProfileFor,
+} from '../lib/modelProfile';
 import type { WhiteboxPromptSnapshot, WhiteboxRoundRecord } from '../lib/whiteboxTrace';
 
 export class LlmError extends Error {
@@ -243,9 +250,9 @@ function workspaceBlock(files: WorkspaceFile[], pinned: Set<string> = new Set())
 }
 
 /** Tool rounds a single turn may use before the harness stops it. */
-export const DEFAULT_MAX_ROUNDS = 32;
+export const DEFAULT_MAX_ROUNDS = 48;
 /** Output-limit continuations allowed per turn. */
-const MAX_LENGTH_CONTINUATIONS = 2;
+const MAX_LENGTH_CONTINUATIONS = 3;
 /** Longest tool trace replayed to the model on later turns. */
 export const MAX_TRACE_CHARS = 4000;
 /** Per tool result inside the trace. */
@@ -253,7 +260,9 @@ const TRACE_ENTRY_CHARS = 800;
 /** Largest persisted reasoning state (details/opaque) per reply. */
 export const MAX_REASONING_STATE_CHARS = 16000;
 /** Structured tool exchanges kept per reply and replayed on later turns. */
-export const MAX_TOOL_EXCHANGES = 8;
+export const MAX_TOOL_EXCHANGES = 16;
+/** Minimum recent messages kept when token-budgeting history. */
+const MIN_HISTORY_FLOOR = 6;
 /** Per result kept inside a structured exchange. */
 const TOOL_EXCHANGE_RESULT_CHARS = 2000;
 /** Longest tool arguments kept for replay (they must remain valid JSON). */
@@ -427,6 +436,7 @@ export function systemPrompt(state: AppState, agent: Agent): string {
     'How you work:',
     '- Be resourceful: before saying you cannot do something, check what tools, files, or workarounds you have and try them. If a tool returns an error or empty result, read the error, adjust parameters, or try an alternative path before giving up.',
     '- When a request needs several steps, call tools in sequence and keep going until it is done. Do not narrate future steps without calling a tool.',
+    '- For multi-step tasks (when update_plan is available), track your steps with update_plan and call complete_task once finished and verified; for simple one-turn questions, answer directly without creating a plan.',
     '- Inspect the workspace with list_workspace / read_workspace_file before guessing, and state facts only from the workspace and this conversation. Keep your context.md short and current.',
     '- Never ask a question and then act in the same turn: either ask and stop, or do it and report what happened.',
     '- After a write, verify the read-back matches what you intended. If a save card is pending user approval, say it needs approval rather than claiming it is saved.',
@@ -488,10 +498,43 @@ export function requestOverheadTokens(state: AppState, agent: Agent): number {
   return promptTokens + toolSchemaTokens(state, agent, agent.id === GENERAL_AGENT_ID || agent.canManageAgents === true);
 }
 
-function historyToApi(history: Message[], target?: { provider: string; model: string }): ApiMessage[] {
+function messageReplayTokens(message: Message): number {
+  const base = estimateTokens([message]);
+  const toolChars = message.toolMessages?.length
+    ? message.toolMessages.reduce(
+        (sum, entry) => sum + (entry.name?.length ?? 0) + (entry.arguments?.length ?? 0) + (entry.result?.length ?? 0),
+        0,
+      )
+    : message.trace
+      ? Math.min(MAX_TRACE_CHARS, message.trace.length)
+      : 0;
+  return base + Math.ceil(toolChars / 4);
+}
+
+export function historyToApi(
+  history: Message[],
+  target?: { provider: string; model: string; historyBudgetTokens?: number; maxToolExchanges?: number },
+): ApiMessage[] {
   const messages: ApiMessage[] = [];
+  const budget = Math.max(4000, target?.historyBudgetTokens ?? 24_000);
+  const maxExchanges = Math.max(1, target?.maxToolExchanges ?? MAX_TOOL_EXCHANGES);
+  const exchangeCharBudget = Math.max(MAX_TRACE_CHARS * 2, Math.floor(budget * 0.35) * 4);
+
+  // Token-budgeted windowing from newest to oldest, keeping a small floor of
+  // recent messages so the active turn never loses immediate context.
+  const selected: Message[] = [];
+  let usedTokens = 0;
+  for (let i = history.length - 1; i >= 0; i -= 1) {
+    const message = history[i];
+    const cost = messageReplayTokens(message);
+    if (selected.length >= MIN_HISTORY_FLOOR && usedTokens + cost > budget) {
+      break;
+    }
+    selected.push(message);
+    usedTokens += cost;
+  }
+  const windowed = selected.reverse();
   // Some providers reject a window that starts on an assistant turn.
-  const windowed = history.slice(-24);
   const firstUser = windowed.findIndex((message) => message.from === 'me');
   if (firstUser > 0) windowed.splice(0, firstUser);
   for (const message of windowed) {
@@ -551,14 +594,23 @@ function historyToApi(history: Message[], target?: { provider: string; model: st
     // answer. Ids are rewritten per message so turns can never collide.
     if (hasExchanges) {
       const prefix = `h_${message.id}`;
-      message.toolMessages!.slice(-MAX_TOOL_EXCHANGES).forEach((entry, index) => {
-        // Defensive: old snapshots stored truncated arguments, which the
-        // provider rejects. Skip such an exchange instead of breaking the turn.
+      const candidate = message.toolMessages!.slice(-maxExchanges);
+      // Keep as many recent exchanges as fit within the exchange char budget.
+      const kept: typeof candidate = [];
+      let chars = 0;
+      for (let i = candidate.length - 1; i >= 0; i -= 1) {
+        const entry = candidate[i];
         try {
           JSON.parse(entry.arguments || '{}');
         } catch {
-          return;
+          continue;
         }
+        const entrySize = (entry.arguments?.length ?? 0) + (entry.result?.length ?? 0);
+        if (kept.length > 0 && chars + entrySize > exchangeCharBudget) break;
+        kept.push(entry);
+        chars += entrySize;
+      }
+      kept.reverse().forEach((entry, index) => {
         const id = `${prefix}_${index}`;
         messages.push({
           role: 'assistant',
@@ -629,11 +681,21 @@ function withImages(history: Message[], apiMessages: ApiMessage[], visionImages?
 }
 
 function initialMessages(state: AppState, agent: Agent, history: Message[], visionImages?: string[]): ApiMessage[] {
+  const model = effectiveModelFor(state.settings, agent);
+  const profile = modelProfileFor(state.settings.provider, model, state.settings.contextWindowOverride);
+  const overhead = requestOverheadTokens(state, agent);
+  const historyBudgetTokens = contextAllowance(
+    overhead,
+    profile.contextWindow,
+    state.settings.maxTokens,
+    state.settings.historyBudgetTokens,
+  );
   const apiMessages: ApiMessage[] = [
     { role: 'system', content: systemPrompt(state, agent) },
     ...historyToApi(history, {
       provider: state.settings.provider,
-      model: effectiveModelFor(state.settings, agent),
+      model,
+      historyBudgetTokens,
     }),
   ];
   return withImages(history, apiMessages, visionImages);
@@ -684,7 +746,10 @@ const STREAM_IDLE_TIMEOUT_MS = 45_000;
  *  from the mid-stream idle watchdog. */
 const FIRST_TOKEN_TIMEOUT_MS = 120_000;
 /** Reasoning models can think a long time before the first visible token. */
-const REASONING_STREAM_IDLE_TIMEOUT_MS = 90_000;
+const REASONING_STREAM_IDLE_TIMEOUT_MS = 120_000;
+/** Deep/high reasoning mode gets a wider idle & first-token window. */
+const HIGH_REASONING_STREAM_IDLE_TIMEOUT_MS = 180_000;
+const HIGH_REASONING_FIRST_TOKEN_TIMEOUT_MS = 180_000;
 const RETRYABLE_STATUS = new Set([429, 500, 502, 503, 504]);
 
 function abortError(): Error {
@@ -856,6 +921,7 @@ async function streamOnce(
   signal: AbortSignal | undefined,
   onDelta: (delta: string) => void,
   idleTimeoutMs = STREAM_IDLE_TIMEOUT_MS,
+  firstTokenTimeoutMs = FIRST_TOKEN_TIMEOUT_MS,
 ): Promise<StreamOnceResult> {
   // post() only guards until the response HEADERS arrive: a connection that
   // dies mid-body would leave reader.read() pending forever. The stream body
@@ -866,7 +932,7 @@ async function streamOnce(
   const onOuterAbort = () => idle.abort();
   signal?.addEventListener('abort', onOuterAbort);
   let started = false;
-  let idleTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => idle.abort(), FIRST_TOKEN_TIMEOUT_MS);
+  let idleTimer: ReturnType<typeof setTimeout> | undefined = setTimeout(() => idle.abort(), firstTokenTimeoutMs);
   const bumpIdle = () => {
     started = true;
     if (idleTimer) clearTimeout(idleTimer);
@@ -962,7 +1028,7 @@ async function streamOnce(
       throw new LlmError(
         started
           ? `The reply stalled - the provider sent nothing for ${Math.round(idleTimeoutMs / 1000)}s. Check the connection and try again.`
-          : `The provider did not start replying within ${Math.round(FIRST_TOKEN_TIMEOUT_MS / 1000)}s. Check the connection and try again.`,
+          : `The provider did not start replying within ${Math.round(firstTokenTimeoutMs / 1000)}s. Check the connection and try again.`,
       );
     }
     throw error;
@@ -972,6 +1038,68 @@ async function streamOnce(
   }
 }
 
+export function buildChatPayload(params: {
+  settings: Settings;
+  model: string;
+  messages: ApiMessage[];
+  stream: boolean;
+  tools?: ToolRunner['definitions'];
+  reasoningOverride?: ReasoningMode;
+  maxTokensOverride?: number;
+  temperatureOverride?: number;
+  disableReasoningFields?: boolean;
+}): {
+  payload: Record<string, unknown>;
+  reasoningActive: boolean;
+  effectiveReasoningMode: ReasoningMode;
+  tokenBudget: number;
+  sentReasoningFields: boolean;
+} {
+  const { settings, model, messages, stream, tools } = params;
+  const profile = modelProfileFor(settings.provider, model, settings.contextWindowOverride);
+  const requestedMode = params.reasoningOverride ?? settings.reasoningMode ?? 'auto';
+  const reasoningPlan = buildReasoningParams({
+    provider: settings.provider,
+    model,
+    baseUrl: settings.baseUrl,
+    mode: requestedMode,
+    profile,
+    disableReasoningFields: params.disableReasoningFields,
+  });
+  const baseMaxTokens = params.maxTokensOverride ?? settings.maxTokens;
+  const tokenBudget = effectiveCompletionMaxTokens(baseMaxTokens, profile, reasoningPlan.active);
+  const samplingFields = profile.supportsSampling
+    ? params.temperatureOverride !== undefined
+      ? { temperature: params.temperatureOverride }
+      : { temperature: settings.temperature, top_p: settings.topP }
+    : {};
+  const payload: Record<string, unknown> = {
+    model,
+    messages,
+    ...samplingFields,
+    [profile.tokenField]: tokenBudget,
+    stream,
+    ...(stream && profile.supportsUsageStreamOptions ? { stream_options: { include_usage: true } } : {}),
+    ...(tools ? { tools, tool_choice: 'auto' } : {}),
+    ...reasoningPlan.fields,
+  };
+  return {
+    payload,
+    reasoningActive: reasoningPlan.active,
+    effectiveReasoningMode: reasoningPlan.effectiveMode,
+    tokenBudget,
+    sentReasoningFields: Object.keys(reasoningPlan.fields).length > 0,
+  };
+}
+
+function isReasoningRejectionError(status: number | undefined, message: string): boolean {
+  if (status !== 400 && status !== 422) return false;
+  if (/messages\[\d+\]/i.test(message)) return false;
+  if (/tool|function/i.test(message) && !/reason|think|chat_template_kwargs/i.test(message)) return false;
+  return /reason|reasoning_effort|think|enable_thinking|chat_template_kwargs|extra_body|unsupported|unknown.*(field|param|key)|invalid.*(field|param|key)/i.test(
+    message,
+  );
+}
 /** Release-safe turn trace: names, counts and timings only, never content. */
 function turnTrace(message: string): void {
   try {
@@ -979,6 +1107,31 @@ function turnTrace(message: string): void {
   } catch {
     // Logging must never break a turn.
   }
+}
+
+/** Hooks used by the persistent TaskRun controller to track rounds, tools, and completion. */
+export interface StreamRunHooks {
+  onToolStart?: (call: ToolCall) => void;
+  onToolEnd?: (call: ToolCall, ok: boolean, summary: string) => void;
+  onRoundComplete?: (info: { round: number; tokensUsed: number; stepsCount: number }) => void;
+  onNoToolCalls?: (info: {
+    text: string;
+    stepsCount: number;
+    round: number;
+    continuationsUsed: number;
+  }) => { action: 'accept' } | { action: 'continue'; prompt: string } | { action: 'pause'; reason: string };
+  onBudgetExhausted?: (info: { roundsUsed: number }) => void;
+  /**
+   * Called at the start of each round. Returns exhausted when wall-clock or
+   * token budgets are spent so long runs stop cleanly before the next request.
+   */
+  checkBudget?: () => { exhausted: boolean; reason?: string };
+  onStallCheck?: (info: {
+    round: number;
+    hadToolCalls: boolean;
+    allToolsFailed: boolean;
+    errorSignature?: string;
+  }) => { stalled: boolean; reason?: string };
 }
 
 /**
@@ -1010,20 +1163,47 @@ export async function streamReply(params: {
   onUsage?: (usage: TokenUsage) => void;
   /** Called with full whitebox execution snapshot (prompt, reasoning, tool rounds). */
   onWhitebox?: (snapshot: { promptSnapshot: WhiteboxPromptSnapshot; rounds: WhiteboxRoundRecord[] }) => void;
+  /** Optional persistent TaskRun context block appended to the system prompt. */
+  runContext?: string;
+  /** Optional TaskRun lifecycle hooks. */
+  runHooks?: StreamRunHooks;
   maxRounds?: number;
   /** Data URIs of photos for this turn (stored on disk, resolved at send time). */
   visionImages?: string[];
 }): Promise<string> {
-  const { state, keys, agent, history, signal, onDelta, onToolSteps, onReset, onNotice } = params;
-  const maxRounds = params.maxRounds ?? DEFAULT_MAX_ROUNDS;
+  const { state, keys, agent, history, signal, onDelta, onToolSteps, onReset, onNotice, runHooks } = params;
   const { settings } = state;
+  const maxRounds = params.maxRounds ?? settings.maxToolRounds ?? DEFAULT_MAX_ROUNDS;
   let tools = params.tools;
   const messages = initialMessages(state, agent, history, params.visionImages);
+  if (params.runContext && messages[0]?.role === 'system' && typeof messages[0].content === 'string') {
+    messages[0] = { ...messages[0], content: `${messages[0].content}\n\n${params.runContext}` };
+  }
+  let runContinuations = 0;
   const steps: ToolStep[] = [];
   const effectiveModel = effectiveModelFor(settings, agent);
-  const profile = modelProfileFor(settings.provider, effectiveModel);
-  const idleTimeoutMs = profile.supportsReasoning ? REASONING_STREAM_IDLE_TIMEOUT_MS : STREAM_IDLE_TIMEOUT_MS;
-  turnTrace(`turn start agent=${agent.id} model=${effectiveModel} history=${history.length} tools=${tools ? 'on' : 'off'}`);
+  const profile = modelProfileFor(settings.provider, effectiveModel, settings.contextWindowOverride);
+  const requestedReasoningMode = settings.reasoningMode ?? 'auto';
+  const initialPlan = buildChatPayload({
+    settings,
+    model: effectiveModel,
+    messages,
+    stream: true,
+    tools: tools?.definitions,
+  });
+  const idleTimeoutMs =
+    requestedReasoningMode === 'high' && initialPlan.reasoningActive
+      ? HIGH_REASONING_STREAM_IDLE_TIMEOUT_MS
+      : profile.supportsReasoning && requestedReasoningMode !== 'off'
+        ? REASONING_STREAM_IDLE_TIMEOUT_MS
+        : STREAM_IDLE_TIMEOUT_MS;
+  const firstTokenTimeoutMs =
+    requestedReasoningMode === 'high' && initialPlan.reasoningActive
+      ? HIGH_REASONING_FIRST_TOKEN_TIMEOUT_MS
+      : FIRST_TOKEN_TIMEOUT_MS;
+  turnTrace(
+    `turn start agent=${agent.id} model=${effectiveModel} reasoning=${initialPlan.effectiveReasoningMode} history=${history.length} tools=${tools ? 'on' : 'off'}`,
+  );
   let text = '';
   // Reasoning accumulates across every round of this turn and is replayed on
   // assistant tool-call messages, so a reasoning model keeps its own state.
@@ -1057,6 +1237,10 @@ export async function streamReply(params: {
           ...(m.tool_call_id ? { toolCallId: m.tool_call_id } : {}),
         })),
         toolNames: (tools?.definitions ?? []).map((t) => t.function.name),
+        reasoningMode: requestedReasoningMode,
+        effectiveReasoningMode: initialPlan.effectiveReasoningMode,
+        tokenBudget: initialPlan.tokenBudget,
+        idleTimeoutMs,
       }
     : undefined;
   const emitWhitebox = () => {
@@ -1082,7 +1266,7 @@ export async function streamReply(params: {
     } catch {
       return;
     }
-    if (exchanges.length >= MAX_TOOL_EXCHANGES || exchangeChars + clipped.length > MAX_TRACE_CHARS * 2) return;
+    if (exchanges.length >= MAX_TOOL_EXCHANGES || exchangeChars + clipped.length > MAX_TRACE_CHARS * 4) return;
     exchanges.push({ id: call.id, name: call.name, arguments: call.arguments || '{}', result: clipped });
     exchangeChars += clipped.length;
   };
@@ -1106,6 +1290,13 @@ export async function streamReply(params: {
   };
 
   for (let round = 0; round < maxRounds; round += 1) {
+    const budget = runHooks?.checkBudget?.();
+    if (budget?.exhausted) {
+      runHooks?.onBudgetExhausted?.({ roundsUsed: round });
+      return finish(
+        `I paused this run because its budget is exhausted (${budget.reason ?? 'limit reached'}). Tap Continue to resume with a fresh allowance.`,
+      );
+    }
     turnTrace(`round ${round} start messages=${messages.length}`);
     let toolDefinitions = tools?.definitions;
     if (tools?.refreshDefinitions) {
@@ -1115,42 +1306,73 @@ export async function streamReply(params: {
         // Keep the construction-time definitions if refresh fails.
       }
     }
-    const payload: Record<string, unknown> = {
+    const built = buildChatPayload({
+      settings,
       model: effectiveModel,
       messages,
-      ...(profile.supportsSampling ? { temperature: settings.temperature, top_p: settings.topP } : {}),
-      [profile.tokenField]: Math.min(settings.maxTokens, profile.maxOutput ?? settings.maxTokens),
       stream: true,
-      ...(profile.supportsUsageStreamOptions ? { stream_options: { include_usage: true } } : {}),
-      ...(tools ? { tools: toolDefinitions, tool_choice: 'auto' } : {}),
-    };
+      tools: tools ? toolDefinitions : undefined,
+    });
 
     let result: StreamOnceResult;
     const requestAt = Date.now();
     try {
-      result = await streamOnce(state, keys, payload, signal, onDelta, idleTimeoutMs);
+      result = await streamOnce(
+        state,
+        keys,
+        built.payload,
+        signal,
+        onDelta,
+        idleTimeoutMs,
+        firstTokenTimeoutMs,
+      );
       turnTrace(
         `round ${round} response in ${Date.now() - requestAt}ms text=${result.text.length} calls=${result.calls.length} finish=${result.finishReason ?? '-'}`,
       );
     } catch (error) {
       turnTrace(`round ${round} stream error after ${Date.now() - requestAt}ms: ${(error as Error)?.message ?? 'unknown'}`);
-      emitWhitebox();
       const message = (error as Error)?.message ?? '';
       const status = (error as LlmError)?.status;
-      const toolRejected =
-        tools &&
-        (status === 400 || status === 422) &&
-        /tool|function/i.test(message) &&
-        // A bad message in the history (e.g. invalid tool_call arguments) is
-        // not "this provider does not support tools" - retrying without the
-        // tool definitions would not fix it.
-        !/messages\[\d+\]/i.test(message);
-      if (toolRejected) {
-        tools = undefined;
-        onNotice?.('This provider rejected tool definitions. Tools were turned off for this turn, so no action can run; the reply is plain chat.');
-        continue;
+      if (built.sentReasoningFields && isReasoningRejectionError(status, message)) {
+        markReasoningEndpointUnsupported(settings.provider, settings.baseUrl, effectiveModel);
+        if (promptSnapshot) promptSnapshot.effectiveReasoningMode = 'off';
+        const retryBuilt = buildChatPayload({
+          settings,
+          model: effectiveModel,
+          messages,
+          stream: true,
+          tools: tools ? toolDefinitions : undefined,
+          disableReasoningFields: true,
+        });
+        result = await streamOnce(
+          state,
+          keys,
+          retryBuilt.payload,
+          signal,
+          onDelta,
+          idleTimeoutMs,
+          firstTokenTimeoutMs,
+        );
+        turnTrace(
+          `round ${round} fallback response in ${Date.now() - requestAt}ms text=${result.text.length} calls=${result.calls.length} finish=${result.finishReason ?? '-'}`,
+        );
+      } else {
+        emitWhitebox();
+        const toolRejected =
+          tools &&
+          (status === 400 || status === 422) &&
+          /tool|function/i.test(message) &&
+          // A bad message in the history (e.g. invalid tool_call arguments) is
+          // not "this provider does not support tools" - retrying without the
+          // tool definitions would not fix it.
+          !/messages\[\d+\]/i.test(message);
+        if (toolRejected) {
+          tools = undefined;
+          onNotice?.('This provider rejected tool definitions. Tools were turned off for this turn, so no action can run; the reply is plain chat.');
+          continue;
+        }
+        throw error;
       }
-      throw error;
     }
     const roundReasoning = result.reasoning;
     reasoningState = mergeReasoning(reasoningState, result.reasoning);
@@ -1235,10 +1457,12 @@ export async function streamReply(params: {
       const runOne = async (item: ToolCall) => {
         const at = Date.now();
         turnTrace(`tool start ${item.name}`);
+        runHooks?.onToolStart?.(item);
         try {
           const outcome = await tools!.run(item);
           const durationMs = Date.now() - at;
           turnTrace(`tool done ${item.name} in ${durationMs}ms ok=${outcome.step.ok}`);
+          runHooks?.onToolEnd?.(item, outcome.step.ok, outcome.content.slice(0, 240));
           roundToolResults.push({
             id: item.id,
             name: item.name,
@@ -1251,6 +1475,7 @@ export async function streamReply(params: {
           const durationMs = Date.now() - at;
           const errMsg = (error as Error)?.message ?? 'unknown';
           turnTrace(`tool failed ${item.name} in ${durationMs}ms: ${errMsg}`);
+          runHooks?.onToolEnd?.(item, false, `ERROR: ${errMsg}`.slice(0, 240));
           roundToolResults.push({
             id: item.id,
             name: item.name,
@@ -1326,7 +1551,7 @@ export async function streamReply(params: {
       if (!text.trim()) {
         // Some gateways ignore stream:true; retry as a normal request,
         // including any tool calls it returns.
-        const fallback = await nonStreamingFull(state, keys, { ...payload, stream: false }, signal);
+        const fallback = await nonStreamingFull(state, keys, { ...built.payload, stream: false }, signal);
         reasoningState = mergeReasoning(reasoningState, fallback.reasoning);
         if (tools && fallback.calls.length) {
           await runCalls(fallback.calls, fallback.text, fallback.reasoning);
@@ -1360,6 +1585,30 @@ export async function streamReply(params: {
           continue;
         }
       }
+      runHooks?.onRoundComplete?.({
+        round: round + 1,
+        tokensUsed: (result.usage?.promptTokens ?? 0) + (result.usage?.completionTokens ?? 0),
+        stepsCount: steps.length,
+      });
+      if (tools && runHooks?.onNoToolCalls) {
+        const decision = runHooks.onNoToolCalls({
+          text,
+          stepsCount: steps.length,
+          round,
+          continuationsUsed: runContinuations,
+        });
+        if (decision.action === 'continue') {
+          runContinuations += 1;
+          if (onReset) onReset();
+          messages.push({ role: 'assistant', content: result.text || null });
+          messages.push({ role: 'user', content: decision.prompt });
+          text = '';
+          continue;
+        }
+        if (decision.action === 'pause') {
+          return finish(text);
+        }
+      }
       return finish(text);
     }
 
@@ -1374,6 +1623,28 @@ export async function streamReply(params: {
       finishReason: result.finishReason ?? undefined,
       usage: result.usage,
     });
+    runHooks?.onRoundComplete?.({
+      round: round + 1,
+      tokensUsed: (result.usage?.promptTokens ?? 0) + (result.usage?.completionTokens ?? 0),
+      stepsCount: steps.length,
+    });
+
+    if (runHooks?.onStallCheck) {
+      const roundSteps = steps.slice(-result.calls.length);
+      const allFailed = roundSteps.length > 0 && roundSteps.every((s) => !s.ok);
+      const lastLabel = roundSteps[roundSteps.length - 1]?.label ?? '';
+      const stall = runHooks.onStallCheck({
+        round: round + 1,
+        hadToolCalls: result.calls.length > 0,
+        allToolsFailed: allFailed,
+        errorSignature: allFailed ? lastLabel : undefined,
+      });
+      if (stall.stalled) {
+        return finish(
+          `I paused this run because it hit a loop or repeated failure (${stall.reason ?? 'no progress'}). Review the checkpoint and tap Continue with a different approach if needed.`,
+        );
+      }
+    }
 
     // Three identical calls in a row means the model is stuck, not working.
     if (repeatedSkips >= 3) {
@@ -1386,6 +1657,7 @@ export async function streamReply(params: {
     }
   }
 
+  runHooks?.onBudgetExhausted?.({ roundsUsed: maxRounds });
   return finish(
     text.trim() ||
       `I stopped after ${maxRounds} tool steps this turn without finishing. Tell me to continue and I will pick up from the last result.`,
@@ -1412,17 +1684,38 @@ async function complete(
   maxTokens: number,
   model?: string,
   signal?: AbortSignal,
+  reasoningOverride?: ReasoningMode,
 ): Promise<string> {
   const effectiveModel = model || state.settings.model;
-  const profile = modelProfileFor(state.settings.provider, effectiveModel);
-  const payload = {
+  const built = buildChatPayload({
+    settings: state.settings,
     model: effectiveModel,
     messages,
-    ...(profile.supportsSampling ? { temperature: 0.3 } : {}),
-    [profile.tokenField]: maxTokens,
     stream: false,
-  };
-  return nonStreaming(state, keys, payload, signal);
+    maxTokensOverride: maxTokens,
+    temperatureOverride: 0.3,
+    reasoningOverride,
+  });
+  try {
+    return await nonStreaming(state, keys, built.payload, signal);
+  } catch (error) {
+    const errMessage = (error as Error)?.message ?? '';
+    const status = (error as LlmError)?.status;
+    if (built.sentReasoningFields && isReasoningRejectionError(status, errMessage)) {
+      markReasoningEndpointUnsupported(state.settings.provider, state.settings.baseUrl, effectiveModel);
+      const retryBuilt = buildChatPayload({
+        settings: state.settings,
+        model: effectiveModel,
+        messages,
+        stream: false,
+        maxTokensOverride: maxTokens,
+        temperatureOverride: 0.3,
+        disableReasoningFields: true,
+      });
+      return nonStreaming(state, keys, retryBuilt.payload, signal);
+    }
+    throw error;
+  }
 }
 
 export async function runVerifierCompletion(params: {
@@ -1432,21 +1725,25 @@ export async function runVerifierCompletion(params: {
   messages: Array<{ role: 'system' | 'user' | 'assistant'; content: string }>;
   maxTokens?: number;
   useMainModel?: boolean;
+  reasoningMode?: ReasoningMode;
   /** Aborted when the user stops the turn or switches chats. */
   signal?: AbortSignal;
-  /** Hard overall cap for this check (default 25s) so a slow provider cannot hang a turn. */
+  /** Hard overall cap for this check (default 30s) so a slow provider cannot hang a turn. */
   timeoutMs?: number;
 }): Promise<string> {
   const verifierModel = params.state.settings.verifierModel?.trim();
+  const utilityModel = params.state.settings.utilityModel?.trim();
   const model =
     !params.useMainModel && verifierModel
       ? verifierModel
-      : effectiveModelFor(params.state.settings, params.agent);
+      : !params.useMainModel && utilityModel
+        ? utilityModel
+        : effectiveModelFor(params.state.settings, params.agent);
   const controller = new AbortController();
   const onAbort = () => controller.abort();
   if (params.signal?.aborted) controller.abort();
   params.signal?.addEventListener('abort', onAbort);
-  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 25_000);
+  const timer = setTimeout(() => controller.abort(), params.timeoutMs ?? 30_000);
   try {
     return await complete(
       params.state,
@@ -1455,6 +1752,7 @@ export async function runVerifierCompletion(params: {
       params.maxTokens ?? 1200,
       model,
       controller.signal,
+      params.reasoningMode ?? 'off',
     );
   } catch (error) {
     if (controller.signal.aborted) {
@@ -1536,6 +1834,10 @@ export async function summarizeHistory(
   agent: Agent,
   transcript: string,
 ): Promise<string> {
+  const summaryModel =
+    state.settings.utilityModel?.trim() ||
+    state.settings.verifierModel?.trim() ||
+    effectiveModelFor(state.settings, agent);
   const raw = await complete(
     state,
     keys,
@@ -1544,8 +1846,8 @@ export async function summarizeHistory(
         role: 'system',
         content: [
           'You compact a conversation for an agent that must keep working after context is trimmed.',
-          'Return plain text, max 300 words, no markdown headings.',
-          'Use three labelled lines when possible: Facts: ...; Decisions: ...; Open tasks: ...',
+          'Return plain text, max 450 words, no markdown headings.',
+          'Use these labelled lines in order: Facts: ...; Decisions: ...; Corrections: ...; Open tasks: ...; Files + tool findings: ...',
           'Keep: decisions, facts the user stated, open tasks, the user\'s preferences and corrections, file paths touched, pending approvals, and important tool findings.',
           'Drop: pleasantries, repeated phrasing, errors, and anything already stored in the workspace.',
           'Never write meta text such as "Earlier turns were compacted" or nest a previous summary as a quote.',
@@ -1553,8 +1855,10 @@ export async function summarizeHistory(
       },
       { role: 'user', content: transcript },
     ],
-    800,
-    effectiveModelFor(state.settings, agent),
+    1800,
+    summaryModel,
+    undefined,
+    'off',
   ).catch(() => '');
   return raw.trim();
 }

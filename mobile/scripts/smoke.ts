@@ -43,8 +43,27 @@ import {
 } from '../src/lib/sessions';
 import { isJobDue, jobStatus, parseTimeOfDay, recordAttempt, MAX_ATTEMPTS } from '../src/lib/jobs';
 import { draftFromSpec, heuristicSpec } from '../src/services/builder';
-import { mergeReasoning, parseChunk, reasoningReplayFields, streamReply, systemPrompt } from '../src/services/llm';
-import { modelProfileFor, requestProfileLine } from '../src/lib/modelProfile';
+import {
+  buildChatPayload,
+  DEFAULT_MAX_ROUNDS,
+  historyToApi,
+  mergeReasoning,
+  parseChunk,
+  reasoningReplayFields,
+  runVerifierCompletion,
+  streamReply,
+  summarizeHistory,
+  systemPrompt,
+} from '../src/services/llm';
+import {
+  CAPABILITY_PRESETS,
+  clearUnsupportedReasoningCache,
+  isReasoningEndpointUnsupported,
+  modelProfileFor,
+  normalizeCapabilitySettings,
+  requestProfileLine,
+  verifierProfileFor,
+} from '../src/lib/modelProfile';
 import { filePhotoIntoWorkspace } from '../src/lib/photoWorkspace';
 import { createWalkAccumulator } from '../src/lib/walk';
 import { sanitizeMessageCards } from '../src/lib/cards';
@@ -1152,7 +1171,7 @@ async function main() {
       callRun.close();
     }
 
-    // Bound: two continuations, then an honest note instead of a silent stop.
+    // Bound: three continuations, then an honest note instead of a silent stop.
     const capRun = await serveChat(() => [
       sse({ choices: [{ delta: { content: 'x' }, finish_reason: 'length' }] }),
       'data: [DONE]\n\n',
@@ -1165,7 +1184,7 @@ async function main() {
         history: history(),
         onDelta: () => {},
       });
-      assert.equal(capRun.requests.length, 3, 'initial round + two continuations');
+      assert.equal(capRun.requests.length, 4, 'initial round + three continuations');
       assert.match(reply, /Output limit reached/);
     } finally {
       capRun.close();
@@ -1440,12 +1459,13 @@ async function main() {
     });
     const listed = await runner.run({ id: 'c1', name: 'list_workspace', arguments: '{}' });
     assert.match(listed.content, /saved to /, 'oversized output is spilled to the workspace');
+    assert.match(listed.content, /middle omitted/, 'spilled preview keeps head + tail with middle-omission marker');
     const spilled = spillState.files.find((item) => /(^|\/)tool-output\//.test(filePath(item)));
     assert.ok(spilled, 'spill file exists in the workspace');
     assert.ok(filePath(spilled!).startsWith('temp/tool-output/'), 'spill file goes into temp/tool-output/');
     assert.equal(spilled!.agent, null, 'spill file does not count as agent-owned memory');
     assert.equal(isTempWorkspaceFile(spilled!), true);
-    assert.ok((spilled!.notes ?? '').length > 4000, 'full output kept on disk');
+    assert.ok((spilled!.notes ?? '').length > 8000, 'full output kept on disk');
 
     // Default list_workspace hides temp/ files so they do not crowd the workspace.
     const listedClean = await runner.run({ id: 'c1b', name: 'list_workspace', arguments: '{}' });
@@ -1455,7 +1475,7 @@ async function main() {
     const page1 = await runner.run({
       id: 'c2', name: 'read_workspace_file', arguments: JSON.stringify({ name: filePath(spilled!) }),
     });
-    assert.match(page1.content, /chars 0-4000 of \d+/);
+    assert.match(page1.content, /chars 0-8000 of \d+/);
     const page2 = await runner.run({
       id: 'c3', name: 'read_workspace_file', arguments: JSON.stringify({ name: filePath(spilled!), offset: 4000 }),
     });
@@ -1828,7 +1848,7 @@ async function main() {
       }));
       const estimated = estimateTokens(history);
       assert.equal(needsCompaction(history, 0, 128_000), false);
-      assert.equal(needsCompaction(history, 0, 128_000, 30_000), true, 'measured prompt triggers compaction');
+      assert.equal(needsCompaction(history, 0, 128_000, MAX_CONTEXT_BUDGET + 6000), true, 'measured prompt triggers compaction');
       assert.equal(
         needsCompaction(history, 0, 128_000, Math.max(0, estimated - 500)),
         false,
@@ -8451,6 +8471,485 @@ async function main() {
     assert.equal(doneTap.action, 'mark-done');
     assert.equal(doneTap.title, 'Pay rent');
     console.log('NOTIFICATION ACTIONS CHECKS OK');
+  }
+
+  // AI capability ceilings, reasoning adapter, token-budgeted history, verifier & presets
+  {
+    clearUnsupportedReasoningCache();
+    const baseSettings = createSeedState().settings;
+    assert.equal(baseSettings.maxTokens, 16384);
+    assert.equal(baseSettings.reasoningMode, 'auto');
+    assert.equal(baseSettings.capabilityPreset, 'balanced');
+    assert.equal(baseSettings.historyBudgetTokens, 24000);
+    assert.equal(baseSettings.maxToolRounds, 48);
+    assert.equal(DEFAULT_MAX_ROUNDS, 48);
+
+    // 1. Provider payload mapping
+    const openaiReasoning = buildChatPayload({
+      settings: { ...baseSettings, provider: 'openai', reasoningMode: 'high' },
+      model: 'o3-mini',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true,
+    });
+    assert.equal(openaiReasoning.payload.reasoning_effort, 'high');
+    assert.equal(openaiReasoning.reasoningActive, true);
+
+    const openaiPlain = buildChatPayload({
+      settings: { ...baseSettings, provider: 'openai', reasoningMode: 'high' },
+      model: 'gpt-4o-mini',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true,
+    });
+    assert.equal('reasoning_effort' in openaiPlain.payload, false);
+    assert.equal('chat_template_kwargs' in openaiPlain.payload, false);
+    assert.equal(openaiPlain.reasoningActive, false);
+
+    const nvidiaOn = buildChatPayload({
+      settings: { ...baseSettings, provider: 'nvidia', reasoningMode: 'auto' },
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true,
+    });
+    assert.deepEqual(nvidiaOn.payload.chat_template_kwargs, { enable_thinking: true });
+    assert.equal(nvidiaOn.reasoningActive, true);
+
+    const nvidiaOff = buildChatPayload({
+      settings: { ...baseSettings, provider: 'nvidia', reasoningMode: 'off' },
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      messages: [{ role: 'user', content: 'hi' }],
+      stream: true,
+    });
+    assert.deepEqual(nvidiaOff.payload.chat_template_kwargs, { enable_thinking: false });
+    assert.equal(nvidiaOff.reasoningActive, false);
+
+    // 2. Fallback + cache when provider rejects reasoning fields with 400
+    const seenPayloads: any[] = [];
+    const fallbackServer = createServer((req, res) => {
+      let body = '';
+      req.on('data', (chunk) => {
+        body += chunk;
+      });
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        seenPayloads.push(parsed);
+        if (parsed.chat_template_kwargs) {
+          res.statusCode = 400;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(JSON.stringify({ error: { message: 'Unknown field chat_template_kwargs' } }));
+          return;
+        }
+        res.statusCode = 200;
+        res.setHeader('Content-Type', 'text/event-stream');
+        res.end('data: {"choices":[{"delta":{"content":"Recovered."},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n');
+      });
+    });
+    await new Promise<void>((resolve) => fallbackServer.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const addr = fallbackServer.address() as { port: number };
+      const fbState = createSeedState();
+      fbState.settings.provider = 'nvidia';
+      fbState.settings.model = 'nvidia/nemotron-3.5-super-vl-120b-a12b';
+      fbState.settings.baseUrl = `http://127.0.0.1:${addr.port}/v1`;
+      fbState.settings.reasoningMode = 'high';
+      const fbAgent = fbState.agents.find((a) => a.id === 'fashion')!;
+      const fbReply = await streamReply({
+        state: fbState,
+        keys: { nvidia: 'test-key' },
+        agent: fbAgent,
+        history: [{ id: 'u1', from: 'me', kind: 'text', text: 'Hi', at: Date.now(), sessionId: 's1' }],
+        onDelta: () => {},
+      });
+      assert.equal(fbReply, 'Recovered.');
+      assert.equal(seenPayloads.length, 2, 'first attempt sent thinking, second retried without');
+      assert.ok('chat_template_kwargs' in seenPayloads[0]);
+      assert.equal('chat_template_kwargs' in seenPayloads[1], false);
+      assert.equal(
+        isReasoningEndpointUnsupported('nvidia', fbState.settings.baseUrl, fbState.settings.model),
+        true,
+      );
+      clearUnsupportedReasoningCache();
+    } finally {
+      fallbackServer.close();
+    }
+
+    // 3. Token-budgeted history: keeps >24 short messages, always starts on user
+    const thirtyMsgs: Message[] = Array.from({ length: 30 }, (_, idx) => ({
+      id: `hm-${idx}`,
+      from: idx % 2 === 0 ? 'me' : 'agent',
+      kind: 'text',
+      text: `turn ${idx}`,
+      at: 1000 + idx,
+      sessionId: 's1',
+    }));
+    const fullApi = historyToApi(thirtyMsgs, {
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      historyBudgetTokens: 24_000,
+    });
+    assert.equal(fullApi.length, 30, 'no arbitrary 24-message cutoff when within token budget');
+    assert.equal(fullApi[0].role, 'user');
+
+    // Tight budget trims older messages while keeping at least MIN_HISTORY_FLOOR and starting on user
+    const heavyMsgs: Message[] = Array.from({ length: 14 }, (_, idx) => ({
+      id: `hv-${idx}`,
+      from: idx % 2 === 0 ? 'me' : 'agent',
+      kind: 'text',
+      text: 'w'.repeat(4000),
+      at: 2000 + idx,
+      sessionId: 's1',
+    }));
+    const trimmedApi = historyToApi(heavyMsgs, {
+      provider: 'nvidia',
+      model: 'nvidia/nemotron-3.5-super-vl-120b-a12b',
+      historyBudgetTokens: 4000,
+    });
+    assert.ok(trimmedApi.length >= 5 && trimmedApi.length < 14);
+    assert.equal(trimmedApi[0].role, 'user');
+
+    // 4. NVIDIA context window + override + unknown fallback
+    const nemotronProfile = modelProfileFor('nvidia', 'nvidia/nemotron-3.5-super-vl-120b-a12b');
+    assert.equal(nemotronProfile.contextWindow, 131_072);
+    assert.equal(contextAllowance(0, nemotronProfile.contextWindow, 16384, 48000), 48000);
+    const customOverrideProfile = modelProfileFor('nvidia', 'custom/unknown-model', 64_000);
+    assert.equal(customOverrideProfile.contextWindow, 64_000);
+    assert.equal(contextAllowance(0, undefined), CONTEXT_BUDGET);
+
+    // 5. Verifier profiles & timeout/utilityModel behavior
+    assert.equal(verifierProfileFor({ ...baseSettings, capabilityPreset: 'fast' }).criteriaMaxTokens, 450);
+    assert.equal(verifierProfileFor({ ...baseSettings, capabilityPreset: 'balanced' }).criteriaMaxTokens, 900);
+    assert.equal(verifierProfileFor({ ...baseSettings, capabilityPreset: 'deep' }).criteriaMaxTokens, 1200);
+    assert.equal(CAPABILITY_PRESETS.deep.maxToolRounds, 64);
+
+    // Normalize backward-compat for old snapshots missing new capability fields
+    const normLegacy = normalizeCapabilitySettings({});
+    assert.equal(normLegacy.reasoningMode, 'auto');
+    assert.equal(normLegacy.capabilityPreset, 'balanced');
+    assert.equal(normLegacy.historyBudgetTokens, 24000);
+    assert.equal(normLegacy.maxToolRounds, 48);
+
+    // runVerifierCompletion uses utilityModel when verifierModel is blank and times out cleanly
+    const verifierPayloads: any[] = [];
+    const verifierServer = createServer((req, res) => {
+      let body = '';
+      req.on('data', (c) => {
+        body += c;
+      });
+      req.on('end', () => {
+        const parsed = JSON.parse(body);
+        verifierPayloads.push(parsed);
+        if (parsed.messages?.[0]?.content?.includes('compact a conversation')) {
+          res.statusCode = 200;
+          res.setHeader('Content-Type', 'application/json');
+          res.end(
+            JSON.stringify({
+              choices: [{ message: { content: 'Facts: x\nDecisions: y\nCorrections: none\nOpen tasks: z\nFiles + tool findings: none' } }],
+            }),
+          );
+          return;
+        }
+        // Delay to trigger VerifierTimeout
+        setTimeout(() => {
+          if (!res.writableEnded) {
+            res.statusCode = 200;
+            res.end(JSON.stringify({ choices: [{ message: { content: '{"passed":true}' } }] }));
+          }
+        }, 250);
+      });
+    });
+    await new Promise<void>((resolve) => verifierServer.listen(0, '127.0.0.1', () => resolve()));
+    try {
+      const addr = verifierServer.address() as { port: number };
+      const vState = createSeedState();
+      vState.settings.provider = 'openai';
+      vState.settings.model = 'o3-mini';
+      vState.settings.utilityModel = 'gpt-4o-mini';
+      vState.settings.verifierModel = '';
+      vState.settings.baseUrl = `http://127.0.0.1:${addr.port}/v1`;
+      const vAgent = vState.agents.find((a) => a.id === 'fashion')!;
+
+      const summary = await summarizeHistory(vState, { openai: 'test-key' }, vAgent, 'User: hi\nAgent: hello');
+      assert.match(summary, /Facts:/);
+      assert.equal(verifierPayloads[0].model, 'gpt-4o-mini');
+      assert.equal(verifierPayloads[0].max_completion_tokens, 1800);
+
+      await assert.rejects(
+        () =>
+          runVerifierCompletion({
+            state: vState,
+            keys: { openai: 'test-key' },
+            agent: vAgent,
+            messages: [{ role: 'user', content: 'check' }],
+            timeoutMs: 40,
+          }),
+        (err: any) => err?.name === 'VerifierTimeout',
+      );
+      assert.equal(verifierPayloads[1].model, 'gpt-4o-mini');
+    } finally {
+      verifierServer.close();
+    }
+
+    console.log('AI CAPABILITY & REASONING CHECKS OK');
+  }
+
+  // --- TASK RUN CHECKS ---
+  {
+    const {
+      createTaskRun,
+      applyUpdatePlan,
+      applyCompleteTask,
+      evaluateNoToolResponse,
+      formatRunContextBlock,
+      inferRunProfile,
+      createRunStallTracker,
+      evaluateRunStall,
+      recordToolStart,
+      recordToolEnd,
+      setRunPending,
+      clearRunPending,
+      normalizeRuns,
+      toolEffectForName,
+      upsertRunInState,
+      blockingPlanItems,
+      extendRunBudget,
+      MAX_ACTIVE_RUNS,
+    } = await import('../src/services/agentRun');
+    const { redactState } = await import('../src/lib/backup');
+
+    assert.equal(inferRunProfile('Generate my resume pdf using pdflatex in Linux', { terminalAccess: true }), 'shell');
+    assert.equal(inferRunProfile('Open https://example.com in browser and click login', { browserEnabled: true }), 'browser');
+    assert.equal(inferRunProfile('Create a new agent for taxes', { canManageAgents: true }), 'agent_ops');
+    assert.equal(inferRunProfile('Search online and compare laptops'), 'research');
+    assert.equal(inferRunProfile('Save a markdown note in my folder'), 'workspace');
+    assert.equal(inferRunProfile('What is 2 + 2?'), 'general');
+
+    const tracker = createRunStallTracker();
+    assert.equal(evaluateRunStall(tracker, { hadToolCalls: true, allToolsFailed: true, errorSignature: 'ENOENT' }).stalled, false);
+    assert.equal(evaluateRunStall(tracker, { hadToolCalls: true, allToolsFailed: true, errorSignature: 'ENOENT' }).stalled, false);
+    const stalled = evaluateRunStall(tracker, { hadToolCalls: true, allToolsFailed: true, errorSignature: 'ENOENT' });
+    assert.equal(stalled.stalled, true);
+    assert.match(stalled.reason ?? '', /ENOENT/);
+
+    const journalRun = createTaskRun({
+      id: 'run-journal-1',
+      agentId: 'builder',
+      sessionId: 'sess-1',
+      goal: 'Write report',
+      profile: 'workspace',
+      roundsMax: 20,
+    });
+    recordToolStart(journalRun, { id: 'tc-w1', name: 'write_workspace_file' });
+    assert.match(formatRunContextBlock(journalRun), /Interrupted side-effecting tools/);
+    recordToolEnd(
+      journalRun,
+      { id: 'tc-w1', name: 'write_workspace_file', arguments: JSON.stringify({ path: 'builder/report.md', content: 'ok' }) },
+      true,
+      'Wrote builder/report.md',
+    );
+    assert.ok(journalRun.checkpoint.artifacts.includes('builder/report.md'));
+    assert.ok(!formatRunContextBlock(journalRun).includes('Interrupted side-effecting tools'));
+    // Real tool schemas use `name` (write_workspace_file) and `file` (append_workspace_log).
+    recordToolEnd(
+      journalRun,
+      { id: 'tc-w2', name: 'write_workspace_file', arguments: JSON.stringify({ name: 'builder/plan.md', content: 'x' }) },
+      true,
+      'Wrote builder/plan.md',
+    );
+    assert.ok(journalRun.checkpoint.artifacts.includes('builder/plan.md'));
+    recordToolEnd(
+      journalRun,
+      { id: 'tc-w3', name: 'append_workspace_log', arguments: JSON.stringify({ file: 'builder/log.md', entry: 'x' }) },
+      true,
+      'Logged',
+    );
+    assert.ok(journalRun.checkpoint.artifacts.includes('builder/log.md'));
+
+    setRunPending(journalRun, { kind: 'approval', toolName: 'delete_workspace_file', description: 'Approve delete' });
+    assert.equal(journalRun.status, 'waiting_approval');
+    clearRunPending(journalRun);
+    assert.equal(journalRun.status, 'interrupted');
+
+    const run = createTaskRun({
+      id: 'run-test-1',
+      agentId: 'builder',
+      sessionId: 'sess-1',
+      goal: 'Create and verify resume PDF',
+      roundsMax: 24,
+    });
+    assert.equal(run.status, 'running');
+    assert.equal(toolEffectForName('read_workspace_file'), 'read');
+    assert.equal(toolEffectForName('write_workspace_file'), 'write');
+    assert.equal(toolEffectForName('delete_workspace_file'), 'destructive');
+    assert.equal(toolEffectForName('terminal_start'), 'external');
+
+    // Plan creation and unfinished completion rejection
+    const planRes = applyUpdatePlan(run, {
+      items: [
+        { id: '1', title: 'Inspect template', status: 'done' },
+        { id: '2', title: 'Generate PDF', status: 'in_progress' },
+      ],
+      checkpoint_summary: 'Inspected template',
+      facts: ['Uses Bookworm proot'],
+      artifacts: ['builder/resume.tex'],
+      next_action: 'Run pdflatex',
+    });
+    assert.equal(planRes.ok, true);
+    assert.equal(run.plan.length, 2);
+
+    const earlyComplete = applyCompleteTask(run, { summary: 'Done early' });
+    assert.equal(earlyComplete.ok, false);
+    assert.match(earlyComplete.error ?? '', /unfinished/i);
+
+    // Failed plan items also block completion and force pause at the continuation cap.
+    const failedRun = createTaskRun({
+      id: 'run-failed-step',
+      agentId: 'builder',
+      sessionId: 'sess-1',
+      goal: 'Build report',
+      roundsMax: 10,
+    });
+    applyUpdatePlan(failedRun, { items: [{ id: '1', title: 'Build report', status: 'failed' }] });
+    assert.equal(blockingPlanItems(failedRun).length, 1);
+    const failedComplete = applyCompleteTask(failedRun, { summary: 'Pretend done' });
+    assert.equal(failedComplete.ok, false);
+    assert.match(failedComplete.error ?? '', /failed/i);
+    const pauseAtCap = evaluateNoToolResponse(failedRun, {
+      text: 'Could not finish',
+      stepsCount: 2,
+      completeCalled: false,
+      continuationsUsed: 4,
+    });
+    assert.equal(pauseAtCap.action, 'pause');
+
+    // Resuming an exhausted run extends its round, token and elapsed allowances.
+    const exhausted = createTaskRun({
+      id: 'run-exhausted',
+      agentId: 'builder',
+      sessionId: 'sess-1',
+      goal: 'Long task',
+      roundsMax: 6,
+      tokensMax: 32000,
+      elapsedMaxMs: 10000,
+    });
+    exhausted.budget.roundsUsed = 6;
+    exhausted.budget.tokensUsed = 32000;
+    exhausted.budget.elapsedMs = 10000;
+    extendRunBudget(exhausted, { rounds: 8, tokens: 16000 });
+    assert.equal(exhausted.budget.roundsMax, 14);
+    assert.equal(exhausted.budget.tokensMax, 48000);
+    assert.equal(exhausted.budget.elapsedMaxMs > 10000, true);
+
+    // No-tool response with unfinished plan items -> auto-continue
+    const contDecision = evaluateNoToolResponse(run, {
+      text: 'Working on it',
+      stepsCount: 1,
+      completeCalled: false,
+      continuationsUsed: 0,
+    });
+    assert.equal(contDecision.action, 'continue');
+
+    // Finish step 2 and complete_task succeeds
+    applyUpdatePlan(run, {
+      items: [
+        { id: '1', title: 'Inspect template', status: 'done' },
+        { id: '2', title: 'Generate PDF', status: 'done' },
+      ],
+    });
+    const finalComplete = applyCompleteTask(run, {
+      summary: 'Generated and verified resume.pdf',
+      checks: [{ description: 'PDF exists', status: 'passed', evidence: 'builder/resume.pdf' }],
+      artifacts: ['builder/resume.pdf'],
+    });
+    assert.equal(finalComplete.ok, true);
+    assert.equal(finalComplete.completed, true);
+    assert.equal(run.status, 'completed');
+
+    const ctxBlock = formatRunContextBlock(run);
+    assert.match(ctxBlock, /<task_run>/);
+    assert.match(ctxBlock, /Create and verify resume PDF/);
+    assert.match(ctxBlock, /builder\/resume\.pdf/);
+
+    // Boot normalization converts 'running' -> 'interrupted'
+    const crashed = createTaskRun({
+      id: 'run-crashed',
+      agentId: 'builder',
+      sessionId: 'sess-1',
+      goal: 'Secret Goal Title',
+      roundsMax: 12,
+    });
+    const normalizedRuns = normalizeRuns([crashed]);
+    assert.equal(normalizedRuns[0].status, 'interrupted');
+
+    // Upserting a live run keeps it 'running' (only boot normalization interrupts).
+    const liveState = createSeedState();
+    const liveRun = createTaskRun({
+      id: 'run-live-1',
+      agentId: 'builder',
+      sessionId: 'sess-live',
+      goal: 'Live run',
+      roundsMax: 12,
+    });
+    upsertRunInState(liveState, liveRun);
+    assert.equal(liveState.runs?.find((r) => r.id === 'run-live-1')?.status, 'running');
+    assert.equal(normalizeRuns(liveState.runs).find((r) => r.id === 'run-live-1')?.status, 'interrupted');
+
+    // Active non-running runs are capped so old interrupted runs cannot pile up.
+    const cappedState = createSeedState();
+    for (let i = 0; i < MAX_ACTIVE_RUNS + 5; i += 1) {
+      const extra = createTaskRun({
+        id: `run-capped-${i}`,
+        agentId: 'builder',
+        sessionId: 'sess-cap',
+        goal: `Capped ${i}`,
+        roundsMax: 4,
+      });
+      extra.status = 'interrupted';
+      extra.updatedAt = 1000 + i;
+      upsertRunInState(cappedState, extra);
+    }
+    assert.equal((cappedState.runs ?? []).filter((r) => r.status === 'interrupted').length, MAX_ACTIVE_RUNS);
+
+    // ToolRunner with runControl advertises and runs update_plan + complete_task
+    const trState = createSeedState();
+    const trAgent = trState.agents.find((a) => a.id === 'builder')!;
+    const trRun = createTaskRun({
+      id: 'run-tool-1',
+      agentId: 'builder',
+      sessionId: 'sess-1',
+      goal: 'Test tool run',
+      roundsMax: 10,
+    });
+    const trRunner = createToolRunner({
+      state: trState,
+      agent: trAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      runControl: {
+        onUpdatePlan: (a) => applyUpdatePlan(trRun, a),
+        onCompleteTask: (a) => applyCompleteTask(trRun, a),
+      },
+    });
+    assert.ok(trRunner.definitions.some((d) => d.function.name === 'update_plan'));
+    assert.ok(trRunner.definitions.some((d) => d.function.name === 'complete_task'));
+    const uOut = await trRunner.run({
+      id: 'tc-plan-1',
+      name: 'update_plan',
+      arguments: JSON.stringify({ items: [{ id: '1', title: 'Step 1', status: 'done' }] }),
+    });
+    assert.equal(uOut.step.ok, true);
+    const cOut = await trRunner.run({
+      id: 'tc-done-1',
+      name: 'complete_task',
+      arguments: JSON.stringify({ summary: 'All done' }),
+    });
+    assert.equal(cOut.step.ok, true);
+    assert.equal(trRun.status, 'completed');
+
+    // Redacted backup strips run goal/plan/checkpoint details
+    upsertRunInState(trState, crashed);
+    const redacted = redactState(trState);
+    assert.ok(!JSON.stringify(redacted.runs).includes('Secret Goal Title'));
+
+    console.log('TASK RUN CHECKS OK');
   }
 
   console.log('SMOKE OK -', {

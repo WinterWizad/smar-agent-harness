@@ -119,10 +119,12 @@ export interface AgentDraftInput {
   avatarSvg?: string;
 }
 
-const MAX_FETCH_CHARS = 8000;
-const MAX_TOOL_CHARS = 4000;
+const MAX_FETCH_CHARS = 16000;
+const MAX_TOOL_CHARS = 8000;
+const TOOL_SPILL_HEAD_CHARS = 4000;
+const TOOL_SPILL_TAIL_CHARS = 4000;
 /** Largest page read_workspace_file returns when asked for more. */
-const MAX_READ_CHARS = 20000;
+const MAX_READ_CHARS = 40000;
 /** Per-file cap when searching text stored on disk; the whole file is never read. */
 const SEARCH_DISK_BYTES = 64 * 1024;
 /** Total bytes search_workspace may read from disk-backed text in one call. */
@@ -1208,6 +1210,77 @@ function describeMcpServer(cfg: McpServerConfig, secrets?: Record<string, string
   return `${cfg.id} — ${cfg.name} <${redactUrl(cfg.url)}> preset:${cfg.preset ?? 'custom'} enabled:${cfg.enabled} agents:${cfg.agentIds.join(',') || 'none'} auth:${cfg.auth}${hasSecret ? ' token:set' : ' token:none'}${cfg.serverInfo ? ` server:${cfg.serverInfo}` : ''}${cfg.lastError ? ` lastError:${cfg.lastError}` : ''}\n  tools: ${tools || 'none discovered yet'}`;
 }
 
+/** Run-control tools for multi-step TaskRun tracking; registered when a run controller is active. */
+export const RUN_TOOL_DEFINITIONS: ToolDef[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'update_plan',
+      description:
+        'Create or update the step-by-step plan and checkpoint for a multi-step task. Use this for tasks that need multiple steps, and keep item statuses current (pending, in_progress, done, failed, skipped).',
+      parameters: {
+        type: 'object',
+        properties: {
+          items: {
+            type: 'array',
+            description: 'Ordered list of plan steps (2-8 items recommended, max 12).',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                title: { type: 'string' },
+                status: { type: 'string', enum: ['pending', 'in_progress', 'done', 'failed', 'skipped'] },
+                detail: { type: 'string' },
+              },
+              required: ['id', 'title', 'status'],
+              additionalProperties: false,
+            },
+          },
+          checkpoint_summary: { type: 'string', description: 'Short summary of progress so far.' },
+          facts: { type: 'array', items: { type: 'string' }, description: 'Key facts discovered.' },
+          artifacts: { type: 'array', items: { type: 'string' }, description: 'File paths or IDs created/updated.' },
+          next_action: { type: 'string', description: 'Immediate next action to take.' },
+        },
+        required: ['items'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'complete_task',
+      description:
+        'Mark a multi-step planned task as completed (or report a blocker) after all plan items are done or skipped and checks are verified.',
+      parameters: {
+        type: 'object',
+        properties: {
+          summary: { type: 'string', description: 'Concise summary of what was completed.' },
+          checks: {
+            type: 'array',
+            description: 'Optional acceptance checks with evidence.',
+            items: {
+              type: 'object',
+              properties: {
+                id: { type: 'string' },
+                description: { type: 'string' },
+                status: { type: 'string', enum: ['pending', 'passed', 'failed', 'skipped'] },
+                evidence: { type: 'string' },
+              },
+              required: ['description', 'status'],
+              additionalProperties: false,
+            },
+          },
+          artifacts: { type: 'array', items: { type: 'string' } },
+          blocker: { type: 'string', description: 'Set if the task cannot finish and needs user input/help.' },
+        },
+        required: ['summary'],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
 /** Agent tools for the Linux terminal; registered only when enabled and allowed. */
 const TERMINAL_TOOL_DEFINITIONS: ToolDef[] = [
   {
@@ -1515,6 +1588,22 @@ export function createToolRunner(params: {
   browser?: BrowserClient;
   /** Ask the user to confirm a private/LAN origin. Default refuses. */
   confirmPrivateOrigin?: (origin: string) => Promise<boolean>;
+  /** Active TaskRun hooks for update_plan and complete_task. */
+  runControl?: {
+    onUpdatePlan: (args: {
+      items?: Array<{ id?: string; title?: string; status?: string; detail?: string }>;
+      checkpoint_summary?: string;
+      facts?: string[];
+      artifacts?: string[];
+      next_action?: string;
+    }) => { ok: boolean; error?: string; message: string };
+    onCompleteTask: (args: {
+      summary?: string;
+      checks?: Array<{ id?: string; description?: string; status?: string; evidence?: string }>;
+      artifacts?: string[];
+      blocker?: string;
+    }) => { ok: boolean; error?: string; completed: boolean; blocked: boolean; message: string };
+  };
 }): ToolRunner {
   const {
     state,
@@ -1536,6 +1625,7 @@ export function createToolRunner(params: {
     terminal,
     browser,
     confirmPrivateOrigin,
+    runControl,
   } = params;
   const mode = agent.mode ?? 'build';
   const isAutonomous = agent.id === GENERAL_AGENT_ID || agent.autoApprove === true;
@@ -1576,6 +1666,7 @@ export function createToolRunner(params: {
     return [
       ...BASE_TOOL_DEFINITIONS,
       ...SCHEDULE_TOOL_DEFINITIONS,
+      ...(runControl ? RUN_TOOL_DEFINITIONS : []),
       ...(manageAgents ? [...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS] : []),
       // Terminal tools exist only when the feature is on, the agent is
       // allowed, and an engine client is actually connected. Without a client
@@ -2015,6 +2106,36 @@ export function createToolRunner(params: {
           };
         }
         return await runBrowser(call.name as BrowserToolName, call.arguments ?? '');
+      }
+      if (call.name === 'update_plan' && runControl) {
+        const res = runControl.onUpdatePlan(args ?? {});
+        if (!res.ok) {
+          return {
+            content: toolError('invalid_arguments', res.error ?? res.message, 'Pass a non-empty items array with id, title, and status.'),
+            step: { name: call.name, label: 'Plan update failed', ok: false },
+          };
+        }
+        return {
+          content: res.message,
+          step: { name: call.name, label: res.message, ok: true },
+        };
+      }
+      if (call.name === 'complete_task' && runControl) {
+        const res = runControl.onCompleteTask(args ?? {});
+        if (!res.ok) {
+          return {
+            content: toolError('blocked', res.error ?? res.message, 'Finish or update remaining plan items first.'),
+            step: { name: call.name, label: 'Task incomplete', ok: false },
+          };
+        }
+        return {
+          content: res.message,
+          step: {
+            name: call.name,
+            label: res.blocked ? 'Paused on blocker' : 'Task completed',
+            ok: true,
+          },
+        };
       }
       if (call.name === 'list_workspace') {
         if (agent.memoryMode === 'off') {
@@ -3900,7 +4021,9 @@ export function createToolRunner(params: {
       ];
       file.notes = content;
       file.updatedAt = Date.now();
-      return `${content.slice(0, MAX_TOOL_CHARS)}\n… truncated: full output (${content.length} chars) saved to ${filePath(file)} (auto-clears after 24h). Read it with read_workspace_file (offset/limit) or search_workspace.`;
+      const head = content.slice(0, TOOL_SPILL_HEAD_CHARS);
+      const tail = content.slice(-TOOL_SPILL_TAIL_CHARS);
+      return `${head}\n… (middle omitted; full output (${content.length} chars) saved to ${filePath(file)}, auto-clears after 24h; read with read_workspace_file offset/limit or search_workspace) …\n${tail}`;
     } catch {
       return clip(content);
     }

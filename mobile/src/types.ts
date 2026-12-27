@@ -257,6 +257,10 @@ export interface Message {
 
 export type ProviderId = 'nvidia' | 'openai' | 'anthropic' | 'google' | 'ollama' | 'custom';
 
+export type ReasoningMode = 'off' | 'auto' | 'low' | 'medium' | 'high';
+
+export type CapabilityPreset = 'fast' | 'balanced' | 'deep' | 'custom';
+
 /** Energy hues for the Omni device layer (rings, flash, dial). */
 export type EnergyHue = 'green' | 'red' | 'blue' | 'cyan' | 'lime' | 'violet';
 
@@ -304,6 +308,18 @@ export interface Settings {
   terminalEngineAutoUpdatePrompt: boolean;
   /** Record whitebox execution traces (prompts, reasoning, tool calls) locally. */
   whiteboxTraceEnabled?: boolean;
+  /** Requested reasoning/thinking effort mode sent to supporting providers. */
+  reasoningMode?: ReasoningMode;
+  /** Capability preset controlling reasoning, history budget, output, and verifier limits. */
+  capabilityPreset?: CapabilityPreset;
+  /** Max history token budget for context windowing & compaction (e.g. 9000, 24000, 48000, 64000). */
+  historyBudgetTokens?: number;
+  /** Max tool-call rounds allowed per turn. */
+  maxToolRounds?: number;
+  /** Optional custom context window override (tokens) for the active model; 0 = use profile. */
+  contextWindowOverride?: number;
+  /** Optional fast non-reasoning model ID for background summarization and fallback verification. */
+  utilityModel?: string;
 }
 
 /** One cached tool advertised by an MCP server (tools/list). */
@@ -359,6 +375,77 @@ export interface AppState {
   auditLog?: AuditEntry[];
   /** Ids of message cards the user has dismissed, so they stay dismissed. */
   dismissedCards: string[];
+  /** Persistent multi-step task runs. Optional for old snapshots. */
+  runs?: TaskRun[];
+}
+
+export type RunStatus =
+  | 'running'
+  | 'waiting_approval'
+  | 'waiting_user'
+  | 'paused_budget'
+  | 'interrupted'
+  | 'completed'
+  | 'failed'
+  | 'cancelled';
+
+export type RunProfileId = 'general' | 'workspace' | 'shell' | 'browser' | 'research' | 'agent_ops';
+
+export interface PlanItem {
+  id: string;
+  title: string;
+  status: 'pending' | 'in_progress' | 'done' | 'failed' | 'skipped';
+  detail?: string;
+}
+
+export interface AcceptanceCheck {
+  id: string;
+  description: string;
+  status: 'pending' | 'passed' | 'failed' | 'skipped';
+  evidence?: string;
+}
+
+export interface TaskRunToolEntry {
+  name: string;
+  status: 'started' | 'done' | 'failed' | 'unknown';
+  effect: 'read' | 'write' | 'destructive' | 'external';
+  resultSummary?: string;
+}
+
+export interface TaskRun {
+  id: string;
+  agentId: string;
+  sessionId: string;
+  goal: string;
+  profile?: RunProfileId;
+  status: RunStatus;
+  createdAt: number;
+  updatedAt: number;
+  plan: PlanItem[];
+  checks: AcceptanceCheck[];
+  checkpoint: {
+    summary: string;
+    facts: string[];
+    artifacts: string[];
+    lastError?: string;
+    nextAction?: string;
+  };
+  pending?: {
+    kind: 'approval' | 'question';
+    toolName?: string;
+    toolCallId?: string;
+    description?: string;
+    argsPreview?: string;
+  };
+  budget: {
+    roundsUsed: number;
+    roundsMax: number;
+    tokensUsed: number;
+    tokensMax?: number;
+    elapsedMs: number;
+    elapsedMaxMs: number;
+  };
+  toolJournal: Record<string, TaskRunToolEntry>;
 }
 
 /** One change to who can use what, recorded so the user can review it. */

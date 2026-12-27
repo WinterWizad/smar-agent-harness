@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { browserStore, resetBrowserStore } from '../src/services/browser/browserStore';
 import { SNAPSHOT_SCRIPT } from '../src/services/browser/snapshotScript';
+import { buildClickScript, buildTypeScript } from '../src/services/browser/pageActions';
 import { compileSnapshot } from '../src/services/browser/snapshot';
 import { groupToolSteps, toolGroupLines } from '../src/lib/toolLog';
 
@@ -79,6 +80,23 @@ async function main() {
     assert.ok(compiled.text.includes(`ref=${refs[i]}`), `compiled snapshot missing ref=${refs[i]}`);
     assert.equal(fakeDoc.querySelector(`[data-smar-ref=${JSON.stringify(refs[i])}]`), els[i]);
   }
+
+  // 4. Injected click/type scripts find refs containing ':' (quoted-attribute
+  // selector bug regression). Run the real generated click script.
+  let clicked = 0;
+  els[0].click = () => {
+    clicked += 1;
+  };
+  const runClick = new Function('document', buildClickScript(refs[0]));
+  runClick(fakeDoc);
+  assert.equal(clicked, 1);
+  const typeScript = buildTypeScript(refs[2], 'hello', true);
+  assert.ok(typeScript.includes('data-smar-ref'));
+  assert.ok(typeScript.includes('dispatchEvent'));
+  assert.ok(!typeScript.includes('data-smar-ref='), 'type script must not use unquoted ref selectors');
+  const clickScript = buildClickScript(refs[1]);
+  assert.ok(clickScript.includes('el.click()'));
+  assert.ok(!/querySelector\(/.test(clickScript), 'click must scan refs instead of unsafe CSS selectors');
 
   resetBrowserStore();
   console.log('browser-integration-check: ok');

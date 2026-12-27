@@ -4,6 +4,7 @@ import { WebView, type WebViewMessageEvent } from 'react-native-webview';
 import type { BrowserActionResult, BrowserClient, BrowserScreenshot } from './client';
 import { browserStore } from './browserStore';
 import { SNAPSHOT_SCRIPT } from './snapshotScript';
+import { buildClickScript, buildTypeScript } from './pageActions';
 import type { BrowserPageSurface, BrowserPageSurfaceProps } from './pageSurface';
 import type { RawSnapshot } from './snapshot';
 
@@ -183,12 +184,7 @@ export function createWebViewBrowserClient(): BrowserClient {
 
     async click(ref: string): Promise<BrowserActionResult> {
       const epoch = assertAgentControl();
-      await evalInWebView(`
-        var el = document.querySelector('[data-smar-ref=' + ${JSON.stringify(ref)} + ']');
-        if (!el) throw new Error('Element not found: ' + ${JSON.stringify(ref)});
-        el.click();
-        return true;
-      `);
+      await evalInWebView(buildClickScript(ref));
       assertEpochUnchanged(epoch);
       const result: BrowserActionResult = { generation: nextGeneration(), url: currentUrl, note: `Clicked ${ref}` };
       browserStore.applyResult(result);
@@ -197,16 +193,7 @@ export function createWebViewBrowserClient(): BrowserClient {
 
     async type(ref: string, text: string, submit?: boolean): Promise<BrowserActionResult> {
       const epoch = assertAgentControl();
-      await evalInWebView(`
-        var el = document.querySelector('[data-smar-ref=' + ${JSON.stringify(ref)} + ']');
-        if (!el) throw new Error('Element not found: ' + ${JSON.stringify(ref)});
-        el.focus();
-        el.value = ${JSON.stringify(text)};
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        if (${Boolean(submit)} && el.form) el.form.submit();
-        return true;
-      `);
+      await evalInWebView(buildTypeScript(ref, text, submit));
       assertEpochUnchanged(epoch);
       const result: BrowserActionResult = { generation: nextGeneration(), url: currentUrl, note: `Typed into ${ref}` };
       browserStore.applyResult(result);

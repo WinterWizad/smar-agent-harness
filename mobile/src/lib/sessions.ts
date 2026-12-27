@@ -89,7 +89,9 @@ export const TOTAL_CONTEXT_BUDGET = 36000;
 /** Chat history never shrinks below this during compaction. */
 export const MIN_CONTEXT_BUDGET = 4000;
 /** Ceiling for the history allowance on large-context models (phone memory/cost). */
-export const MAX_CONTEXT_BUDGET = 24000;
+export const MAX_CONTEXT_BUDGET = 48000;
+/** Maximum allowed custom/deep history allowance. */
+export const MAX_DEEP_CONTEXT_BUDGET = 64000;
 /** Room kept for the reply when fitting history to a known model window. */
 export const REPLY_RESERVE = 8000;
 export const KEEP_RECENT = 6;
@@ -97,20 +99,23 @@ export const KEEP_RECENT = 6;
 /**
  * Chat-history allowance when the request has `overheadTokens` of fixed
  * context. With a known `contextWindowTokens` the allowance follows the
- * model's real window (minus overhead and reply room), capped for the phone;
- * without one, the conservative fixed budget is used.
+ * model's real window (minus overhead and reply room), capped by
+ * `maxHistoryBudget` (default MAX_CONTEXT_BUDGET); without one, the
+ * conservative fixed budget is used.
  */
 export function contextAllowance(
   overheadTokens = 0,
   contextWindowTokens?: number,
   replyReserve = REPLY_RESERVE,
+  maxHistoryBudget = MAX_CONTEXT_BUDGET,
 ): number {
   const overhead = Math.max(0, overheadTokens);
   if (!contextWindowTokens || contextWindowTokens <= 0) {
     return Math.max(MIN_CONTEXT_BUDGET, Math.min(CONTEXT_BUDGET, TOTAL_CONTEXT_BUDGET - overhead));
   }
+  const cap = Math.max(MIN_CONTEXT_BUDGET, Math.min(MAX_DEEP_CONTEXT_BUDGET, maxHistoryBudget));
   const room = contextWindowTokens - overhead - Math.max(REPLY_RESERVE, replyReserve);
-  return Math.max(0, Math.min(MAX_CONTEXT_BUDGET, Math.max(MIN_CONTEXT_BUDGET, room)));
+  return Math.max(0, Math.min(cap, Math.max(MIN_CONTEXT_BUDGET, room)));
 }
 
 /** Error/placeholder texts never belong in summaries. */
@@ -145,6 +150,7 @@ export function needsCompaction(
   contextWindowTokens?: number,
   measuredHistoryTokens?: number,
   replyReserve?: number,
+  maxHistoryBudget?: number,
 ): boolean {
   const estimated = estimateTokens(messages);
   // A provider-reported prompt count is ground truth for the last request;
@@ -152,7 +158,7 @@ export function needsCompaction(
   const historyTokens =
     measuredHistoryTokens && measuredHistoryTokens > estimated ? measuredHistoryTokens : estimated;
   return (
-    historyTokens > contextAllowance(overheadTokens, contextWindowTokens, replyReserve) &&
+    historyTokens > contextAllowance(overheadTokens, contextWindowTokens, replyReserve, maxHistoryBudget) &&
     messages.length > KEEP_RECENT + 2
   );
 }
@@ -180,7 +186,7 @@ export function transcriptForSummary(messages: Message[]): string {
     })
     .join('\n')
     // Keep both ends: the newest turns carry corrections, the oldest carry the original framing.
-    .replace(/^([\s\S]{6000})[\s\S]*?([\s\S]{2000})$/, '$1\n… (middle omitted) …\n$2');
+    .replace(/^([\s\S]{12000})[\s\S]*?([\s\S]{4000})$/, '$1\n… (middle omitted) …\n$2');
 }
 
 /** Cards that are waiting on the user: compaction must never archive them. */
