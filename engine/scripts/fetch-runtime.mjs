@@ -24,8 +24,8 @@ const WORK = join(ROOT, 'build', 'runtime-fetch');
 const TERMUX = 'https://packages.termux.dev/apt/termux-main';
 const PACKAGES = {
   proot: {
-    url: `${TERMUX}/pool/main/p/proot/proot_5.1.107.105_aarch64.deb`,
-    sha256: 'da329490a50b9708d3be17357013cb3cd1c20b84c1849b51d437cb19ea2b1439',
+    url: `${TERMUX}/pool/main/p/proot/proot_5.1.107.106_aarch64.deb`,
+    sha256: '0ac16044ed235e085e9f18ad834ae96220ef46d60a81449b60a65aa18de7c5fa',
   },
   libtalloc: {
     url: `${TERMUX}/pool/main/libt/libtalloc/libtalloc_2.6.0_aarch64.deb`,
