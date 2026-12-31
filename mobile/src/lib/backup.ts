@@ -90,6 +90,13 @@ function redactCard(card: Card): Card {
         ...card,
         text: '[redacted]',
       };
+    case 'app':
+      return {
+        ...card,
+        name: '[redacted]',
+        description: card.description ? '[redacted]' : undefined,
+        url: card.url ? '[redacted]' : undefined,
+      };
     default: {
       const _exhaustive: never = card;
       void _exhaustive;
@@ -101,6 +108,7 @@ function redactCard(card: Card): Card {
 function redactMessage(message: Message): Message {
   const next: Message = { ...message };
   if (next.text) next.text = '[redacted]';
+  if (next.thinking) next.thinking = '[redacted]';
   if (next.trace) next.trace = '[redacted]';
   if (next.toolMessages) {
     next.toolMessages = next.toolMessages.map((entry) => ({

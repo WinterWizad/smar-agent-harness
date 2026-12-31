@@ -29,6 +29,8 @@ import { getBrowserRuntime } from '../services/browser/runtime';
 import { describePageHost } from '../services/browser/pageHost';
 import { getTerminalRuntime } from '../services/terminal/runtime';
 import { validateApprovalList } from '../services/terminal/approvalViewModel';
+import type { ManagedAppSummary } from '../services/terminal/apps';
+import { wakeAndOpenManagedApp } from '../services/terminal/appLauncher';
 import {
   buildUploadBatch,
   prepareUploads,
@@ -71,11 +73,16 @@ export default function BrowserScreen() {
   const [addressDraft, setAddressDraft] = useState(() => browserStore.session.url);
   const [upload, setUpload] = useState<PendingUpload | null>(null);
   const [toolsOpen, setToolsOpen] = useState(false);
+  const [appsOpen, setAppsOpen] = useState(false);
+  const [savedApps, setSavedApps] = useState<ManagedAppSummary[]>([]);
+  const [appsLoading, setAppsLoading] = useState(false);
+  const [wakingAppId, setWakingAppId] = useState<string | null>(null);
   // Bumped when the upload approval changes, so the approval panel re-reads.
   const [approvalRevision, setApprovalRevision] = useState(0);
   const [, setRevision] = useState(0);
   const sync = () => setRevision((value) => value + 1);
   const slotRef = useRef<any>(null);
+  const activeApp = browserStore.activeApp;
 
   const measureSlot = useCallback(() => {
     slotRef.current?.measureInWindow((x: number, y: number, width: number, height: number) => {
@@ -86,13 +93,14 @@ export default function BrowserScreen() {
   }, []);
 
   useEffect(() => {
-    browserStore.setBrowserScreenVisible(!toolsOpen);
-    if (!toolsOpen) {
+    const sheetsOpen = toolsOpen || appsOpen;
+    browserStore.setBrowserScreenVisible(!sheetsOpen);
+    if (!sheetsOpen) {
       const id = setTimeout(measureSlot, 30);
       return () => clearTimeout(id);
     }
     return undefined;
-  }, [toolsOpen, measureSlot]);
+  }, [toolsOpen, appsOpen, measureSlot]);
 
   useEffect(() => {
     browserStore.setBrowserScreenVisible(true);
@@ -112,6 +120,73 @@ export default function BrowserScreen() {
   const runtime = getBrowserRuntime();
   const terminal = getTerminalRuntime().client;
   const page = controller.page();
+
+  const loadSavedApps = useCallback(async () => {
+    if (!terminal?.listApps) {
+      setSavedApps([]);
+      return;
+    }
+    setAppsLoading(true);
+    try {
+      const res = await terminal.listApps();
+      setSavedApps(res.apps);
+    } catch (err) {
+      showToast((err as Error)?.message ?? 'Could not load saved apps.');
+    } finally {
+      setAppsLoading(false);
+    }
+  }, [terminal, showToast]);
+
+  useEffect(() => {
+    if (appsOpen) {
+      void loadSavedApps();
+    }
+  }, [appsOpen, loadSavedApps]);
+
+  // Keep active managed app alive while the user has it open in BrowserScreen.
+  useEffect(() => {
+    if (!activeApp || !terminal?.touchApp) return;
+    void terminal.touchApp({ appId: activeApp.appId }).catch(() => undefined);
+    const id = setInterval(() => {
+      void terminal.touchApp?.({ appId: activeApp.appId }).catch(() => undefined);
+    }, 60_000);
+    return () => clearInterval(id);
+  }, [activeApp, terminal]);
+
+  const reloadApp = () => {
+    if (!activeApp) return;
+    const client = runtime.client;
+    if (!client) {
+      fail('The browser runtime is not connected.');
+      return;
+    }
+    void run(async () => {
+      const result = await client.open(activeApp.url);
+      browserStore.applyResult(result, activeApp.url);
+      setAddressDraft(result.url ?? activeApp.url);
+    });
+  };
+
+  const launchSavedApp = async (app: ManagedAppSummary) => {
+    setWakingAppId(app.appId);
+    try {
+      const res = await wakeAndOpenManagedApp({
+        terminal,
+        appId: app.appId,
+        fallbackName: app.name,
+        browserClient: runtime.client,
+      });
+      if (!res.ok) {
+        Alert.alert('Could not open app', res.error);
+        return;
+      }
+      setAddressDraft(res.url);
+      setAppsOpen(false);
+      sync();
+    } finally {
+      setWakingAppId(null);
+    }
+  };
 
   const fail = (error: unknown) => browserStore.applyError(error);
 
@@ -402,105 +477,146 @@ export default function BrowserScreen() {
   return (
     <View style={{ flex: 1, backgroundColor: colors.canvas, paddingTop: insets.top, paddingBottom: insets.bottom }}>
       {/* Compact top browser bar */}
-      <View
-        style={{
-          flexDirection: 'row',
-          alignItems: 'center',
-          paddingHorizontal: space.xs,
-          paddingVertical: 6,
-          gap: 4,
-          borderBottomWidth: StyleSheet.hairlineWidth,
-          borderBottomColor: colors.line,
-          backgroundColor: colors.canvas,
-        }}
-      >
-        <IconButton
-          icon="arrow-back"
-          label="Back to app"
-          onPress={() => navigation.goBack()}
-          size={20}
-        />
-        <View style={{ opacity: view.buttons.back ? 1 : 0.35 }} pointerEvents={view.buttons.back ? 'auto' : 'none'}>
-          <IconButton
-            icon="chevron-back"
-            label="Page back"
-            onPress={back}
-            size={20}
-          />
-        </View>
+      {activeApp ? (
         <View
           style={{
-            flex: 1,
             flexDirection: 'row',
             alignItems: 'center',
-            height: 36,
-            borderRadius: 18,
-            borderWidth: StyleSheet.hairlineWidth,
-            borderColor: view.address.valid ? colors.line : colors.accent,
-            backgroundColor: colors.soft,
-            paddingHorizontal: 12,
-            gap: 6,
+            paddingHorizontal: space.sm,
+            paddingVertical: 8,
+            gap: 8,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: colors.line,
+            backgroundColor: colors.canvas,
           }}
         >
-          <Ionicons
-            name={session.url.startsWith('https://') ? 'lock-closed-outline' : 'globe-outline'}
-            size={13}
-            color={colors.muted}
+          <Button
+            label="Back to Chat"
+            icon="arrow-back"
+            small
+            variant="ghost"
+            onPress={() => navigation.goBack()}
           />
-          <TextInput
-            value={addressDraft}
-            onChangeText={setAddressDraft}
-            onSubmitEditing={open}
-            placeholder="Search or enter URL"
-            placeholderTextColor={colors.muted}
-            autoCapitalize="none"
-            autoCorrect={false}
-            keyboardType="url"
-            returnKeyType="go"
-            selectTextOnFocus
-            accessibilityLabel="Address"
-            style={{ flex: 1, fontSize: 13, color: colors.text, paddingVertical: 0 }}
-          />
-          {view.busy ? <ActivityIndicator size="small" color={colors.accent} /> : null}
-        </View>
-        <View
-          style={{ opacity: (urlChanged ? view.buttons.open : runtime.client !== undefined) ? 1 : 0.35 }}
-          pointerEvents={(urlChanged ? view.buttons.open : runtime.client !== undefined) ? 'auto' : 'none'}
-        >
+          <View style={{ flex: 1, flexDirection: 'row', alignItems: 'center', gap: 6 }}>
+            <View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: '#22c55e' }} />
+            <Text style={{ flex: 1, fontSize: 14, fontWeight: '700', color: colors.text }} numberOfLines={1}>
+              {activeApp.name}
+            </Text>
+          </View>
+          <IconButton icon="apps-outline" label="Saved apps" onPress={() => setAppsOpen(true)} size={20} />
+          <IconButton icon="refresh" label="Reload app" onPress={reloadApp} size={20} />
           <IconButton
-            icon={urlChanged ? 'arrow-forward-circle-outline' : 'refresh'}
-            label={urlChanged ? 'Open URL' : 'Reload'}
-            onPress={urlChanged ? open : refresh}
+            icon="close"
+            label="Exit app mode"
+            onPress={() => {
+              browserStore.clearActiveApp();
+              sync();
+            }}
             size={20}
           />
         </View>
-        <Pressable
-          onPress={() => setToolsOpen(true)}
-          accessibilityRole="button"
-          accessibilityLabel="Browser tools and downloads"
-          style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
+      ) : (
+        <View
+          style={{
+            flexDirection: 'row',
+            alignItems: 'center',
+            paddingHorizontal: space.xs,
+            paddingVertical: 6,
+            gap: 4,
+            borderBottomWidth: StyleSheet.hairlineWidth,
+            borderBottomColor: colors.line,
+            backgroundColor: colors.canvas,
+          }}
         >
-          <Ionicons name="ellipsis-vertical" size={19} color={colors.text} />
-          {activeDownloads > 0 ? (
-            <View
-              style={{
-                position: 'absolute',
-                top: 4,
-                right: 4,
-                minWidth: 14,
-                height: 14,
-                borderRadius: 7,
-                backgroundColor: colors.accent,
-                alignItems: 'center',
-                justifyContent: 'center',
-                paddingHorizontal: 3,
-              }}
-            >
-              <Text style={{ color: '#fff', fontSize: 9, fontWeight: '700' }}>{activeDownloads}</Text>
-            </View>
-          ) : null}
-        </Pressable>
-      </View>
+          <IconButton
+            icon="close"
+            label="Back to app"
+            onPress={() => navigation.goBack()}
+            size={20}
+          />
+          <View style={{ opacity: view.buttons.back ? 1 : 0.35 }} pointerEvents={view.buttons.back ? 'auto' : 'none'}>
+            <IconButton
+              icon="chevron-back"
+              label="Page back"
+              onPress={back}
+              size={20}
+            />
+          </View>
+          <View
+            style={{
+              flex: 1,
+              flexDirection: 'row',
+              alignItems: 'center',
+              height: 36,
+              borderRadius: 18,
+              borderWidth: StyleSheet.hairlineWidth,
+              borderColor: view.address.valid ? colors.line : colors.accent,
+              backgroundColor: colors.soft,
+              paddingHorizontal: 12,
+              gap: 6,
+            }}
+          >
+            <Ionicons
+              name={session.url.startsWith('https://') ? 'lock-closed-outline' : 'globe-outline'}
+              size={13}
+              color={colors.muted}
+            />
+            <TextInput
+              value={addressDraft}
+              onChangeText={setAddressDraft}
+              onSubmitEditing={open}
+              placeholder="Search or enter URL"
+              placeholderTextColor={colors.muted}
+              autoCapitalize="none"
+              autoCorrect={false}
+              keyboardType="url"
+              returnKeyType="go"
+              selectTextOnFocus
+              accessibilityLabel="Address"
+              style={{ flex: 1, fontSize: 13, color: colors.text, paddingVertical: 0 }}
+            />
+            {view.busy ? <ActivityIndicator size="small" color={colors.accent} /> : null}
+          </View>
+          <View
+            style={{ opacity: (urlChanged ? view.buttons.open : runtime.client !== undefined) ? 1 : 0.35 }}
+            pointerEvents={(urlChanged ? view.buttons.open : runtime.client !== undefined) ? 'auto' : 'none'}
+          >
+            <IconButton
+              icon={urlChanged ? 'arrow-forward-circle-outline' : 'refresh'}
+              label={urlChanged ? 'Open URL' : 'Reload'}
+              onPress={urlChanged ? open : refresh}
+              size={20}
+            />
+          </View>
+          <IconButton icon="apps-outline" label="Saved apps" onPress={() => setAppsOpen(true)} size={20} />
+          <Pressable
+            onPress={() => setToolsOpen(true)}
+            accessibilityRole="button"
+            accessibilityLabel="Browser tools and downloads"
+            style={{ width: 36, height: 36, alignItems: 'center', justifyContent: 'center' }}
+          >
+            <Ionicons name="ellipsis-vertical" size={19} color={colors.text} />
+            {activeDownloads > 0 ? (
+              <View
+                style={{
+                  position: 'absolute',
+                  top: 4,
+                  right: 4,
+                  minWidth: 14,
+                  height: 14,
+                  borderRadius: 7,
+                  backgroundColor: colors.accent,
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  paddingHorizontal: 3,
+                }}
+              >
+                <Text style={{ color: '#fff', fontSize: 9, fontWeight: '700' }}>{activeDownloads}</Text>
+              </View>
+            ) : null}
+          </Pressable>
+        </View>
+      )}
 
       {/* Slim control / status strip */}
       {view.banner || (page && controller.control() === 'agent') || view.error || view.note ? (
@@ -585,7 +701,7 @@ export default function BrowserScreen() {
             {view.buttons.screenshot ? (
               <Button label="Screenshot" variant="ghost" small onPress={screenshot} />
             ) : null}
-            {terminal ? (
+            {terminal && (page !== undefined || Boolean(upload)) ? (
               <Button
                 label={upload ? 'Send upload' : 'Upload file'}
                 variant="ghost"
@@ -639,7 +755,6 @@ export default function BrowserScreen() {
 
         {terminal ? (
           <View style={{ marginBottom: space.md }}>
-            <SectionLabel>Upload approvals</SectionLabel>
             <ApprovalPanel
               client={terminal}
               kinds={UPLOAD_KINDS}
@@ -658,6 +773,92 @@ export default function BrowserScreen() {
             />
           </View>
         ) : null}
+      </Sheet>
+
+      {/* Saved Apps Launcher Sheet */}
+      <Sheet visible={appsOpen} onClose={() => setAppsOpen(false)} title="Saved Apps" scroll>
+        {appsLoading ? (
+          <View style={{ paddingVertical: 24, alignItems: 'center' }}>
+            <ActivityIndicator size="small" color={colors.accent} />
+          </View>
+        ) : savedApps.length === 0 ? (
+          <Panel>
+            <Text style={{ fontSize: 13, color: colors.text2, lineHeight: 19 }}>
+              No saved apps yet. Ask a helper with Linux shell access to build an app (like a budget planner, bill splitter, or trip tracker) and present it here.
+            </Text>
+          </Panel>
+        ) : (
+          savedApps.map((app) => {
+            const isWaking = wakingAppId === app.appId;
+            return (
+              <Panel key={app.appId} style={{ marginBottom: space.sm }}>
+                <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                  <Text style={{ fontSize: 15, fontWeight: '700', color: colors.text }} numberOfLines={1}>
+                    {app.name}
+                  </Text>
+                  <Text
+                    style={{
+                      fontSize: 11,
+                      fontWeight: '600',
+                      color: app.status === 'running' ? '#22c55e' : colors.muted,
+                    }}
+                  >
+                    {app.status === 'running' ? `Running · :${app.port ?? '?'}` : app.status}
+                  </Text>
+                </View>
+                {app.description ? (
+                  <Text style={{ fontSize: 12, color: colors.text2, marginTop: 4 }} numberOfLines={2}>
+                    {app.description}
+                  </Text>
+                ) : null}
+                <View style={{ flexDirection: 'row', gap: 8, marginTop: space.sm }}>
+                  <Button
+                    label={isWaking ? 'Waking…' : 'Open'}
+                    variant="primary"
+                    small
+                    disabled={isWaking}
+                    onPress={() => void launchSavedApp(app)}
+                    style={{ flex: 1 }}
+                  />
+                  {app.status === 'running' && terminal?.stopApp ? (
+                    <Button
+                      label="Stop"
+                      variant="ghost"
+                      small
+                      onPress={async () => {
+                        await terminal.stopApp?.({ appId: app.appId });
+                        await loadSavedApps();
+                      }}
+                    />
+                  ) : null}
+                  {terminal?.deleteApp ? (
+                    <Button
+                      label="Delete"
+                      variant="ghost"
+                      small
+                      onPress={() => {
+                        Alert.alert(`Delete ${app.name}?`, 'This removes the app files from Linux.', [
+                          { text: 'Cancel', style: 'cancel' },
+                          {
+                            text: 'Delete',
+                            style: 'destructive',
+                            onPress: async () => {
+                              await terminal.deleteApp?.({ appId: app.appId });
+                              if (browserStore.activeApp?.appId === app.appId) {
+                                browserStore.clearActiveApp();
+                              }
+                              await loadSavedApps();
+                            },
+                          },
+                        ]);
+                      }}
+                    />
+                  ) : null}
+                </View>
+              </Panel>
+            );
+          })
+        )}
       </Sheet>
     </View>
   );

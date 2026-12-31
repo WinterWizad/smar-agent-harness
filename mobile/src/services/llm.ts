@@ -382,6 +382,11 @@ function terminalPromptLines(state: AppState, agent: Agent): string[] {
     '- Use terminal_start with mode "command" for one-shot commands, or mode "interactive" with terminal_input/terminal_read for stateful shells. terminal_start returns session_id and cursor immediately; call terminal_read (with wait_ms, e.g. 5000) or terminal_wait to get the output and exit code.',
     '- Default cwd is /home/smar; user-staged files are in /home/smar/inbox and files to export back to the app go in /home/smar/outbox.',
     '- If USER_IN_CONTROL is returned, stop mutating that session and ask the user to tap "Let the helper take over" in the Terminal tab before continuing.',
+    '',
+    'Local Web Apps (app_* tools & present_app):',
+    '- To build an interactive web app (static HTML/CSS/JS, Python/Flask, Node, SQLite, etc.), store its files in /home/smar/apps/<app-id>/ with a smar-app.json manifest (fields: id, name, description, command, healthPath).',
+    '- Bind your server to 127.0.0.1 and read the port from the PORT (or SMAR_APP_PORT) environment variable.',
+    '- Start and healthcheck the app with app_start (if it crashes, app_start returns the startup logs; fix and retry), then call present_app so the user gets an interactive "Open in Browser" card in Chat.',
   ];
 }
 
@@ -982,6 +987,7 @@ async function streamOnce(
   idleTimeoutMs = STREAM_IDLE_TIMEOUT_MS,
   firstTokenTimeoutMs = FIRST_TOKEN_TIMEOUT_MS,
   onSlowWait?: () => void,
+  onReasoningDelta?: (delta: string) => void,
 ): Promise<StreamOnceResult> {
   // post() only guards until the response HEADERS arrive: a connection that
   // dies mid-body would leave reader.read() pending forever. The stream body
@@ -1047,7 +1053,9 @@ async function streamOnce(
           full += delta;
           onDelta(delta);
         }
-        reasoning = mergeReasoning(reasoning, reasoningFromMessage(message));
+        const reasoningDelta = reasoningFromMessage(message);
+        if (reasoningDelta?.text) onReasoningDelta?.(reasoningDelta.text);
+        reasoning = mergeReasoning(reasoning, reasoningDelta);
         const toolDeltas = choice?.delta?.tool_calls ?? choice?.message?.tool_calls;
         if (Array.isArray(toolDeltas)) {
           toolDeltas.forEach((toolCall: any, fallbackIndex: number) => {
@@ -1217,6 +1225,8 @@ export async function streamReply(params: {
   history: Message[];
   signal?: AbortSignal;
   onDelta: (delta: string) => void;
+  /** Called in real time as reasoning/thinking text deltas arrive from the stream. */
+  onReasoningDelta?: (delta: string) => void;
   tools?: ToolRunner;
   onToolSteps?: (steps: ToolStep[]) => void;
   /** Called when streamed narration is discarded because the round used tools. */
@@ -1244,7 +1254,7 @@ export async function streamReply(params: {
   /** Data URIs of photos for this turn (stored on disk, resolved at send time). */
   visionImages?: string[];
 }): Promise<string> {
-  const { state, keys, agent, history, signal, onDelta, onToolSteps, onReset, onNotice, onSlowWait, runHooks } = params;
+  const { state, keys, agent, history, signal, onDelta, onReasoningDelta, onToolSteps, onReset, onNotice, onSlowWait, runHooks } = params;
   const { settings } = state;
   const maxRounds = params.maxRounds ?? settings.maxToolRounds ?? DEFAULT_MAX_ROUNDS;
   let tools = params.tools;
@@ -1400,6 +1410,7 @@ export async function streamReply(params: {
         idleTimeoutMs,
         firstTokenTimeoutMs,
         onSlowWait,
+        onReasoningDelta,
       );
       turnTrace(
         `round ${round} response in ${Date.now() - requestAt}ms text=${result.text.length} calls=${result.calls.length} finish=${result.finishReason ?? '-'}`,
@@ -1420,6 +1431,7 @@ export async function streamReply(params: {
           idleTimeoutMs,
           firstTokenTimeoutMs,
           onSlowWait,
+          onReasoningDelta,
         );
       } else if (built.sentReasoningFields && isReasoningRejectionError(status, message)) {
         markReasoningEndpointUnsupported(settings.provider, settings.baseUrl, effectiveModel);
@@ -1441,6 +1453,7 @@ export async function streamReply(params: {
           idleTimeoutMs,
           firstTokenTimeoutMs,
           onSlowWait,
+          onReasoningDelta,
         );
         turnTrace(
           `round ${round} fallback response in ${Date.now() - requestAt}ms text=${result.text.length} calls=${result.calls.length} finish=${result.finishReason ?? '-'}`,
@@ -1641,6 +1654,7 @@ export async function streamReply(params: {
         // Some gateways ignore stream:true; retry as a normal request,
         // including any tool calls it returns.
         const fallback = await nonStreamingFull(state, keys, { ...built.payload, stream: false }, signal);
+        if (fallback.reasoning?.text) onReasoningDelta?.(fallback.reasoning.text);
         reasoningState = mergeReasoning(reasoningState, fallback.reasoning);
         if (tools && fallback.calls.length) {
           await runCalls(fallback.calls, fallback.text, fallback.reasoning);

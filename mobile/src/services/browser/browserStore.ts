@@ -23,6 +23,14 @@ export interface SurfaceLayout {
   height: number;
 }
 
+export interface ActiveManagedApp {
+  appId: string;
+  name: string;
+  url: string;
+  origin: string;
+  port: number;
+}
+
 export interface BrowserStoreSnapshot {
   session: BrowserSessionState;
   owner: ControlOwner;
@@ -30,6 +38,7 @@ export interface BrowserStoreSnapshot {
   pendingHandoff: boolean;
   browserScreenVisible: boolean;
   surfaceLayout: SurfaceLayout | null;
+  activeApp: ActiveManagedApp | null;
 }
 
 type Listener = () => void;
@@ -41,6 +50,7 @@ class BrowserStore {
   pendingHandoff = false;
   browserScreenVisible = false;
   surfaceLayout: SurfaceLayout | null = null;
+  activeApp: ActiveManagedApp | null = null;
   private resumeHandler: (() => void) | null = null;
   private listeners = new Set<Listener>();
 
@@ -65,7 +75,36 @@ class BrowserStore {
       pendingHandoff: this.pendingHandoff,
       browserScreenVisible: this.browserScreenVisible,
       surfaceLayout: this.surfaceLayout,
+      activeApp: this.activeApp,
     };
+  }
+
+  setActiveApp(app: { appId: string; name: string; url: string; port: number } | null): void {
+    if (!app) {
+      if (!this.activeApp) return;
+      this.activeApp = null;
+      this.notify();
+      return;
+    }
+    let origin = '';
+    try {
+      origin = new URL(app.url).origin;
+    } catch {
+      origin = `http://127.0.0.1:${app.port}`;
+    }
+    this.confirmedOrigins.add(origin);
+    this.activeApp = {
+      appId: app.appId,
+      name: app.name,
+      url: app.url,
+      origin,
+      port: app.port,
+    };
+    this.notify();
+  }
+
+  clearActiveApp(): void {
+    this.setActiveApp(null);
   }
 
   setBrowserScreenVisible(visible: boolean): void {
@@ -103,6 +142,16 @@ class BrowserStore {
     if (nextUrl && (!current || current.url !== nextUrl || current.generation !== nextGen)) {
       this.controller.openPage({ url: nextUrl, generation: nextGen });
     }
+    if (this.activeApp && nextUrl) {
+      try {
+        const nextOrigin = new URL(nextUrl).origin;
+        if (nextOrigin !== this.activeApp.origin) {
+          this.activeApp = null;
+        }
+      } catch {
+        // Keep activeApp if URL is transient/malformed.
+      }
+    }
     this.notify();
   }
 
@@ -115,6 +164,7 @@ class BrowserStore {
     this.controller.closePage();
     this.session = reduceBrowserClosed();
     this.pendingHandoff = false;
+    this.activeApp = null;
     this.notify();
   }
 
@@ -150,6 +200,7 @@ class BrowserStore {
     this.pendingHandoff = false;
     this.browserScreenVisible = false;
     this.surfaceLayout = null;
+    this.activeApp = null;
     this.resumeHandler = null;
     this.notify();
   }

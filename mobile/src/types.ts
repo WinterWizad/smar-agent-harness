@@ -204,6 +204,17 @@ export type Card =
       type: 'clipboard';
       text: string;
       status: 'suggested' | 'copied' | 'dismissed';
+    }
+  | {
+      /** An interactive engine-managed local web app that opens in SMAR Browser. */
+      type: 'app';
+      appId: string;
+      name: string;
+      description?: string;
+      url?: string;
+      port?: number;
+      status?: 'running' | 'stopped' | 'crashed';
+      agentId?: string;
     };
 
 export type MessagePart =
@@ -257,6 +268,10 @@ export interface Message {
   };
   /** Seed/demo message that can be removed with "Clear demo data". */
   demo?: boolean;
+  /** Captured reasoning summary for collapsed thought view. */
+  thinking?: string;
+  /** Elapsed thinking/working time in ms. */
+  thinkingDurationMs?: number;
 }
 
 export type ProviderId = 'nvidia' | 'openai' | 'anthropic' | 'google' | 'ollama' | 'custom';

@@ -64,6 +64,18 @@ import type { ApprovalRequest } from './approvals';
 import type { StorageSnapshot } from '../storage/storageBreakdown';
 import type { SettingsSnapshot, SettingsUpdateArgs } from './settingsSync';
 import type { RootfsStatus } from './rootfs';
+import {
+  buildAppUrl,
+  isValidAppId,
+  type AppActionArgs,
+  type AppDeleteResult,
+  type AppListResult,
+  type AppLogsArgs,
+  type AppLogsResult,
+  type AppStartArgs,
+  type AppStartResult,
+  type ManagedAppSummary,
+} from './apps';
 
 function ok<T>(operationId: string, result: T): RpcResponse<T> {
   return { operationId, ok: true, result };
@@ -126,6 +138,8 @@ export class LoopbackEngine {
     sessions: [],
     storage: { areas: [], reservedBytes: 0, budgetBytes: 0, totalBytes: 0 },
   };
+  private apps = new Map<string, { summary: ManagedAppSummary; logs: string[]; failWithLogs?: string }>();
+  private nextAppPort = 41000;
   private settingsState: SettingsSnapshot = {
     epoch: 'epoch-1',
     protocolVersion: PROTOCOL_VERSION,
@@ -191,6 +205,41 @@ export class LoopbackEngine {
   /** Test helper: a job in a chosen state (for cancellation UI). */
   seedPackJob(job: PackJobResult): void {
     this.packJobs.set(job.jobId, { ...job });
+  }
+
+  /** Test helper: seed a managed app in LoopbackEngine. */
+  seedApp(app: Partial<ManagedAppSummary> & { appId: string; failWithLogs?: string }): void {
+    const summary: ManagedAppSummary = {
+      appId: app.appId,
+      name: app.name ?? app.appId,
+      ...(app.description ? { description: app.description } : {}),
+      status: app.status ?? 'stopped',
+      ...(app.port !== undefined ? { port: app.port } : {}),
+      ...(app.url ? { url: app.url } : {}),
+      cwd: app.cwd ?? `/home/smar/apps/${app.appId}`,
+      healthPath: app.healthPath ?? '/',
+      ...(app.agentId ? { agentId: app.agentId } : {}),
+    };
+    this.apps.set(app.appId, {
+      summary,
+      logs: app.failWithLogs ? app.failWithLogs.split('\n') : [`[${app.appId}] seeded`],
+      ...(app.failWithLogs ? { failWithLogs: app.failWithLogs } : {}),
+    });
+  }
+
+  /** Test helper: simulate Android killing background app processes. */
+  killAllApps(): void {
+    for (const entry of this.apps.values()) {
+      if (entry.summary.status === 'running') {
+        entry.summary = {
+          ...entry.summary,
+          status: 'stopped',
+          port: undefined,
+          url: undefined,
+          pid: undefined,
+        };
+      }
+    }
   }
 
   /** Test helper: the diagnostics bundle the engine would build. */
@@ -493,6 +542,104 @@ export class LoopbackEngine {
           request.state = args.decision === 'approved' ? 'approved' : 'denied';
           return ok(op, { ...request });
         }
+        case 'app.list':
+          return ok(op, {
+            apps: [...this.apps.values()]
+              .map((entry) => ({ ...entry.summary }))
+              .sort((a, b) => a.appId.localeCompare(b.appId)),
+          });
+        case 'app.start':
+        case 'app.restart': {
+          const appId = String(params.appId ?? params.app_id ?? '').trim();
+          if (!isValidAppId(appId)) {
+            return fail(op, 'FAILED', `Invalid appId "${appId}".`);
+          }
+          const existing = this.apps.get(appId);
+          if (request.method === 'app.start' && existing?.summary.status === 'running' && existing.summary.port) {
+            existing.summary.lastActiveAt = Date.now();
+            return ok(op, {
+              ...existing.summary,
+              alreadyRunning: true,
+              logs: existing.logs.join('\n'),
+            });
+          }
+          if (existing?.failWithLogs) {
+            existing.summary = {
+              ...existing.summary,
+              status: 'crashed',
+              port: undefined,
+              url: undefined,
+              exitCode: 1,
+              error: 'App exited during startup (code 1).',
+            };
+            return fail(op, 'FAILED', `App exited during startup (code 1).\nStartup logs:\n${existing.failWithLogs}`);
+          }
+          if (!existing && !params.command) {
+            return fail(op, 'NOT_FOUND', `App "${appId}" not found at /home/smar/apps/${appId}/smar-app.json.`);
+          }
+          const port = this.nextAppPort++;
+          const url = buildAppUrl(port);
+          const now = Date.now();
+          const summary: ManagedAppSummary = {
+            appId,
+            name: String(params.name ?? existing?.summary.name ?? appId),
+            ...(params.description || existing?.summary.description
+              ? { description: String(params.description ?? existing?.summary.description) }
+              : {}),
+            status: 'running',
+            port,
+            url,
+            pid: port,
+            cwd: String(params.cwd ?? existing?.summary.cwd ?? `/home/smar/apps/${appId}`),
+            healthPath: String(params.healthPath ?? params.health_path ?? existing?.summary.healthPath ?? '/'),
+            startedAt: now,
+            lastActiveAt: now,
+            ...(params.agentId || existing?.summary.agentId
+              ? { agentId: String(params.agentId ?? existing?.summary.agentId) }
+              : {}),
+          };
+          const logs = [`[${appId}] listening on ${url}`];
+          this.apps.set(appId, { summary, logs });
+          return ok(op, { ...summary, alreadyRunning: false, logs: logs.join('\n') });
+        }
+        case 'app.stop': {
+          const appId = String(params.appId ?? params.app_id ?? '').trim();
+          const entry = this.apps.get(appId);
+          if (!entry) return fail(op, 'NOT_FOUND', `App "${appId}" not found.`);
+          entry.summary = { ...entry.summary, status: 'stopped', port: undefined, url: undefined, pid: undefined };
+          return ok(op, { ...entry.summary });
+        }
+        case 'app.status': {
+          const appId = String(params.appId ?? params.app_id ?? '').trim();
+          const entry = this.apps.get(appId);
+          if (!entry) return fail(op, 'NOT_FOUND', `App "${appId}" not found.`);
+          return ok(op, { ...entry.summary });
+        }
+        case 'app.logs': {
+          const appId = String(params.appId ?? params.app_id ?? '').trim();
+          const entry = this.apps.get(appId);
+          if (!entry) return fail(op, 'NOT_FOUND', `App "${appId}" not found.`);
+          const tail = Math.max(1, Math.min(400, Number(params.tailLines ?? params.tail_lines) || 100));
+          const lines = entry.logs.slice(-tail);
+          return ok(op, {
+            appId,
+            status: entry.summary.status,
+            lines,
+            text: lines.join('\n'),
+          });
+        }
+        case 'app.touch': {
+          const appId = String(params.appId ?? params.app_id ?? '').trim();
+          const entry = this.apps.get(appId);
+          if (!entry) return fail(op, 'NOT_FOUND', `App "${appId}" not found.`);
+          if (entry.summary.status === 'running') entry.summary.lastActiveAt = Date.now();
+          return ok(op, { ...entry.summary });
+        }
+        case 'app.delete': {
+          const appId = String(params.appId ?? params.app_id ?? '').trim();
+          const existed = this.apps.delete(appId);
+          return ok(op, { appId, deleted: existed });
+        }
         default:
           return fail(op, 'FAILED', `Unknown method ${String(request.method)}.`);
       }
@@ -644,6 +791,38 @@ export class LoopbackTerminalClient implements TerminalClient {
 
   exportDiagnostics(): Promise<unknown> {
     return this.call<unknown>('diagnostics.export', {});
+  }
+
+  listApps(): Promise<AppListResult> {
+    return this.call<AppListResult>('app.list', {});
+  }
+
+  startApp(args: AppStartArgs): Promise<AppStartResult> {
+    return this.call<AppStartResult>('app.start', args);
+  }
+
+  stopApp(args: AppActionArgs): Promise<ManagedAppSummary> {
+    return this.call<ManagedAppSummary>('app.stop', args);
+  }
+
+  restartApp(args: AppStartArgs): Promise<AppStartResult> {
+    return this.call<AppStartResult>('app.restart', args);
+  }
+
+  appStatus(args: AppActionArgs): Promise<ManagedAppSummary> {
+    return this.call<ManagedAppSummary>('app.status', args);
+  }
+
+  appLogs(args: AppLogsArgs): Promise<AppLogsResult> {
+    return this.call<AppLogsResult>('app.logs', args);
+  }
+
+  touchApp(args: AppActionArgs): Promise<ManagedAppSummary> {
+    return this.call<ManagedAppSummary>('app.touch', args);
+  }
+
+  deleteApp(args: AppActionArgs): Promise<AppDeleteResult> {
+    return this.call<AppDeleteResult>('app.delete', args);
   }
 }
 

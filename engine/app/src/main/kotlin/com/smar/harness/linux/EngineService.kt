@@ -65,6 +65,7 @@ import com.smar.harness.linux.ipc.IEngineEvents
 import com.smar.harness.linux.ipc.ISmarEngine
 import com.smar.harness.linux.lifecycle.EngineForegroundService
 import com.smar.harness.linux.audit.AuditLog
+import com.smar.harness.linux.apps.AppSupervisor
 import com.smar.harness.linux.audit.FileAuditStore
 import java.io.ByteArrayOutputStream
 import java.io.IOException
@@ -172,6 +173,16 @@ class EngineService : Service() {
     override fun updateSettings(argsJson: String?): String = supervisor.dispatch("settings.update", argsJson)
 
     override fun exportDiagnostics(): String = supervisor.dispatch("diagnostics.export", null)
+
+    // Headless local apps
+    override fun listApps(): String = supervisor.dispatch("app.list", null)
+    override fun startApp(argsJson: String?): String = supervisor.dispatch("app.start", argsJson)
+    override fun stopApp(argsJson: String?): String = supervisor.dispatch("app.stop", argsJson)
+    override fun restartApp(argsJson: String?): String = supervisor.dispatch("app.restart", argsJson)
+    override fun appStatus(argsJson: String?): String = supervisor.dispatch("app.status", argsJson)
+    override fun appLogs(argsJson: String?): String = supervisor.dispatch("app.logs", argsJson)
+    override fun touchApp(argsJson: String?): String = supervisor.dispatch("app.touch", argsJson)
+    override fun deleteApp(argsJson: String?): String = supervisor.dispatch("app.delete", argsJson)
 
     override fun subscribe(events: IEngineEvents?) {
       if (events == null) return
@@ -425,6 +436,12 @@ class EngineService : Service() {
       ),
       activeRootfs = { resolveActiveRootfs(provisioningJournal) },
     )
+    val appsRoot = homeRoot.resolve("apps")
+    java.nio.file.Files.createDirectories(appsRoot)
+    val appSupervisor = AppSupervisor(
+      spawner = ptySpawner,
+      appsHostRoot = appsRoot,
+    )
     supervisor = EngineSupervisor(
       spawner = ptySpawner,
       auditLog = auditLog,
@@ -444,6 +461,7 @@ class EngineService : Service() {
       packManager = packManager,
       packWorker = packWorker,
       rootfsWorker = rootfsWorker,
+      appSupervisor = appSupervisor,
     )
     // Warn-then-expire: a first sweep only records warnings, so nothing is
     // deleted before its 24 h warning has existed.

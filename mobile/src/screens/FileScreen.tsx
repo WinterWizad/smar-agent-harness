@@ -291,10 +291,11 @@ export default function FileScreen() {
             {ownerSubtitle} · {formatRelative(file.updatedAt)}
           </Text>
         </View>
+        <IconButton icon="create-outline" label="Edit note" onPress={openEdit} />
         <IconButton icon="ellipsis-horizontal" label="More options" onPress={() => setMoreOpen(true)} />
       </View>
 
-      <ScrollView contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.xl }}>
+      <ScrollView contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.xl + insets.bottom }}>
         <View style={{ alignItems: 'center', marginTop: space.lg }}>
           <FileCover cover={file.cover} size={84} />
         </View>

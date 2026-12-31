@@ -28,6 +28,16 @@ import type { ApprovalDecisionArgs, ApprovalListResult, ApprovalRequestArgs } fr
 import type { ApprovalRequest } from './approvals';
 import type { SettingsUpdateArgs } from './settingsSync';
 import type { RootfsStatus } from './rootfs';
+import type {
+  AppActionArgs,
+  AppDeleteResult,
+  AppListResult,
+  AppLogsArgs,
+  AppLogsResult,
+  AppStartArgs,
+  AppStartResult,
+  ManagedAppSummary,
+} from './apps';
 
 /** One file Power stages into the engine inbox. Exactly one of text/bytes. */
 export interface InboxFile {
@@ -113,4 +123,13 @@ export interface TerminalClient {
   updateSettings(args: SettingsUpdateArgs): Promise<unknown>;
   /** A redacted diagnostics bundle for a support report. */
   exportDiagnostics(): Promise<unknown>;
+  /** Headless local apps in /home/smar/apps/<app-id>/. */
+  listApps?(): Promise<AppListResult>;
+  startApp?(args: AppStartArgs): Promise<AppStartResult>;
+  stopApp?(args: AppActionArgs): Promise<ManagedAppSummary>;
+  restartApp?(args: AppStartArgs): Promise<AppStartResult>;
+  appStatus?(args: AppActionArgs): Promise<ManagedAppSummary>;
+  appLogs?(args: AppLogsArgs): Promise<AppLogsResult>;
+  touchApp?(args: AppActionArgs): Promise<ManagedAppSummary>;
+  deleteApp?(args: AppActionArgs): Promise<AppDeleteResult>;
 }

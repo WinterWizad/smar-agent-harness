@@ -123,6 +123,7 @@ export const WebViewPageSurface: BrowserPageSurface = function WebViewPageSurfac
         style={styles.webview}
         javaScriptEnabled
         domStorageEnabled
+        geolocationEnabled
         onMessage={handleMessage}
         onLoadEnd={(e: { nativeEvent: { url?: string } }) => {
           currentUrl = e.nativeEvent.url || url;

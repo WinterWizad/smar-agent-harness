@@ -107,6 +107,7 @@ import {
   upsertRunInState,
 } from '../services/agentRun';
 import { TaskRunCard } from '../components/TaskRunCard';
+import { ThinkingCard } from '../components/ThinkingCard';
 import {
   buildCriteriaPrompt,
   buildEvaluationPrompt,
@@ -127,6 +128,7 @@ import {
 import { draftFromSpec, heuristicSpec } from '../services/builder';
 import { demoReply, demoSpecReply } from '../services/demo';
 import { createToolRunner, type ToolStep } from '../services/tools';
+import { wakeAndOpenManagedApp } from '../services/terminal/appLauncher';
 import { File as FsFile } from 'expo-file-system';
 import { chatPhotoDataUri, deleteChatPhotos, photoUrisIn, saveChatPhoto } from '../lib/photoStore';
 import { filePhotoIntoWorkspace } from '../lib/photoWorkspace';
@@ -212,6 +214,11 @@ export default function ChatScreen() {
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [toolSteps, setToolSteps] = useState<ToolStep[]>([]);
+  const [liveThinking, setLiveThinking] = useState('');
+  const [liveThinkingStart, setLiveThinkingStart] = useState<number | undefined>(undefined);
+  const [livePhase, setLivePhase] = useState('Thinking…');
+  const liveThinkingRef = useRef('');
+  const liveThinkingStartRef = useRef<number>(Date.now());
   // Which grouped tool entries are expanded in the live "Working" card.
   const [openToolGroups, setOpenToolGroups] = useState<Record<string, boolean>>({});
   const [workingExpanded, setWorkingExpanded] = useState(false);
@@ -600,6 +607,12 @@ export default function ChatScreen() {
     setError(null);
     setToolSteps([]);
     toolStepsRef.current = [];
+    liveThinkingRef.current = '';
+    setLiveThinking('');
+    const startedAt = Date.now();
+    liveThinkingStartRef.current = startedAt;
+    setLiveThinkingStart(startedAt);
+    setLivePhase('Thinking…');
     setSending(true);
     const turnAbortController = new AbortController();
     abortRef.current = turnAbortController;
@@ -815,6 +828,40 @@ export default function ChatScreen() {
             });
             scrollIfFollowing();
           },
+          onPresentApp: (appCard) => {
+            update((draft) => {
+              const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now() + 2,
+                sessionId,
+                card: {
+                  type: 'app',
+                  appId: appCard.appId,
+                  name: appCard.name,
+                  ...(appCard.description ? { description: appCard.description } : {}),
+                  ...(appCard.url ? { url: appCard.url } : {}),
+                  ...(appCard.port !== undefined ? { port: appCard.port } : {}),
+                  status: appCard.status ?? 'stopped',
+                  ...(appCard.agentId ? { agentId: appCard.agentId } : {}),
+                },
+              });
+            });
+            scrollIfFollowing();
+            if (appCard.autoOpen) {
+              void wakeAndOpenManagedApp({
+                terminal: baseTerminal,
+                appId: appCard.appId,
+                fallbackName: appCard.name,
+              }).then((res) => {
+                if (res.ok) {
+                  navigation.navigate('Browser');
+                }
+              });
+            }
+          },
           runControl: {
             onUpdatePlan: (args) => {
               const res = applyUpdatePlan(activeRun, args);
@@ -929,6 +976,29 @@ export default function ChatScreen() {
               manageAgents: false,
               mcpSecrets,
               ...(subTerminal ? { terminal: subTerminal } : {}),
+              onPresentApp: (appCard) => {
+                update((draft) => {
+                  const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+                  list.push({
+                    id: uid('msg'),
+                    from: 'agent',
+                    kind: 'card',
+                    at: Date.now() + 2,
+                    sessionId,
+                    card: {
+                      type: 'app',
+                      appId: appCard.appId,
+                      name: appCard.name,
+                      ...(appCard.description ? { description: appCard.description } : {}),
+                      ...(appCard.url ? { url: appCard.url } : {}),
+                      ...(appCard.port !== undefined ? { port: appCard.port } : {}),
+                      status: appCard.status ?? 'stopped',
+                      ...(appCard.agentId ? { agentId: appCard.agentId } : {}),
+                    },
+                  });
+                });
+                scrollIfFollowing();
+              },
               suggestSave: () => {},
             });
             let subText = '';
@@ -1107,9 +1177,7 @@ export default function ChatScreen() {
         });
         let criteriaPromise: Promise<string[]> | null = null;
         if (preTrigger.verify) {
-          setPlaceholder((message) => {
-            message.text = 'Planning checks & generating…';
-          });
+          setLivePhase('Planning checks…');
           criteriaPromise = runVerifierCompletion({
             state,
             keys: apiKeys,
@@ -1213,11 +1281,7 @@ export default function ChatScreen() {
           },
           onSlowWait: () => {
             if (isStale() || streamed.length > 0 || controller.signal.aborted) return;
-            setPlaceholder((message) => {
-              if (!message.text || message.text === 'Planning checks & generating…') {
-                message.text = 'Still waiting for the model…';
-              }
-            });
+            setLivePhase('Waiting for model…');
           },
           onDelta: (delta) => {
             if (isStale() || controller.signal.aborted) return;
@@ -1242,6 +1306,11 @@ export default function ChatScreen() {
           },
           onWhitebox: (snapshot) => {
             whiteboxSnapshot = snapshot;
+          },
+          onReasoningDelta: (delta) => {
+            if (isStale() || controller.signal.aborted) return;
+            liveThinkingRef.current += delta;
+            setLiveThinking(liveThinkingRef.current);
           },
           onReasoningState: (reasoning) => {
             reasoningState = reasoning;
@@ -1516,6 +1585,11 @@ export default function ChatScreen() {
           message.verification = verificationMeta;
           message.status = undefined;
           message.error = undefined;
+          const capturedThinking = liveThinkingRef.current.trim();
+          if (capturedThinking) message.thinking = capturedThinking;
+          if (capturedThinking || toolStepsRef.current.length > 0) {
+            message.thinkingDurationMs = Math.max(1000, Date.now() - liveThinkingStartRef.current);
+          }
           // Replayed on later turns so the model remembers what actually ran.
           if (traceText) message.trace = traceText;
           if (toolExchanges?.length) message.toolMessages = toolExchanges;
@@ -2435,7 +2509,7 @@ export default function ChatScreen() {
         }}
         scrollEventThrottle={100}
       >
-        <Text style={[styles.daySep, { color: colors.muted }]}>{activeSession?.title ?? 'Today'}</Text>
+        <Text style={[styles.daySep, { color: colors.muted }]}>Today</Text>
 
         {messages.length === 0 ? (
           <View style={{ alignItems: 'center', paddingTop: space.xl, paddingHorizontal: space.lg }}>
@@ -2527,6 +2601,90 @@ export default function ChatScreen() {
                 />
               );
             }
+            if (card.type === 'app') {
+              return (
+                <AppCardView
+                  key={message.id}
+                  card={card}
+                  colors={colors}
+                  onOpenInBrowser={async () => {
+                    const res = await wakeAndOpenManagedApp({
+                      terminal: getTerminalRuntime().client,
+                      appId: card.appId,
+                      fallbackName: card.name,
+                    });
+                    if (!res.ok) {
+                      Alert.alert('Could not open app', res.error);
+                      return;
+                    }
+                    update((draft) => {
+                      const target = (draft.messages[agentId] ?? []).find((m) => m.id === message.id);
+                      if (target?.card?.type === 'app') {
+                        target.card.status = res.app.status;
+                        target.card.port = res.port;
+                        target.card.url = res.url;
+                      }
+                    });
+                    navigation.navigate('Browser');
+                  }}
+                  onRestart={async () => {
+                    const term = getTerminalRuntime().client;
+                    if (!term?.restartApp) {
+                      Alert.alert('Engine not connected', 'SMAR Linux Engine is not connected.');
+                      return;
+                    }
+                    try {
+                      const res = await term.restartApp({ appId: card.appId });
+                      update((draft) => {
+                        const target = (draft.messages[agentId] ?? []).find((m) => m.id === message.id);
+                        if (target?.card?.type === 'app') {
+                          target.card.status = res.status;
+                          target.card.port = res.port;
+                          target.card.url = res.url;
+                        }
+                      });
+                      showToast(`Restarted ${res.name}`);
+                    } catch (err) {
+                      Alert.alert('Restart failed', (err as Error)?.message ?? 'Could not restart app.');
+                    }
+                  }}
+                  onStop={async () => {
+                    const term = getTerminalRuntime().client;
+                    if (!term?.stopApp) {
+                      Alert.alert('Engine not connected', 'SMAR Linux Engine is not connected.');
+                      return;
+                    }
+                    try {
+                      const res = await term.stopApp({ appId: card.appId });
+                      update((draft) => {
+                        const target = (draft.messages[agentId] ?? []).find((m) => m.id === message.id);
+                        if (target?.card?.type === 'app') {
+                          target.card.status = res.status;
+                          target.card.port = undefined;
+                          target.card.url = undefined;
+                        }
+                      });
+                      showToast(`Stopped ${res.name}`);
+                    } catch (err) {
+                      Alert.alert('Stop failed', (err as Error)?.message ?? 'Could not stop app.');
+                    }
+                  }}
+                  onViewLogs={async () => {
+                    const term = getTerminalRuntime().client;
+                    if (!term?.appLogs) {
+                      Alert.alert('Engine not connected', 'SMAR Linux Engine is not connected.');
+                      return;
+                    }
+                    try {
+                      const res = await term.appLogs({ appId: card.appId, tailLines: 80 });
+                      Alert.alert(`${card.name} logs`, res.text || '(no logs yet)');
+                    } catch (err) {
+                      Alert.alert('Could not read logs', (err as Error)?.message ?? 'Failed to fetch logs.');
+                    }
+                  }}
+                />
+              );
+            }
             if (card.type === 'clipboard') {
               return (
                 <ClipboardCardView
@@ -2585,10 +2743,19 @@ export default function ChatScreen() {
             const retry =
               retryRef.current && retryRef.current.placeholderId === message.id ? retryRef.current : null;
             return (
-              <View key={message.id} style={{ alignSelf: 'flex-start', marginVertical: 6 }}>
-                <Spinner label={retry ? `Retrying (${Math.min(autoRetryRef.current + 1, 3)}/3)…` : 'Thinking'} />
+              <View key={message.id} style={{ alignSelf: 'flex-start', maxWidth: '88%', marginVertical: 6 }}>
+                <ThinkingCard
+                  live
+                  thinkingText={liveThinking}
+                  startedAt={liveThinkingStart}
+                  phaseLabel={retry ? `Retrying (${Math.min(autoRetryRef.current + 1, 3)}/3)…` : livePhase}
+                  steps={toolSteps.map((s) => ({
+                    label: s.label,
+                    status: s.pending ? 'running' : s.ok ? 'done' : 'error',
+                  }))}
+                />
                 {retry ? (
-                  <Text style={{ fontSize: 11, color: colors.muted, marginTop: 2, maxWidth: '86%' }} numberOfLines={2}>
+                  <Text style={{ fontSize: 11, color: colors.muted, marginTop: 4 }} numberOfLines={2}>
                     {retry.error}
                   </Text>
                 ) : null}
@@ -2603,6 +2770,28 @@ export default function ChatScreen() {
               }}
               style={{ alignSelf: mine ? 'flex-end' : 'flex-start', maxWidth: '86%', marginVertical: 5 }}
             >
+              {!mine &&
+              (message.thinking ||
+                message.thinkingDurationMs ||
+                (sending && message.id === messages[messages.length - 1]?.id && (liveThinking || toolSteps.length > 0))) ? (
+                <View style={{ marginBottom: 6 }}>
+                  <ThinkingCard
+                    live={false}
+                    thinkingText={message.thinking ?? (liveThinking.trim() || undefined)}
+                    durationMs={
+                      message.thinkingDurationMs ?? Math.max(1000, Date.now() - liveThinkingStartRef.current)
+                    }
+                    steps={
+                      sending && message.id === messages[messages.length - 1]?.id && toolSteps.length > 0
+                        ? toolSteps.map((s) => ({
+                            label: s.label,
+                            status: s.pending ? 'running' : s.ok ? 'done' : 'error',
+                          }))
+                        : undefined
+                    }
+                  />
+                </View>
+              ) : null}
               <View
                 style={{
                   backgroundColor: mine ? colors.bubbleMe : colors.bubbleAgent,
@@ -2741,7 +2930,7 @@ export default function ChatScreen() {
                     ) : null}
                   </View>
                 ) : null}
-                {!mine && message.status === 'stopped' ? (
+                {!mine && message.status === 'stopped' && !(message.text ?? '').startsWith('Stopped') ? (
                   <Text style={{ fontSize: 11, color: colors.muted, marginTop: message.text ? 4 : 0 }}>
                     Stopped
                   </Text>
@@ -2785,7 +2974,7 @@ export default function ChatScreen() {
           </Pressable>
         ) : null}
 
-        {sending && toolSteps.length ? (
+        {false && sending && toolSteps.length ? (
           <View
             style={[
               styles.toolCard,
@@ -2858,7 +3047,7 @@ export default function ChatScreen() {
         ) : null}
       </ScrollView>
 
-      {quick.length && !sending && messages.length < 3 ? (
+      {quick.length && !sending && messages.length === 0 ? (
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -2936,7 +3125,7 @@ export default function ChatScreen() {
         );
       })()}
 
-      {sending ? (
+      {sending && latestSessionRun(state.runs, agentId, sessionId ?? 'default')?.status !== 'running' ? (
         <View
           style={{
             flexDirection: 'row',
@@ -3820,6 +4009,91 @@ function OpenCardView({
           <Button label="Open" small variant="primary" onPress={onOpen} style={{ flex: 1.4 }} />
         </View>
       ) : null}
+    </View>
+  );
+}
+
+function AppCardView({
+  card,
+  colors,
+  onOpenInBrowser,
+  onRestart,
+  onStop,
+  onViewLogs,
+}: {
+  card: Extract<NonNullable<Message['card']>, { type: 'app' }>;
+  colors: ReturnType<typeof useTheme>['colors'];
+  onOpenInBrowser: () => Promise<void>;
+  onRestart: () => Promise<void>;
+  onStop: () => Promise<void>;
+  onViewLogs: () => Promise<void>;
+}) {
+  const [busy, setBusy] = useState(false);
+  const statusLabel =
+    card.status === 'running'
+      ? `Running${card.port ? ` · :${card.port}` : ''}`
+      : card.status === 'crashed'
+        ? 'Crashed'
+        : 'Stopped (auto-wakes)';
+
+  const runAction = async (fn: () => Promise<void>) => {
+    if (busy) return;
+    setBusy(true);
+    try {
+      await fn();
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  return (
+    <View style={[styles.card, { backgroundColor: colors.soft }]}>
+      <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
+        <Text style={{ fontSize: 11, fontWeight: '700', letterSpacing: 0.6, color: colors.accent }}>
+          LOCAL APP
+        </Text>
+        <Text style={{ fontSize: 11, color: card.status === 'running' ? colors.accent : colors.muted }} numberOfLines={1}>
+          {statusLabel}
+        </Text>
+      </View>
+      <Text style={{ fontSize: 16, fontWeight: '700', color: colors.text, marginTop: 6 }} numberOfLines={1}>
+        {card.name}
+      </Text>
+      {card.description ? (
+        <Text style={{ fontSize: 13, color: colors.text2, lineHeight: 19, marginTop: 4 }} numberOfLines={3}>
+          {card.description}
+        </Text>
+      ) : null}
+      <View style={{ flexDirection: 'row', gap: space.sm, marginTop: space.md, flexWrap: 'wrap' }}>
+        <Button
+          label={busy ? 'Waking…' : 'Open in Browser'}
+          small
+          variant="primary"
+          disabled={busy}
+          onPress={() => void runAction(onOpenInBrowser)}
+          style={{ flex: 1.5 }}
+        />
+        <Button
+          label="Restart"
+          small
+          disabled={busy}
+          onPress={() => void runAction(onRestart)}
+        />
+        {card.status === 'running' ? (
+          <Button
+            label="Stop"
+            small
+            disabled={busy}
+            onPress={() => void runAction(onStop)}
+          />
+        ) : null}
+        <Button
+          label="Logs"
+          small
+          disabled={busy}
+          onPress={() => void runAction(onViewLogs)}
+        />
+      </View>
     </View>
   );
 }

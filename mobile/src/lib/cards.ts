@@ -58,6 +58,13 @@ export function sanitizeMessageCards(messages: Record<string, Message[]>): void 
       } else if (card.type === 'summary') {
         card.text = card.text ?? '';
         card.archivedCount = card.archivedCount ?? 0;
+      } else if (card.type === 'app') {
+        card.appId = card.appId ?? '';
+        card.name = card.name ?? (card.appId || 'App');
+        card.status =
+          card.status === 'running' || card.status === 'stopped' || card.status === 'crashed'
+            ? card.status
+            : 'stopped';
       }
     });
   });

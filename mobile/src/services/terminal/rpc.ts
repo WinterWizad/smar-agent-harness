@@ -60,6 +60,14 @@ export const RPC_METHODS = [
   'settings.get',
   'settings.update',
   'diagnostics.export',
+  'app.list',
+  'app.start',
+  'app.stop',
+  'app.restart',
+  'app.status',
+  'app.logs',
+  'app.touch',
+  'app.delete',
 ] as const;
 export type RpcMethod = (typeof RPC_METHODS)[number];
 
@@ -75,6 +83,7 @@ const NO_PARAM_METHODS = new Set<RpcMethod>([
   'storage.breakdown',
   'settings.get',
   'diagnostics.export',
+  'app.list',
 ]);
 
 /** True for methods whose AIDL call takes no request envelope. */

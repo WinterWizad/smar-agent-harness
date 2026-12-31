@@ -5,6 +5,10 @@ import com.google.gson.JsonElement
 import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.smar.harness.linux.audit.AuditLog
+import com.smar.harness.linux.apps.AppLogsResult
+import com.smar.harness.linux.apps.AppStartOutcome
+import com.smar.harness.linux.apps.AppSummary
+import com.smar.harness.linux.apps.AppSupervisor
 import com.smar.harness.linux.bridge.InboxStager
 import com.smar.harness.linux.bridge.InboxStagingException
 import com.smar.harness.linux.bridge.IncomingFile
@@ -85,6 +89,7 @@ class EngineSupervisor(
   private val settingsMirror: EngineStateMirror? = null,
   private val engineLog: EngineLog? = null,
   private val rootfsWorker: RootfsWorker? = null,
+  private val appSupervisor: AppSupervisor? = null,
 ) {
   val epoch: String = UUID.randomUUID().toString()
   private val sessions = SessionSupervisor(spawner, now, records = sessionRecords, logs = sessionLogs)
@@ -161,6 +166,8 @@ class EngineSupervisor(
       })
     }
     if (total > 0) notifyCounts()
+    val appChanged = appSupervisor?.pump() ?: 0
+    if (appChanged > 0) notifyCounts()
     // Expiry is default-deny; the book only writes when something lapsed.
     approvalBook?.expire()
     // Record exits once, so the audit trail shows what finished and how.
@@ -180,8 +187,9 @@ class EngineSupervisor(
   /** Live sessions and CPU-active jobs (running command-mode sessions). */
   fun counts(): EngineCounts {
     val all = sessions.list()
+    val runningApps = appSupervisor?.runningCount() ?: 0
     return EngineCounts(
-      sessions = all.size,
+      sessions = all.size + runningApps,
       activeJobs = all.count { it.status == SessionState.running && it.mode == SessionMode.command },
     )
   }
@@ -191,8 +199,9 @@ class EngineSupervisor(
   fun stopAll(): Int {
     val ids = sessions.list().map { it.sessionId }
     for (id in ids) sessions.close(id, null)
+    val appsStopped = appSupervisor?.stopAll() ?: 0
     notifyCounts()
-    return ids.size
+    return ids.size + appsStopped
   }
 
   private fun notifyCounts() {
@@ -262,6 +271,14 @@ class EngineSupervisor(
         "settings.get" -> settingsJson()
         "settings.update" -> updateSettings(call.params)
         "diagnostics.export" -> exportDiagnostics()
+        "app.list" -> listApps()
+        "app.start" -> startApp(call.params)
+        "app.stop" -> stopApp(call.params)
+        "app.restart" -> restartApp(call.params)
+        "app.status" -> appStatus(call.params)
+        "app.logs" -> appLogs(call.params)
+        "app.touch" -> touchApp(call.params)
+        "app.delete" -> deleteApp(call.params)
         else -> throw CallException(ErrorCode.FAILED, "Unknown method $method.")
       }
       success(call.operationId, result)
@@ -1006,6 +1023,143 @@ class EngineSupervisor(
   @Synchronized
   fun publishNotice(payload: JsonObject) {
     emit("notice", payload)
+  }
+
+  private fun requireApps(): AppSupervisor =
+    appSupervisor ?: throw CallException(ErrorCode.FAILED, "App supervisor is not available.")
+
+  private fun appSummaryJson(summary: AppSummary): JsonObject = JsonObject().apply {
+    addProperty("appId", summary.appId)
+    addProperty("name", summary.name)
+    summary.description?.let { addProperty("description", it) }
+    addProperty("status", summary.status.name)
+    summary.port?.let { addProperty("port", it) }
+    summary.url?.let { addProperty("url", it) }
+    summary.pid?.let { addProperty("pid", it) }
+    addProperty("cwd", summary.cwd)
+    addProperty("healthPath", summary.healthPath)
+    summary.startedAt?.let { addProperty("startedAt", it) }
+    summary.lastActiveAt?.let { addProperty("lastActiveAt", it) }
+    summary.exitCode?.let { addProperty("exitCode", it) }
+    summary.error?.let { addProperty("error", it) }
+    summary.agentId?.let { addProperty("agentId", it) }
+  }
+
+  private fun listApps(): JsonElement = JsonObject().apply {
+    val apps = requireApps().list()
+    add("apps", JsonArray().apply { apps.forEach { add(appSummaryJson(it)) } })
+  }
+
+  private fun parseCommandParam(params: JsonObject): List<String>? {
+    val el = params.get("command") ?: return null
+    return when {
+      el.isJsonArray -> el.asJsonArray.map {
+        if (!it.isJsonPrimitive || !it.asJsonPrimitive.isString) {
+          throw CallException(ErrorCode.FAILED, "command must be an array of strings.")
+        }
+        it.asString
+      }
+      el.isJsonPrimitive && el.asJsonPrimitive.isString -> {
+        val raw = el.asString.trim()
+        if (raw.isEmpty()) null else listOf("/bin/bash", "-lc", raw)
+      }
+      else -> null
+    }
+  }
+
+  private fun startApp(params: JsonObject): JsonElement {
+    val appId = params.string("appId") ?: params.string("app_id")
+      ?: throw CallException(ErrorCode.FAILED, "appId is required.")
+    val outcome = requireApps().start(
+      appId = appId,
+      overrideName = params.string("name"),
+      overrideDescription = params.string("description"),
+      overrideCommand = parseCommandParam(params),
+      overrideCwd = params.string("cwd"),
+      overrideHealthPath = params.string("healthPath") ?: params.string("health_path"),
+      agentId = params.string("agentId"),
+      startupTimeoutMs = params.long("timeoutMs", params.long("timeout_ms", AppSupervisor.DEFAULT_STARTUP_TIMEOUT_MS)),
+    )
+    return when (outcome) {
+      is AppStartOutcome.Ok -> {
+        audit("app.start", "Started app $appId on port ${outcome.summary.port}", appId)
+        appSummaryJson(outcome.summary).apply {
+          addProperty("alreadyRunning", outcome.alreadyRunning)
+          if (outcome.logs.isNotEmpty()) addProperty("logs", outcome.logs)
+        }
+      }
+      is AppStartOutcome.Error -> {
+        val code = when (outcome.code) {
+          "NOT_FOUND" -> ErrorCode.NOT_FOUND
+          "TIMEOUT" -> ErrorCode.TIMEOUT
+          else -> ErrorCode.FAILED
+        }
+        val detail = if (outcome.logs.isNotBlank()) {
+          "${outcome.message}\nStartup logs:\n${outcome.logs.takeLast(3000)}"
+        } else {
+          outcome.message
+        }
+        throw CallException(code, detail)
+      }
+    }
+  }
+
+  private fun stopApp(params: JsonObject): JsonElement {
+    val appId = params.string("appId") ?: params.string("app_id")
+      ?: throw CallException(ErrorCode.FAILED, "appId is required.")
+    val summary = requireApps().stop(appId)
+      ?: throw CallException(ErrorCode.NOT_FOUND, "App \"$appId\" not found.")
+    audit("app.stop", "Stopped app $appId", appId)
+    return appSummaryJson(summary)
+  }
+
+  private fun restartApp(params: JsonObject): JsonElement {
+    val appId = params.string("appId") ?: params.string("app_id")
+      ?: throw CallException(ErrorCode.FAILED, "appId is required.")
+    val apps = requireApps()
+    apps.stop(appId)
+    return startApp(params)
+  }
+
+  private fun appStatus(params: JsonObject): JsonElement {
+    val appId = params.string("appId") ?: params.string("app_id")
+      ?: throw CallException(ErrorCode.FAILED, "appId is required.")
+    val summary = requireApps().status(appId)
+      ?: throw CallException(ErrorCode.NOT_FOUND, "App \"$appId\" not found.")
+    return appSummaryJson(summary)
+  }
+
+  private fun appLogs(params: JsonObject): JsonElement {
+    val appId = params.string("appId") ?: params.string("app_id")
+      ?: throw CallException(ErrorCode.FAILED, "appId is required.")
+    val tail = params.int("tailLines", params.int("tail_lines", 100))
+    val result: AppLogsResult = requireApps().logs(appId, tail)
+      ?: throw CallException(ErrorCode.NOT_FOUND, "App \"$appId\" not found.")
+    return JsonObject().apply {
+      addProperty("appId", result.appId)
+      addProperty("status", result.status.name)
+      add("lines", JsonArray().apply { result.lines.forEach { add(it) } })
+      addProperty("text", result.text)
+    }
+  }
+
+  private fun touchApp(params: JsonObject): JsonElement {
+    val appId = params.string("appId") ?: params.string("app_id")
+      ?: throw CallException(ErrorCode.FAILED, "appId is required.")
+    val summary = requireApps().touch(appId)
+      ?: throw CallException(ErrorCode.NOT_FOUND, "App \"$appId\" not found.")
+    return appSummaryJson(summary)
+  }
+
+  private fun deleteApp(params: JsonObject): JsonElement {
+    val appId = params.string("appId") ?: params.string("app_id")
+      ?: throw CallException(ErrorCode.FAILED, "appId is required.")
+    val deleted = requireApps().delete(appId)
+    if (deleted) audit("app.delete", "Deleted app $appId", appId)
+    return JsonObject().apply {
+      addProperty("appId", appId)
+      addProperty("deleted", deleted)
+    }
   }
 }
 

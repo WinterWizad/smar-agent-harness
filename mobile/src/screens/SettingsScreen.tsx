@@ -127,11 +127,12 @@ export default function SettingsScreen() {
             <Text style={styles.rowLabel}>Theme</Text>
             <Segmented
               label="Theme"
-              options={['system', 'light', 'dark']}
-              value={mode}
+              options={['System', 'Light', 'Dark']}
+              value={mode === 'system' ? 'System' : mode === 'light' ? 'Light' : 'Dark'}
               onChange={(value) => {
-                setMode(value);
-                setSetting('theme', value);
+                const next = value.toLowerCase() as 'system' | 'light' | 'dark';
+                setMode(next);
+                setSetting('theme', next);
               }}
             />
           </View>

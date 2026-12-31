@@ -2,7 +2,6 @@ import React, { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme, radius, space } from '../theme';
-import { runProfileSpec } from '../services/agentRun';
 import type { PlanItem, RunStatus, TaskRun } from '../types';
 
 interface Props {
@@ -72,12 +71,12 @@ export function TaskRunCard({ run, onStop, onContinue, onDismiss }: Props) {
     run.status === 'waiting_approval';
   const canStop = run.status === 'running';
   const canDismiss = !canStop;
-  const profileLabel = run.profile && run.profile !== 'general' ? runProfileSpec(run.profile).label : null;
 
   return (
     <View
       style={{
         marginHorizontal: space.md,
+        marginTop: 6,
         marginBottom: 6,
         paddingHorizontal: 12,
         paddingVertical: 10,
@@ -101,22 +100,10 @@ export function TaskRunCard({ run, onStop, onContinue, onDismiss }: Props) {
               backgroundColor: colors.badge,
             }}
           >
-            <Text style={{ fontSize: 11, fontWeight: '600', color: colors.accent }}>
+            <Text style={{ fontSize: 11, fontWeight: '600', color: '#ffffff' }}>
               {statusLabel(run.status)}
             </Text>
           </View>
-          {profileLabel ? (
-            <View
-              style={{
-                paddingHorizontal: 6,
-                paddingVertical: 2,
-                borderRadius: 999,
-                backgroundColor: colors.soft2,
-              }}
-            >
-              <Text style={{ fontSize: 10, fontWeight: '600', color: colors.text2 }}>{profileLabel}</Text>
-            </View>
-          ) : null}
           <Text style={{ flex: 1, fontSize: 13, fontWeight: '600', color: colors.text }} numberOfLines={1}>
             {run.goal || 'Task run'}
           </Text>
@@ -182,15 +169,12 @@ export function TaskRunCard({ run, onStop, onContinue, onDismiss }: Props) {
 
       {expanded && run.checkpoint.artifacts.length > 0 ? (
         <Text style={{ fontSize: 10, color: colors.muted }} numberOfLines={2}>
-          {`Artifacts: ${run.checkpoint.artifacts.join(', ')}`}
+          {`Files: ${run.checkpoint.artifacts.join(', ')}`}
         </Text>
       ) : null}
 
       {(canStop || canContinue || canDismiss) ? (
-        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: 10, paddingTop: 2 }}>
-          <Text style={{ fontSize: 10, color: colors.muted }}>
-            {`Rounds ${run.budget.roundsUsed}/${run.budget.roundsMax}`}
-          </Text>
+        <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'flex-end', gap: 10, paddingTop: 2 }}>
           <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}>
             {canStop && onStop ? (
               <Pressable onPress={onStop} hitSlop={6}>

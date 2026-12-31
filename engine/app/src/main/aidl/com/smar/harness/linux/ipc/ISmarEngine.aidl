@@ -59,6 +59,16 @@ interface ISmarEngine {
   // Diagnostics
   String exportDiagnostics();
 
+  // Headless local apps
+  String listApps();
+  String startApp(String argsJson);
+  String stopApp(String argsJson);
+  String restartApp(String argsJson);
+  String appStatus(String argsJson);
+  String appLogs(String argsJson);
+  String touchApp(String argsJson);
+  String deleteApp(String argsJson);
+
   // Events
   void subscribe(IEngineEvents events);
   void unsubscribe(IEngineEvents events);

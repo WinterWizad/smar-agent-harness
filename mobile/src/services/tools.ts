@@ -24,6 +24,12 @@ import {
   parseTerminalCall,
   type TerminalToolName,
 } from './terminal/contract';
+import {
+  APP_TOOL_NAMES,
+  isMutatingAppTool,
+  parseAppCall,
+  type AppToolName,
+} from './terminal/apps';
 import type { TerminalClient } from './terminal/client';
 import { compileSnapshot, type RawSnapshot, type RawSnapshotElement } from './browser/snapshot';
 import { checkNavigation, guardAction, refGeneration } from './browser/policy';
@@ -165,6 +171,10 @@ const MUTATING_TOOLS = new Set([
   'terminal_interrupt',
   'terminal_kill',
   'terminal_close',
+  // Headless managed app mutations.
+  'app_start',
+  'app_stop',
+  'app_restart',
   // Browser actions that can change something outside the page view.
   'browser_click',
   'browser_type',
@@ -1403,6 +1413,117 @@ const TERMINAL_TOOL_DEFINITIONS: ToolDef[] = [
   },
 ];
 
+/** Agent tools for headless Engine-managed local web apps in /home/smar/apps/<app-id>/. */
+const APP_TOOL_DEFINITIONS: ToolDef[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'app_start',
+      description:
+        'Start a local web app from /home/smar/apps/<app_id>/smar-app.json on a dynamically allocated 127.0.0.1:<PORT> (passed as PORT env var), run an HTTP healthcheck, and return its URL or startup crash logs.',
+      parameters: {
+        type: 'object',
+        properties: {
+          app_id: { type: 'string', description: 'Lowercase slug (e.g. "budget-app", "bill-splitter").' },
+          name: { type: 'string', description: 'Human-friendly title (optional if in smar-app.json).' },
+          description: { type: 'string', description: 'Short summary for the user.' },
+          command: { type: 'string', description: 'Shell command to start the server (uses $PORT). Optional if in smar-app.json or static HTML.' },
+          cwd: { type: 'string', description: 'Working directory (defaults to /home/smar/apps/<app_id>).' },
+          health_path: { type: 'string', description: 'HTTP path to probe on startup (default "/").' },
+          timeout_ms: { type: 'number', description: 'Startup healthcheck timeout in ms (1000-15000).' },
+        },
+        required: ['app_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'app_stop',
+      description: 'Stop a running managed local web app.',
+      parameters: {
+        type: 'object',
+        properties: { app_id: { type: 'string' } },
+        required: ['app_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'app_restart',
+      description: 'Restart a managed local web app and re-run its HTTP healthcheck.',
+      parameters: {
+        type: 'object',
+        properties: {
+          app_id: { type: 'string' },
+          timeout_ms: { type: 'number' },
+        },
+        required: ['app_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'app_status',
+      description: 'Check live status, port, and URL of a managed local web app.',
+      parameters: {
+        type: 'object',
+        properties: { app_id: { type: 'string' } },
+        required: ['app_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'app_logs',
+      description: 'Read recent stdout/stderr logs from a managed local web app.',
+      parameters: {
+        type: 'object',
+        properties: {
+          app_id: { type: 'string' },
+          tail_lines: { type: 'number', description: 'Number of trailing lines (1-400, default 100).' },
+        },
+        required: ['app_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'app_list',
+      description: 'List all saved and running managed local web apps in /home/smar/apps/.',
+      parameters: { type: 'object', properties: {}, additionalProperties: false },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'present_app',
+      description:
+        'Show an interactive App Card in Chat so the user can open the app in SMAR Browser (with automatic wake if stopped later).',
+      parameters: {
+        type: 'object',
+        properties: {
+          app_id: { type: 'string' },
+          name: { type: 'string' },
+          description: { type: 'string' },
+          auto_open: { type: 'boolean', description: 'If true, also open the app in SMAR Browser immediately.' },
+        },
+        required: ['app_id'],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
 /** Agent tools for the in-app browser; registered when automation is on. */
 const BROWSER_TOOL_DEFINITIONS: ToolDef[] = [
   {
@@ -1594,6 +1715,17 @@ export function createToolRunner(params: {
   terminalNotSetup?: boolean;
   /** Called when start_walk succeeds so the UI can show a start card. */
   onWalkStarted?: (status: string) => void;
+  /** Called when present_app emits an interactive App Card in Chat. */
+  onPresentApp?: (input: {
+    appId: string;
+    name: string;
+    description?: string;
+    url?: string;
+    port?: number;
+    status?: 'running' | 'stopped' | 'crashed';
+    agentId?: string;
+    autoOpen?: boolean;
+  }) => void;
   /** Browser automation client (Power WebView runtime). Omitted when unavailable. */
   browser?: BrowserClient;
   /** Ask the user to confirm a private/LAN origin. Default refuses. */
@@ -1685,7 +1817,7 @@ export function createToolRunner(params: {
       // they would always fail, so they are not advertised; a stale call is
       // still answered with ENGINE_MISSING by the runner.
       ...((terminal || terminalNotSetup) && state.settings.terminalEnabled !== false && agent.terminalAccess === true
-        ? TERMINAL_TOOL_DEFINITIONS
+        ? [...TERMINAL_TOOL_DEFINITIONS, ...APP_TOOL_DEFINITIONS]
         : []),
       ...(browser && state.settings.terminalEnabled !== false && state.settings.terminalBrowserAutomation !== false
         ? BROWSER_TOOL_DEFINITIONS
@@ -1843,6 +1975,124 @@ export function createToolRunner(params: {
           'Do not claim it worked; report the error to the user.',
         ),
         step: { name, label: 'Engine error', ok: false },
+      };
+    }
+  };
+
+  const runAppTool = async (name: AppToolName, raw: string): Promise<ToolRunResult> => {
+    let payload: unknown = {};
+    try {
+      payload = raw ? JSON.parse(raw) : {};
+    } catch {
+      return {
+        content: toolError('invalid_arguments', 'The arguments were not valid JSON.', 'Retry with valid JSON.'),
+        step: { name, label: 'Invalid arguments', ok: false },
+      };
+    }
+    const parsed = parseAppCall(name, payload);
+    if (!parsed.ok) {
+      return {
+        content: toolError('invalid_arguments', parsed.error, 'Check the app tool schema and retry.'),
+        step: { name, label: 'Invalid arguments', ok: false },
+      };
+    }
+    if (mode === 'plan' && isMutatingAppTool(name)) {
+      return {
+        content: toolError(
+          'blocked',
+          `PLAN mode: "${name}" changes app state, so it was not run.`,
+          'Switch this agent to BUILD or AUTO mode to start/stop apps.',
+        ),
+        step: { name, label: 'Blocked in PLAN mode', ok: false },
+      };
+    }
+    if (!terminal) {
+      if (terminalNotSetup) return terminalMissing(name);
+      return {
+        content: toolError(
+          'failed',
+          'ENGINE_MISSING: SMAR Linux Engine is not connected.',
+          'Tell the user plainly that the engine is not connected.',
+        ),
+        step: { name, label: 'Engine missing', ok: false },
+      };
+    }
+    const call = parsed.value;
+    try {
+      switch (call.tool) {
+        case 'app_start':
+        case 'app_restart': {
+          const fn = call.tool === 'app_start' ? terminal.startApp : terminal.restartApp;
+          if (!fn) throw new Error('App supervisor is not supported by this engine client.');
+          const res = await fn.call(terminal, call.args);
+          return {
+            content: `${call.tool === 'app_start' ? 'Started' : 'Restarted'} "${res.name}" (${res.appId}) — status: ${res.status}, url: ${res.url ?? 'none'}, port: ${res.port ?? 'none'}.${res.logs ? `\nLogs:\n${res.logs}` : ''}`,
+            step: { name, label: `${res.name} :${res.port ?? '?'}`, ok: true },
+          };
+        }
+        case 'app_stop': {
+          if (!terminal.stopApp) throw new Error('App supervisor is not supported by this engine client.');
+          const res = await terminal.stopApp(call.args);
+          return {
+            content: `Stopped "${res.name}" (${res.appId}). Status: ${res.status}.`,
+            step: { name, label: `Stopped ${res.appId}`, ok: true },
+          };
+        }
+        case 'app_status': {
+          if (!terminal.appStatus) throw new Error('App supervisor is not supported by this engine client.');
+          const res = await terminal.appStatus(call.args);
+          return {
+            content: `App "${res.name}" (${res.appId}): ${res.status}${res.url ? `, url ${res.url}` : ''}${res.error ? `, error: ${res.error}` : ''}.`,
+            step: { name, label: `${res.appId}: ${res.status}`, ok: true },
+          };
+        }
+        case 'app_logs': {
+          if (!terminal.appLogs) throw new Error('App supervisor is not supported by this engine client.');
+          const res = await terminal.appLogs(call.args);
+          return {
+            content: `[${res.appId} (${res.status}) logs]\n${res.text || '(no logs yet)'}`,
+            step: { name, label: `Logs ${res.appId}`, ok: true },
+          };
+        }
+        case 'app_list': {
+          if (!terminal.listApps) throw new Error('App supervisor is not supported by this engine client.');
+          const res = await terminal.listApps();
+          if (!res.apps.length) {
+            return { content: 'No managed apps found in /home/smar/apps/.', step: { name, label: '0 apps', ok: true } };
+          }
+          const lines = res.apps.map(
+            (a) => `${a.appId} ("${a.name}") — ${a.status}${a.url ? ` · ${a.url}` : ''}${a.description ? ` · ${a.description}` : ''}`,
+          );
+          return { content: lines.join('\n'), step: { name, label: `${res.apps.length} apps`, ok: true } };
+        }
+        case 'present_app': {
+          const status = terminal.appStatus ? await terminal.appStatus({ appId: call.args.appId }).catch(() => undefined) : undefined;
+          const appName = call.args.name || status?.name || call.args.appId;
+          const description = call.args.description || status?.description;
+          params.onPresentApp?.({
+            appId: call.args.appId,
+            name: appName,
+            ...(description ? { description } : {}),
+            ...(status?.url ? { url: status.url } : {}),
+            ...(status?.port !== undefined ? { port: status.port } : {}),
+            status: status?.status ?? 'stopped',
+            agentId: agent.id,
+            ...(call.args.autoOpen ? { autoOpen: true } : {}),
+          });
+          return {
+            content: `Presented App Card for "${appName}" (${call.args.appId})${status?.url ? ` at ${status.url}` : ''}. The user can tap "Open in Browser" anytime.`,
+            step: { name, label: `Presented ${appName}`, ok: true },
+          };
+        }
+      }
+    } catch (error) {
+      return {
+        content: toolError(
+          'failed',
+          `${name} failed: ${(error as Error)?.message ?? 'unknown error'}.`,
+          'Inspect the error/startup logs, fix the issue in Linux, and retry.',
+        ),
+        step: { name, label: `${name} failed`, ok: false },
       };
     }
   };
@@ -2102,6 +2352,29 @@ export function createToolRunner(params: {
           };
         }
         return await runTerminal(call.name as TerminalToolName, call.arguments ?? '');
+      }
+      if ((APP_TOOL_NAMES as readonly string[]).includes(call.name)) {
+        if (state.settings.terminalEnabled === false) {
+          return {
+            content: toolError(
+              'blocked',
+              'The on-device computer is turned off, so no app action was run.',
+              'Tell the user plainly; they can turn "On-device computer" on in Settings > Advanced if they want shell access.',
+            ),
+            step: { name: call.name, label: 'Computer off', ok: false },
+          };
+        }
+        if (agent.terminalAccess !== true) {
+          return {
+            content: toolError(
+              'blocked',
+              'This helper does not have shell access, so it cannot manage local apps.',
+              'Tell the user plainly; they can allow shell access for this helper in its plan settings.',
+            ),
+            step: { name: call.name, label: 'No shell access', ok: false },
+          };
+        }
+        return await runAppTool(call.name as AppToolName, call.arguments ?? '');
       }
       if ((BROWSER_TOOL_NAMES as readonly string[]).includes(call.name)) {
         if (

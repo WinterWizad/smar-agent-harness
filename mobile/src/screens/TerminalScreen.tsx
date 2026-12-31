@@ -669,7 +669,12 @@ export default function TerminalScreen() {
             label="Open browser"
             variant="ghost"
             onPress={() => navigation.navigate('Browser')}
-            style={{ marginTop: space.sm }}
+            style={{
+              marginTop: space.sm,
+              borderWidth: 1,
+              borderColor: colors.lineStrong,
+              backgroundColor: colors.soft,
+            }}
           />
         ) : null}
 

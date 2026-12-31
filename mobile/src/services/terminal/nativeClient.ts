@@ -47,6 +47,16 @@ import type { ApprovalDecisionArgs, ApprovalListResult, ApprovalRequestArgs } fr
 import type { ApprovalRequest } from './approvals';
 import type { SettingsUpdateArgs } from './settingsSync';
 import { validateRootfsStatus, type RootfsStatus } from './rootfs';
+import type {
+  AppActionArgs,
+  AppDeleteResult,
+  AppListResult,
+  AppLogsArgs,
+  AppLogsResult,
+  AppStartArgs,
+  AppStartResult,
+  ManagedAppSummary,
+} from './apps';
 
 export interface SmarEngineBridge {
   call(method: string, envelope: string | null): Promise<string | null>;
@@ -256,5 +266,37 @@ export class NativeTerminalClient implements TerminalClient {
 
   exportDiagnostics(): Promise<unknown> {
     return this.call<unknown>('diagnostics.export', {});
+  }
+
+  listApps(): Promise<AppListResult> {
+    return this.call<AppListResult>('app.list', {});
+  }
+
+  startApp(args: AppStartArgs): Promise<AppStartResult> {
+    return this.call<AppStartResult>('app.start', this.withAgent(args));
+  }
+
+  stopApp(args: AppActionArgs): Promise<ManagedAppSummary> {
+    return this.call<ManagedAppSummary>('app.stop', args);
+  }
+
+  restartApp(args: AppStartArgs): Promise<AppStartResult> {
+    return this.call<AppStartResult>('app.restart', this.withAgent(args));
+  }
+
+  appStatus(args: AppActionArgs): Promise<ManagedAppSummary> {
+    return this.call<ManagedAppSummary>('app.status', args);
+  }
+
+  appLogs(args: AppLogsArgs): Promise<AppLogsResult> {
+    return this.call<AppLogsResult>('app.logs', args);
+  }
+
+  touchApp(args: AppActionArgs): Promise<ManagedAppSummary> {
+    return this.call<ManagedAppSummary>('app.touch', args);
+  }
+
+  deleteApp(args: AppActionArgs): Promise<AppDeleteResult> {
+    return this.call<AppDeleteResult>('app.delete', args);
   }
 }

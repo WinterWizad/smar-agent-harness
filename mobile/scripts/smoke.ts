@@ -190,6 +190,8 @@ import {
   RpcCallError,
   SessionEventCursor,
 } from '../src/services/terminal/loopback';
+import { wakeAndOpenManagedApp } from '../src/services/terminal/appLauncher';
+import { browserStore, resetBrowserStore } from '../src/services/browser/browserStore';
 import {
   MAX_FRAME_PAYLOAD_BYTES,
   decodeFrame,
@@ -9184,6 +9186,158 @@ async function main() {
     );
 
     console.log('REAL-USER FIXES CHECKS OK');
+  }
+
+  // Headless AppSupervisor + Agent App Tools + Lazy Auto-Wake + Browser App Mode
+  {
+    resetBrowserStore();
+    const appEngine = new LoopbackEngine();
+    const appClient = new LoopbackTerminalClient(appEngine);
+    const appBrowser = new LoopbackBrowserClient(appEngine);
+
+    // 1. Seed a budget app and verify list/start/status/logs/touch/restart/stop/delete
+    appEngine.seedApp({
+      appId: 'budget-planner',
+      name: 'Monthly Budget',
+      description: 'Interactive budget proposal & expense tracker',
+      status: 'stopped',
+      agentId: 'builder',
+    });
+    const initialList = await appClient.listApps();
+    assert.equal(initialList.apps.length, 1);
+    assert.equal(initialList.apps[0]?.status, 'stopped');
+
+    const started = await appClient.startApp({ appId: 'budget-planner' });
+    assert.equal(started.status, 'running');
+    assert.ok(started.port && started.port >= 41000);
+    assert.equal(started.url, `http://127.0.0.1:${started.port}`);
+
+    const logs = await appClient.appLogs({ appId: 'budget-planner', tailLines: 20 });
+    assert.equal(logs.status, 'running');
+    assert.ok(logs.text.includes('listening on'));
+
+    // 2. Startup crash logs are surfaced when an app fails on boot
+    appEngine.seedApp({
+      appId: 'broken-flask',
+      name: 'Broken Flask',
+      failWithLogs: 'Traceback (most recent call last):\nModuleNotFoundError: No module named flask',
+    });
+    await assert.rejects(
+      () => appClient.startApp({ appId: 'broken-flask' }),
+      /ModuleNotFoundError: No module named flask/,
+    );
+
+    // 3. Lazy auto-wake after Android kills background processes
+    const portBeforeKill = started.port!;
+    appEngine.killAllApps();
+    const afterKill = await appClient.appStatus({ appId: 'budget-planner' });
+    assert.equal(afterKill.status, 'stopped');
+
+    const woken = await wakeAndOpenManagedApp({
+      terminal: appClient,
+      appId: 'budget-planner',
+      fallbackName: 'Monthly Budget',
+      browserClient: appBrowser,
+    });
+    assert.equal(woken.ok, true);
+    if (woken.ok) {
+      assert.equal(woken.woken, true);
+      assert.notEqual(woken.port, portBeforeKill, 'lazy wake allocates a fresh port');
+      assert.equal(browserStore.activeApp?.appId, 'budget-planner');
+      assert.equal(browserStore.activeApp?.url, woken.url);
+      assert.ok(browserStore.confirmedOrigins.has(`http://127.0.0.1:${woken.port}`));
+    }
+
+    // 4. Agent tool runner: permissions, PLAN mode, and present_app card emission
+    const appState = createSeedState();
+    const builder = appState.agents.find((a) => a.id === 'builder')!;
+    const noShell = appState.agents.find((a) => a.id === 'fashion')!;
+    const presentedCards: Array<{ appId: string; name: string; status?: string }> = [];
+
+    const noShellRunner = createToolRunner({
+      state: appState,
+      agent: { ...noShell, terminalAccess: false },
+      allowWrites: true,
+      confirmWrites: false,
+      terminal: appClient,
+      suggestSave: () => {},
+    });
+    const deniedRes = await noShellRunner.run({
+      id: 'app-deny-1',
+      name: 'app_start',
+      arguments: JSON.stringify({ app_id: 'budget-planner' }),
+    });
+    assert.equal(deniedRes.step.ok, false);
+    assert.match(deniedRes.content, /shell access/i);
+
+    const planRunner = createToolRunner({
+      state: appState,
+      agent: { ...builder, mode: 'plan', terminalAccess: true },
+      allowWrites: true,
+      confirmWrites: false,
+      terminal: appClient,
+      suggestSave: () => {},
+    });
+    const planBlocked = await planRunner.run({
+      id: 'app-plan-1',
+      name: 'app_stop',
+      arguments: JSON.stringify({ app_id: 'budget-planner' }),
+    });
+    assert.equal(planBlocked.step.ok, false);
+    assert.match(planBlocked.content, /PLAN mode/i);
+    const planRead = await planRunner.run({
+      id: 'app-plan-2',
+      name: 'app_list',
+      arguments: '{}',
+    });
+    assert.equal(planRead.step.ok, true);
+
+    const builderRunner = createToolRunner({
+      state: appState,
+      agent: { ...builder, mode: 'build', terminalAccess: true },
+      allowWrites: true,
+      confirmWrites: false,
+      terminal: appClient,
+      onPresentApp: (card) => presentedCards.push(card),
+      suggestSave: () => {},
+    });
+    const presentRes = await builderRunner.run({
+      id: 'app-pres-1',
+      name: 'present_app',
+      arguments: JSON.stringify({ app_id: 'budget-planner', description: 'Track monthly expenses' }),
+    });
+    assert.equal(presentRes.step.ok, true);
+    assert.equal(presentedCards.length, 1);
+    assert.equal(presentedCards[0]?.appId, 'budget-planner');
+    assert.equal(presentedCards[0]?.status, 'running');
+
+    // 5. Card sanitization handles legacy/partial app cards safely
+    const legacyApps: Record<string, Message[]> = {
+      builder: [
+        {
+          id: 'm-app',
+          from: 'agent',
+          kind: 'card',
+          at: 1,
+          card: { type: 'app', appId: 'budget-planner', name: 'Monthly Budget' },
+        },
+      ],
+    };
+    sanitizeMessageCards(legacyApps);
+    const sanitizedCard = legacyApps.builder[0]?.card;
+    assert.equal(sanitizedCard?.type, 'app');
+    if (sanitizedCard?.type === 'app') {
+      assert.equal(sanitizedCard.status, 'stopped');
+    }
+
+    // 6. Stop & delete cleanup
+    const stopped = await appClient.stopApp({ appId: 'budget-planner' });
+    assert.equal(stopped.status, 'stopped');
+    const deleted = await appClient.deleteApp({ appId: 'budget-planner' });
+    assert.equal(deleted.deleted, true);
+
+    resetBrowserStore();
+    console.log('MANAGED APPS CHECKS OK');
   }
 
   console.log('SMOKE OK -', {
