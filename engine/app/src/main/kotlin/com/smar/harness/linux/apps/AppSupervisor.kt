@@ -299,7 +299,7 @@ class AppSupervisor(
     if (proc != null) {
       try {
         if (proc.isAlive()) {
-          proc.signal(GuestSignal.SIGTERM)
+          proc.signal(GuestSignal.TERM)
           var dead = false
           for (i in 0 until 5) {
             sleepMs(50)
@@ -310,7 +310,7 @@ class AppSupervisor(
             }
           }
           if (!dead) {
-            proc.signal(GuestSignal.SIGKILL)
+            proc.signal(GuestSignal.KILL)
           }
         }
         drainProcess(handle)
