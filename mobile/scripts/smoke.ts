@@ -770,11 +770,17 @@ async function main() {
     assert.equal(badLog.step.ok, false);
     assert.ok(!fileAtPath(state, 'fashion/evil-log.md'), 'cross-folder append refused, nothing written');
     console.log('LOG CHECKS OK');
-    // update_self: an ordinary agent refines ONLY its own tone/role, the
-    // change is logged to its learning log, forbidden fields are ignored,
-    // the confirmation gate changes nothing, and Senku stays read-only.
+    // update_self: an ordinary agent proposes ONLY its own tone/role via an
+    // approval card (even when confirmWrites is false), forbidden fields are
+    // ignored, and nothing is written to learning-log.md before approval.
+    let stagedSelf: {
+      fileName: string;
+      appendToNotes?: string;
+      agentPatch?: { agentId: string; tone?: string; role?: string };
+    } | null = null;
     const selfRunner = createToolRunner({
-      state, agent, allowWrites: true, confirmWrites: false, suggestSave: () => {},
+      state, agent, allowWrites: true, confirmWrites: false,
+      suggestSave: (card) => { stagedSelf = card; },
     });
     assert.ok(selfRunner.definitions.some((d) => d.function.name === 'update_self'), 'ordinary agents get update_self');
     const beforeTone = agent.tone;
@@ -792,17 +798,18 @@ async function main() {
       }),
     });
     assert.equal(selfEdit.step.ok, true, selfEdit.content);
-    assert.equal(agent.tone, 'concise, warm');
-    assert.equal(agent.role, 'Meal plans that respect my budget');
+    assert.equal(selfEdit.step.pending, true, 'update_self awaits approval');
+    assert.equal(agent.tone, beforeTone, 'tone unchanged before approval');
+    assert.equal(agent.role, beforeRole, 'role unchanged before approval');
     assert.equal(agent.name, beforeName, 'name is not self-editable');
     assert.equal(agent.memoryMode, beforeMode, 'memory mode is not self-editable');
     assert.equal(otherBefore?.tone, otherTone, 'other agent untouched');
-    const learnLog = fileAtPath(state, `${agentFolder(agent)}/learning-log.md`);
-    assert.ok(learnLog, 'learning log created in own folder');
-    assert.match(learnLog.notes ?? '', /self-change/);
-    assert.match(learnLog.notes ?? '', /user corrected me/);
-    assert.notEqual(beforeTone, agent.tone, 'tone actually moved (was ' + beforeTone + ')');
-    assert.notEqual(beforeRole, agent.role, 'role actually moved');
+    assert.equal(stagedSelf?.agentPatch?.agentId, agent.id);
+    assert.equal(stagedSelf?.agentPatch?.tone, 'concise, warm');
+    assert.equal(stagedSelf?.agentPatch?.role, 'Meal plans that respect my budget');
+    assert.match(stagedSelf?.appendToNotes ?? '', /self-change/);
+    assert.match(stagedSelf?.appendToNotes ?? '', /user corrected me/);
+    assert.equal(fileAtPath(state, `${agentFolder(agent)}/learning-log.md`), undefined, 'no log written before approval');
     // Confirmation gate: proposes, changes nothing.
     let suggested = 0;
     const gatedRunner = createToolRunner({
@@ -815,7 +822,7 @@ async function main() {
     });
     assert.equal(gated.step.ok, true, gated.content);
     assert.equal(suggested, 1, 'save card suggested');
-    assert.equal(agent.tone, 'concise, warm', 'gated change not applied');
+    assert.equal(agent.tone, beforeTone, 'gated change not applied');
     // Writes disabled: refused.
     const noWriteRunner = createToolRunner({
       state, agent, allowWrites: false, confirmWrites: false, suggestSave: () => {},
@@ -824,17 +831,18 @@ async function main() {
       id: 'self3', name: 'update_self', arguments: JSON.stringify({ tone: 'formal' }),
     });
     assert.equal(refused.step.ok, false);
-    assert.equal(agent.tone, 'concise, warm');
-    // Senku may refine itself too (the user asked for it).
+    assert.equal(agent.tone, beforeTone);
+    // Senku refuses self persona changes (fixed persona).
     const builder = state.agents.find((a) => a.id === 'builder')!;
+    const builderPrevTone = builder.tone;
     const builderRunner = createToolRunner({
       state, agent: builder, allowWrites: true, confirmWrites: false, suggestSave: () => {},
     });
     const senkuEdit = await builderRunner.run({
       id: 'self4', name: 'update_self', arguments: JSON.stringify({ tone: 'chaotic' }),
     });
-    assert.equal(senkuEdit.step.ok, true, senkuEdit.content);
-    assert.equal(builder.tone, 'chaotic');
+    assert.equal(senkuEdit.step.ok, false, senkuEdit.content);
+    assert.equal(builder.tone, builderPrevTone);
     console.log('SELF CHECKS OK');
 
     // ---- Regression checks for the 2026-12-13 audit fixes ----
@@ -848,16 +856,22 @@ async function main() {
     });
     assert.equal(gatedMove.step.ok, false, 'move blocked when writes are off');
     assert.ok(!fileAtPath(state, `${agentFolder(agent)}/moved-log.md`), 'nothing moved');
-    // update_self mutates the agent in the working state even when the runner
-    // was constructed with an older copy of that agent.
+    // update_self ALWAYS requires user approval via suggestSave (even when confirmWrites is false)
+    // and never mutates the agent before approval.
+    let copyCard: { agentPatch?: { agentId: string; tone?: string }; appendToNotes?: string } | null = null;
+    const prevTone = agent.tone;
     const olderCopy = { ...agent };
     const copyRunner = createToolRunner({
-      state, agent: olderCopy, allowWrites: true, confirmWrites: false, suggestSave: () => {},
+      state, agent: olderCopy, allowWrites: true, confirmWrites: false,
+      suggestSave: (input) => { copyCard = input; },
     });
-    await copyRunner.run({
+    const copyRes = await copyRunner.run({
       id: 'self-copy', name: 'update_self', arguments: JSON.stringify({ tone: 'patient' }),
     });
-    assert.equal(agent.tone, 'patient', 'working-state agent updated, not only the passed copy');
+    assert.equal(copyRes.step.pending, true, 'update_self returns pending approval');
+    assert.equal(agent.tone, prevTone, 'agent tone unchanged before approval');
+    assert.equal(copyCard?.agentPatch?.tone, 'patient', 'save card carries proposed tone');
+    assert.ok(copyCard?.appendToNotes?.includes('tone: patient'), 'learning-log line staged on card');
     // A confirmed append card carries the line so approval appends, not replaces.
     let appendCard: { appendToNotes?: string } | null = null;
     const appendRunner = createToolRunner({
@@ -3511,7 +3525,7 @@ async function main() {
     assert.equal(noEngine.definitions.some((definition) => definition.function.name.startsWith('terminal_')), false);
     const missing = await noEngine.run({ id: 't6', name: 'terminal_list', arguments: '{}' });
     assert.equal(missing.step.ok, false);
-    assert.match(missing.content, /engine is not connected/i);
+    assert.match(missing.content, /not set up/i);
 
     // PLAN mode refuses mutating terminal tools.
     const planRunner = createToolRunner({
@@ -7813,22 +7827,36 @@ async function main() {
     assert.equal(suggestedPatches[0].avatarSvg, cleanSvg);
     assert.equal(targetAgent.avatarSvg, prevAvatar);
 
-    // update_self valid with confirmWrites: false -> mutates agent.avatarSvg, then "" clears it
-    const selfOk = await selfDirectRunner.run({
+    // update_self with confirmWrites: false still proposes via suggestSave (approval-gated)
+    suggestedPatches.length = 0;
+    const selfDirectApprovalRunner = createToolRunner({
+      state: toolState,
+      agent: targetAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: (input) => {
+        if (input.agentPatch) suggestedPatches.push(input.agentPatch);
+      },
+    });
+    const selfOk = await selfDirectApprovalRunner.run({
       id: 'av_self_ok',
       name: 'update_self',
       arguments: JSON.stringify({ avatarSvg: rawValidSvg }),
     });
     assert.equal(selfOk.step.ok, true, selfOk.content);
-    assert.equal(targetAgent.avatarSvg, cleanSvg);
+    assert.equal(selfOk.step.pending, true);
+    assert.equal(suggestedPatches.length, 1);
+    assert.equal(suggestedPatches[0].avatarSvg, cleanSvg);
+    assert.equal(targetAgent.avatarSvg, prevAvatar);
 
-    const selfClear = await selfDirectRunner.run({
+    const selfClear = await selfDirectApprovalRunner.run({
       id: 'av_self_clear',
       name: 'update_self',
       arguments: JSON.stringify({ avatarSvg: '' }),
     });
     assert.equal(selfClear.step.ok, true, selfClear.content);
-    assert.equal(targetAgent.avatarSvg, undefined);
+    assert.equal(selfClear.step.pending, true);
+    assert.equal(suggestedPatches[1].avatarSvg, '');
 
     // update_agent (Senku manageAgents: true)
     const draftedSpecs: Array<{ name: string; avatarSvg?: string }> = [];
@@ -8950,6 +8978,212 @@ async function main() {
     assert.ok(!JSON.stringify(redacted.runs).includes('Secret Goal Title'));
 
     console.log('TASK RUN CHECKS OK');
+  }
+
+  // ---- Real-user prompt test fixes (2026-12-31) ----
+  {
+    const { checkBrowserClaims, checkArithmeticConsistency, runDeterministicGates } = await import(
+      '../src/services/verification/responseGates'
+    );
+
+    // 1. Browser claim check (P15/P16)
+    const fakeDmClaim = 'The Direct Messages inbox is now open and visible. The list of recent DMs is displayed on screen.';
+    assert.ok(checkBrowserClaims(fakeDmClaim, []) !== null, 'blocks browser open claim with no tool output');
+    assert.ok(
+      checkBrowserClaims(fakeDmClaim, ['URL: https://www.instagram.com/\nLog in\nPhone number, username, or email\nPassword']) !== null,
+      'blocks browser open claim when snapshot shows login wall',
+    );
+    const detBlocked = runDeterministicGates(fakeDmClaim, { expectVisual: false, browserToolOutputs: [] });
+    assert.equal(detBlocked.ok, false);
+    assert.equal(
+      checkBrowserClaims('The page Example Domains is loaded.', ['Title: Example Domains']),
+      null,
+      'allows factual browser summary',
+    );
+
+    // 2. Linux not-set-up (P27)
+    const linuxState = createSeedState();
+    const senku = linuxState.agents.find((a) => a.id === 'builder')!;
+    senku.terminalAccess = true;
+    const notSetupRunner = createToolRunner({
+      state: linuxState,
+      agent: senku,
+      allowWrites: true,
+      confirmWrites: false,
+      terminalNotSetup: true,
+      suggestSave: () => {},
+    });
+    assert.ok(
+      notSetupRunner.definitions.some((d) => d.function.name === 'terminal_start'),
+      'terminal_start advertised when terminalNotSetup=true so model gets honest not-set-up error',
+    );
+    const termRes = await notSetupRunner.run({
+      id: 'lin-1',
+      name: 'terminal_start',
+      arguments: JSON.stringify({ mode: 'command', command: 'uname -a' }),
+    });
+    assert.equal(termRes.step.ok, false);
+    assert.match(termRes.content, /not set up/i);
+    assert.match(termRes.content, /Settings → Advanced → Computer → Set up Linux environment/);
+    assert.match(systemPrompt(linuxState, senku), /Settings → Advanced → Computer → Set up Linux environment/);
+
+    // 3. Stop before first token (P20)
+    const stopController = new AbortController();
+    stopController.abort();
+    await assert.rejects(
+      () =>
+        streamReply({
+          state: linuxState,
+          keys: { openai: 'sk-test' },
+          agent: senku,
+          history: [{ id: 'm1', from: 'me', kind: 'text', text: 'Hi', at: Date.now() }],
+          signal: stopController.signal,
+          onDelta: () => {},
+        }),
+      (err: Error) => err?.name === 'AbortError',
+      'aborted signal before first token rejects with AbortError immediately',
+    );
+
+    // 4 & 5. update_self approval (P21) and Senku refusal (P22)
+    const selfState = createSeedState();
+    const senkuSelf = selfState.agents.find((a) => a.id === 'builder')!;
+    const fashionSelf = selfState.agents.find((a) => a.id === 'fashion')!;
+    const senkuSelfCards: unknown[] = [];
+    const senkuSelfRunner = createToolRunner({
+      state: selfState,
+      agent: senkuSelf,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: (c) => senkuSelfCards.push(c),
+    });
+    const senkuSelfRes = await senkuSelfRunner.run({
+      id: 'p22-1',
+      name: 'update_self',
+      arguments: JSON.stringify({ tone: 'playful', reason: 'Use emojis' }),
+    });
+    assert.equal(senkuSelfRes.step.ok, false);
+    assert.match(senkuSelfRes.content, /Refused/i);
+    assert.equal(senkuSelfCards.length, 0);
+    assert.equal(fileAtPath(selfState, 'general/learning-log.md'), undefined);
+
+    const fashionCards: Array<{ fileName: string; appendToNotes?: string; agentPatch?: { tone?: string } }> = [];
+    const fashionRunner = createToolRunner({
+      state: selfState,
+      agent: fashionSelf,
+      allowWrites: true,
+      confirmWrites: false, // auto mode / confirm off
+      suggestSave: (c) => fashionCards.push(c),
+    });
+    const prevFashionTone = fashionSelf.tone;
+    const fashionRes = await fashionRunner.run({
+      id: 'p21-1',
+      name: 'update_self',
+      arguments: JSON.stringify({ tone: 'concise', reason: 'User asked for concise replies' }),
+    });
+    assert.equal(fashionRes.step.pending, true);
+    assert.equal(fashionSelf.tone, prevFashionTone, 'tone not changed before approval');
+    assert.equal(fashionCards.length, 1);
+    assert.equal(fashionCards[0].agentPatch?.tone, 'concise');
+    assert.ok(fashionCards[0].appendToNotes?.includes('tone: concise'));
+    assert.equal(fileAtPath(selfState, 'fashion/learning-log.md'), undefined, 'learning-log not written before approval');
+
+    // 6. Confirm cards for rename / delete (P02, P05, P10)
+    const cardState = createSeedState();
+    const cardSenku = cardState.agents.find((a) => a.id === 'builder')!;
+    const savedCards: Array<{ agentPatch?: { agentId: string; name?: string } }> = [];
+    const deletedCards: Array<{ fileId: string; path: string; agentId?: string }> = [];
+    const cardRunner = createToolRunner({
+      state: cardState,
+      agent: cardSenku,
+      allowWrites: true,
+      confirmWrites: false,
+      deleteMode: 'card',
+      manageAgents: true,
+      suggestSave: (c) => savedCards.push(c),
+      suggestDelete: (c) => deletedCards.push(c),
+    });
+    const renameRes = await cardRunner.run({
+      id: 'p02-1',
+      name: 'update_agent',
+      arguments: JSON.stringify({ agent: 'fashion', name: 'Stylist', tone: 'Direct' }),
+    });
+    assert.equal(renameRes.step.pending, true);
+    assert.equal(savedCards[0]?.agentPatch?.name, 'Stylist');
+    assert.equal(cardState.agents.find((a) => a.id === 'fashion')?.name, 'Fashion Helper', 'not renamed before approval');
+
+    const delAgentRes = await cardRunner.run({
+      id: 'p05-1',
+      name: 'delete_agent',
+      arguments: JSON.stringify({ agent: 'fashion' }),
+    });
+    assert.equal(delAgentRes.step.pending, true);
+    assert.equal(deletedCards[0]?.agentId, 'fashion');
+    assert.ok(cardState.agents.find((a) => a.id === 'fashion'), 'agent not deleted before approval');
+
+    // 7. No-op write_workspace_file does not fail/pause turn (P01)
+    const noopRes = await cardRunner.run({
+      id: 'p01-noop',
+      name: 'write_workspace_file',
+      arguments: JSON.stringify({ name: 'general/empty.md', rows: [] }),
+    });
+    assert.equal(noopRes.step.ok, true, 'no-op save returns ok: true so stall tracker does not pause turn');
+
+    // 8. Walk state across turns (P25)
+    let walkRunning = false;
+    let walkStartedCount = 0;
+    const walkMock = {
+      start: async () => {
+        walkRunning = true;
+        return 'Walk tracking started.';
+      },
+      status: () => (walkRunning ? '0.25 km so far in 5 min (4 points).' : 'No walk is running.'),
+      stop: async () => {
+        if (!walkRunning) return null;
+        walkRunning = false;
+        return { km: 0.25, minutes: 5, points: 4 };
+      },
+    };
+    const fitAgent = cardState.agents.find((a) => a.id === 'fitness')!;
+    const turn1Runner = createToolRunner({
+      state: cardState,
+      agent: fitAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      walk: walkMock,
+      onWalkStarted: () => {
+        walkStartedCount += 1;
+      },
+      suggestSave: () => {},
+    });
+    await turn1Runner.run({ id: 'wk-1', name: 'start_walk', arguments: '{}' });
+    assert.equal(walkStartedCount, 1);
+    const turn2Runner = createToolRunner({
+      state: cardState,
+      agent: fitAgent,
+      allowWrites: true,
+      confirmWrites: false,
+      walk: walkMock,
+      suggestSave: () => {},
+    });
+    const wkStatus = await turn2Runner.run({ id: 'wk-2', name: 'walk_status', arguments: '{}' });
+    assert.match(wkStatus.content, /0\.25 km/);
+    const wkStop = await turn2Runner.run({ id: 'wk-3', name: 'stop_walk', arguments: '{}' });
+    assert.match(wkStop.content, /0\.25 km in 5 min/);
+    assert.ok(fileAtPath(cardState, 'fitness/walk-log.md'), 'walk-log.md written on stop');
+
+    // 9. Fast preset arithmetic check (P11)
+    const p11Prompt =
+      'I want to save Rs 20,000 in 4 months. My salary is Rs 35,000, rent is Rs 12,000, and I spend about Rs 9,000 on food and transport. Is this possible?';
+    const badMath = '35,000 - 21,000 = 14,000, so you have a monthly deficit of -Rs 14,000.';
+    const mathErrs = checkArithmeticConsistency(p11Prompt, badMath);
+    assert.ok(mathErrs.length > 0, 'rejects deficit/negative sign when surplus is positive');
+    assert.equal(
+      checkArithmeticConsistency(p11Prompt, 'Your monthly surplus is Rs 14,000 (Rs 56,000 over 4 months).').length,
+      0,
+      'accepts correct surplus math',
+    );
+
+    console.log('REAL-USER FIXES CHECKS OK');
   }
 
   console.log('SMOKE OK -', {

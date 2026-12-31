@@ -96,6 +96,7 @@ import {
   evaluateRunStall,
   extendRunBudget,
   formatRunContextBlock,
+  getActiveRunForSession,
   inferRunProfile,
   latestSessionRun,
   recordToolEnd,
@@ -110,6 +111,8 @@ import {
   buildCriteriaPrompt,
   buildEvaluationPrompt,
   buildRepairPrompt,
+  checkArithmeticConsistency,
+  hasBrowserClaim,
   normalizeVisualResponse,
   parseCriteriaResult,
   parseEvaluationResult,
@@ -598,6 +601,8 @@ export default function ChatScreen() {
     setToolSteps([]);
     toolStepsRef.current = [];
     setSending(true);
+    const turnAbortController = new AbortController();
+    abortRef.current = turnAbortController;
     playSound('send');
     haptic('select');
 
@@ -700,7 +705,7 @@ export default function ChatScreen() {
     ) {
       history = await compactSession(history);
     }
-    if (isStale()) {
+    if (isStale() || turnAbortController.signal.aborted) {
       setPlaceholder((message) => {
         message.text = '';
         message.status = 'stopped';
@@ -717,7 +722,7 @@ export default function ChatScreen() {
     let toolExchanges: Message['toolMessages'] = [];
     let reasoningState: { details?: unknown[]; opaque?: string } | undefined;
     let turnSteps: ToolStep[] = [];
-    let turnController: AbortController | null = null;
+    const turnController: AbortController | null = turnAbortController;
     const turnStartedAt = Date.now();
     let whiteboxSnapshot: { promptSnapshot: WhiteboxPromptSnapshot; rounds: WhiteboxRoundRecord[] } | undefined;
     let whiteboxVerification: WhiteboxVerificationRecord | undefined;
@@ -766,9 +771,12 @@ export default function ChatScreen() {
     try {
       if (configured) {
         working = JSON.parse(JSON.stringify(state)) as typeof state;
-        const controller = new AbortController();
-        turnController = controller;
-        abortRef.current = controller;
+        const controller = turnAbortController;
+        if (controller.signal.aborted) {
+          const stopped = new Error('Stopped');
+          stopped.name = 'AbortError';
+          throw stopped;
+        }
         registerActiveRun(activeRun, controller);
         update((draft) => upsertRunInState(draft, activeRun));
         let draftedThisTurn = 0;
@@ -784,13 +792,29 @@ export default function ChatScreen() {
         const runner = createToolRunner({
           state: working,
           agent,
-          // Senku and autoApprove-granted helpers may write and delete in scope without cards.
+          // Senku and autoApprove-granted helpers may write in scope without cards;
+          // destructive deletes always show a confirmation card in chat.
           allowWrites: isAutonomous ? true : state.settings.writes,
           allowExternalWrites: state.settings.writes,
           confirmWrites: isAutonomous ? false : state.settings.confirm || agent.memoryMode === 'ask',
-          deleteMode: isAutonomous && agent.mode !== 'plan' ? 'immediate' : 'card',
+          deleteMode: 'card',
           manageAgents: canManage,
           mcpSecrets,
+          terminalNotSetup: terminalRuntime.engine !== 'ready',
+          onWalkStarted: (walkMsg) => {
+            update((draft) => {
+              const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
+              list.push({
+                id: uid('msg'),
+                from: 'agent',
+                kind: 'card',
+                at: Date.now() + 2,
+                sessionId,
+                card: { type: 'info', label: 'Walk started', text: walkMsg },
+              });
+            });
+            scrollIfFollowing();
+          },
           runControl: {
             onUpdatePlan: (args) => {
               const res = applyUpdatePlan(activeRun, args);
@@ -966,7 +990,7 @@ export default function ChatScreen() {
           suggestDelete: (suggestion) => {
             setRunPending(activeRun, {
               kind: 'approval',
-              toolName: 'delete_workspace_file',
+              toolName: suggestion.agentId ? 'delete_agent' : 'delete_workspace_file',
               description: `Approve deleting ${suggestion.path}`,
             });
             update((draft) => {
@@ -983,6 +1007,9 @@ export default function ChatScreen() {
                   fileId: suggestion.fileId,
                   path: suggestion.path,
                   status: 'suggested',
+                  ...(suggestion.agentId ? { agentId: suggestion.agentId } : {}),
+                  ...(suggestion.agentName ? { agentName: suggestion.agentName } : {}),
+                  ...(suggestion.filesCount !== undefined ? { filesCount: suggestion.filesCount } : {}),
                 },
               });
             });
@@ -1184,17 +1211,17 @@ export default function ChatScreen() {
               });
             });
           },
+          onSlowWait: () => {
+            if (isStale() || streamed.length > 0 || controller.signal.aborted) return;
+            setPlaceholder((message) => {
+              if (!message.text || message.text === 'Planning checks & generating…') {
+                message.text = 'Still waiting for the model…';
+              }
+            });
+          },
           onDelta: (delta) => {
-            if (isStale()) return;
+            if (isStale() || controller.signal.aborted) return;
             streamed += delta;
-            if (preTrigger.verify) {
-              setPlaceholder((message) => {
-                if (message.text !== 'Generating response…') {
-                  message.text = 'Generating response…';
-                }
-              });
-              return;
-            }
             const segs = parseVisualSegments(streamed, { streaming: true });
             let display = '';
             for (const seg of segs) {
@@ -1231,7 +1258,11 @@ export default function ChatScreen() {
         });
 
         let candidateText = (reply || streamed || '').trim();
+        ensureActive();
         const usedTools = Boolean(traceText || (toolExchanges && toolExchanges.length > 0));
+        const browserToolOutputs = (toolExchanges ?? [])
+          .filter((item) => item.name.startsWith('browser_'))
+          .map((item) => item.result);
         const postTrigger = shouldVerifyTurn({
           userText: text,
           draftText: candidateText,
@@ -1239,28 +1270,32 @@ export default function ChatScreen() {
           visualReplies: state.settings.visualReplies,
           alwaysVerify: state.settings.alwaysVerifyResponses,
         });
+        const needsDeterministicCheck =
+          Boolean(candidateText) &&
+          (postTrigger.verify ||
+            hasBrowserClaim(candidateText) ||
+            checkArithmeticConsistency(text, candidateText).length > 0);
         let verificationMeta: Message['verification'] | undefined;
         const { parseVisualSegments } = await import('../visual/uiBlocks');
         const { buildVisualDocument } = await import('../visual/visualDocument');
 
-        if (postTrigger.verify && candidateText && !controller.signal.aborted) {
-          setPlaceholder((message) => {
-            message.text = 'Running verification gates…';
-          });
-          const criteria = await (
-            criteriaPromise ??
-            runVerifierCompletion({
-              state,
-              keys: apiKeys,
-              agent,
-              messages: buildCriteriaPrompt(text, postTrigger.expectVisual),
-              maxTokens: vProfile.criteriaMaxTokens,
-              signal: controller.signal,
-              timeoutMs: vProfile.criteriaTimeoutMs,
-            })
-              .then(parseCriteriaResult)
-              .catch(() => [] as string[])
-          );
+        if (needsDeterministicCheck && candidateText && !controller.signal.aborted) {
+          const criteria = postTrigger.verify
+            ? await (
+                criteriaPromise ??
+                runVerifierCompletion({
+                  state,
+                  keys: apiKeys,
+                  agent,
+                  messages: buildCriteriaPrompt(text, postTrigger.expectVisual),
+                  maxTokens: vProfile.criteriaMaxTokens,
+                  signal: controller.signal,
+                  timeoutMs: vProfile.criteriaTimeoutMs,
+                })
+                  .then(parseCriteriaResult)
+                  .catch(() => [] as string[])
+              )
+            : ([] as string[]);
           ensureActive();
 
           const MAX_REPAIRS = vProfile.maxRepairs;
@@ -1276,12 +1311,6 @@ export default function ChatScreen() {
           for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
             ensureActive();
             if (Date.now() - verifyStarted > vProfile.totalBudgetMs) {
-              verificationMeta = {
-                passed: false,
-                warnings: ['Verification timed out (reply returned unverified).'],
-                criteriaCount: criteria.length,
-                repairAttempts: attempt,
-              };
               if (whiteboxVerification) {
                 whiteboxVerification.finalVerdict = 'error';
                 whiteboxVerification.totalDurationMs = Date.now() - verifyStarted;
@@ -1294,6 +1323,8 @@ export default function ChatScreen() {
             const det = runDeterministicGates(candidateText, {
               expectVisual: postTrigger.expectVisual,
               visualReplies: state.settings.visualReplies,
+              browserToolOutputs,
+              userText: text,
             });
             const allFailures = [...det.failures];
 
@@ -1316,32 +1347,39 @@ export default function ChatScreen() {
 
             let evalTimedOut = false;
             if (allFailures.length === 0 && criteria.length > 0) {
-              const evalRaw = await runVerifierCompletion({
-                state,
-                keys: apiKeys,
-                agent,
-                messages: buildEvaluationPrompt(text, candidateText, criteria, traceText),
-                maxTokens: vProfile.evalMaxTokens,
-                signal: controller.signal,
-                timeoutMs: vProfile.evalTimeoutMs,
-              }).catch((err: Error) => {
+              const runEvalOnce = () =>
+                runVerifierCompletion({
+                  state,
+                  keys: apiKeys,
+                  agent,
+                  messages: buildEvaluationPrompt(text, candidateText, criteria, traceText),
+                  maxTokens: vProfile.evalMaxTokens,
+                  signal: controller.signal,
+                  timeoutMs: vProfile.evalTimeoutMs,
+                });
+              let evalRaw = await runEvalOnce().catch((err: Error) => {
                 if (err?.name === 'AbortError' && controller.signal.aborted) throw err;
                 evalTimedOut = true;
                 return '';
               });
               ensureActive();
+              if (evalTimedOut && !controller.signal.aborted) {
+                evalTimedOut = false;
+                evalRaw = await runEvalOnce().catch((err: Error) => {
+                  if (err?.name === 'AbortError' && controller.signal.aborted) throw err;
+                  evalTimedOut = true;
+                  return '';
+                });
+                ensureActive();
+              }
               if (evalRaw) {
                 const evalRes = parseEvaluationResult(evalRaw);
                 if (!evalRes.passed) {
                   allFailures.push(...evalRes.failed);
                 }
               } else if (evalTimedOut) {
-                verificationMeta = {
-                  passed: false,
-                  warnings: ['Verifier check timed out (reply returned unverified).'],
-                  criteriaCount: criteria.length,
-                  repairAttempts: attempt,
-                };
+                // Verifier timed out after retry: do not pause or add internal
+                // warning text to a valid reply.
                 if (whiteboxVerification) {
                   whiteboxVerification.finalVerdict = 'error';
                   whiteboxVerification.totalDurationMs = Date.now() - verifyStarted;
@@ -1706,7 +1744,7 @@ export default function ChatScreen() {
           item.status = 'stopped';
           item.error = undefined;
         });
-      } else if ((caught as Error)?.name === 'AbortError') {
+      } else if ((caught as Error)?.name === 'AbortError' || turnController?.signal.aborted) {
         whiteboxStatus = 'stopped';
         whiteboxReply = partial;
         // Keep whatever streamed before Stop, but never persist partial HTML
@@ -1976,10 +2014,11 @@ export default function ChatScreen() {
       settleRunPending(draft);
       const target = draft.agents.find((item) => item.id === agentId);
       if (!target) return;
-      // A self-refinement card carries the persona change it proposed.
+      // A self-refinement or rename card carries the agent change it proposed.
       if (suggestion.agentPatch) {
         const patched = draft.agents.find((item) => item.id === suggestion.agentPatch?.agentId);
         if (patched) {
+          if (suggestion.agentPatch.name) patched.name = suggestion.agentPatch.name;
           if (suggestion.agentPatch.tone) patched.tone = suggestion.agentPatch.tone;
           if (suggestion.agentPatch.role) patched.role = suggestion.agentPatch.role;
           if (suggestion.agentPatch.avatarSvg !== undefined) {
@@ -2015,6 +2054,41 @@ export default function ChatScreen() {
   const confirmDeleteCard = (message: Message) => {
     if (message.card?.type !== 'delete') return;
     const card = message.card;
+    if (card.agentId) {
+      const deletingAgentId = card.agentId;
+      const deletingName = card.agentName ?? card.path;
+      const binaryUris: string[] = [];
+      update((draft) => {
+        settleRunPending(draft);
+        const targetAgent = draft.agents.find((item) => item.id === deletingAgentId);
+        if (targetAgent) {
+          const folder = pathFolder(targetAgent.id).toLowerCase();
+          draft.files
+            .filter(
+              (file) =>
+                file.agent === targetAgent.id ||
+                pathTopFolder(filePath(file)).toLowerCase() === folder,
+            )
+            .forEach((file) => {
+              if (file.binary && file.uri) binaryUris.push(file.uri);
+            });
+          deleteAgent(draft, targetAgent.id);
+        }
+        const live = (draft.messages[agentId] ?? []).find((item) => item.id === message.id);
+        if (live?.card?.type === 'delete') live.card.status = 'deleted';
+      });
+      for (const uri of binaryUris) {
+        try {
+          const saved = new FsFile(uri);
+          if (saved.exists) saved.delete();
+        } catch {
+          // Ignore missing/locked local byte cleanup.
+        }
+      }
+      showToast(`Deleted ${deletingName}`);
+      playSound('saved');
+      return;
+    }
     let uri: string | undefined;
     let binary = false;
     let donePath = '';
@@ -2078,6 +2152,8 @@ export default function ChatScreen() {
   const stopTurn = () => {
     autoRetryRef.current = 0;
     retryRef.current = null;
+    const active = getActiveRunForSession(agentId, sessionId ?? 'default');
+    if (active) abortActiveRun(active.run.id);
     abortRef.current?.abort();
     cancelPendingProbes('Stopped.');
   };
@@ -2627,7 +2703,10 @@ export default function ChatScreen() {
                     }}
                   />
                 ) : null}
-                {!mine && message.verification && !message.verification.passed && message.verification.warnings.length > 0 ? (
+                {!mine &&
+                message.verification &&
+                !message.verification.passed &&
+                message.verification.warnings.some((w) => /Arithmetic|Browser|without a supporting browser tool/i.test(w)) ? (
                   <View
                     style={{
                       marginTop: 8,
@@ -2638,14 +2717,11 @@ export default function ChatScreen() {
                       borderColor: 'rgba(245, 158, 11, 0.35)',
                     }}
                   >
-                    <Text style={{ fontSize: 11, fontWeight: '600', color: '#b45309', marginBottom: 2 }}>
-                      Verification warning
+                    <Text style={{ fontSize: 11, lineHeight: 15, color: colors.muted }}>
+                      {message.verification.warnings.find((w) =>
+                        /Arithmetic|Browser|without a supporting browser tool/i.test(w),
+                      )}
                     </Text>
-                    {message.verification.warnings.map((w, wIdx) => (
-                      <Text key={wIdx} style={{ fontSize: 11, lineHeight: 15, color: colors.muted }}>
-                        • {w}
-                      </Text>
-                    ))}
                   </View>
                 ) : null}
                 {!mine && message.status === 'failed' ? (

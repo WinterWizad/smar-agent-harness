@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Pressable, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useTheme, radius, space } from '../theme';
@@ -55,8 +55,14 @@ export function TaskRunCard({ run, onStop, onContinue, onDismiss }: Props) {
       run.status === 'paused_budget' ||
       run.status === 'interrupted' ||
       run.status === 'waiting_approval' ||
-      run.status === 'waiting_user',
+      run.status === 'waiting_user' ||
+      run.plan.length > 0,
   );
+  useEffect(() => {
+    if (run.plan.length > 0 && run.status === 'running') {
+      setExpanded(true);
+    }
+  }, [run.plan.length, run.status]);
 
   const doneCount = run.plan.filter((item) => item.status === 'done' || item.status === 'skipped').length;
   const canContinue =

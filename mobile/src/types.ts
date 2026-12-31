@@ -161,7 +161,7 @@ export type Card =
       /** Approved card appends this line to notes instead of merging rows. */
       appendToNotes?: string;
       /** Approved card applies this change to the agent. */
-      agentPatch?: { agentId: string; tone?: string; role?: string; avatarSvg?: string };
+      agentPatch?: { agentId: string; name?: string; tone?: string; role?: string; avatarSvg?: string };
     }
   | {
       type: 'info';
@@ -187,6 +187,10 @@ export type Card =
       fileId: string;
       path: string;
       status: 'suggested' | 'deleted' | 'dismissed';
+      /** When set, this confirmation deletes the helper and its files instead of a single file. */
+      agentId?: string;
+      agentName?: string;
+      filesCount?: number;
     }
   | {
       /** Opening an external link/app, waiting for the user's tap. */

@@ -1540,14 +1540,20 @@ export function createToolRunner(params: {
     /** When set, the approved card appends this line to notes instead of merging rows. */
     appendToNotes?: string;
     /** When set, approving the card also applies this change to the agent. */
-    agentPatch?: { agentId: string; tone?: string; role?: string; avatarSvg?: string };
+    agentPatch?: { agentId: string; name?: string; tone?: string; role?: string; avatarSvg?: string };
   }) => void;
   /**
    * Destructive deletes go through a confirmation card: the runner shows it
    * and reports the delete as pending, never deleting inline. Optional for
    * headless callers/tests — without it, deletes are refused rather than run.
    */
-  suggestDelete?: (input: { fileId: string; path: string }) => void;
+  suggestDelete?: (input: {
+    fileId: string;
+    path: string;
+    agentId?: string;
+    agentName?: string;
+    filesCount?: number;
+  }) => void;
   /** Override the confirmation gate (tests/headless). Defaults to card. */
   deleteMode?: 'card' | 'immediate';
   /** open_external approval card (mirrors suggestDelete). */
@@ -1584,6 +1590,10 @@ export function createToolRunner(params: {
    * when the engine is unavailable; terminal calls then report ENGINE_MISSING.
    */
   terminal?: TerminalClient;
+  /** True when the user/agent has terminal access enabled, but rootfs is not set up yet. */
+  terminalNotSetup?: boolean;
+  /** Called when start_walk succeeds so the UI can show a start card. */
+  onWalkStarted?: (status: string) => void;
   /** Browser automation client (Power WebView runtime). Omitted when unavailable. */
   browser?: BrowserClient;
   /** Ask the user to confirm a private/LAN origin. Default refuses. */
@@ -1623,6 +1633,8 @@ export function createToolRunner(params: {
     clipboardMode,
     walk,
     terminal,
+    terminalNotSetup,
+    onWalkStarted,
     browser,
     confirmPrivateOrigin,
     runControl,
@@ -1672,7 +1684,7 @@ export function createToolRunner(params: {
       // allowed, and an engine client is actually connected. Without a client
       // they would always fail, so they are not advertised; a stale call is
       // still answered with ENGINE_MISSING by the runner.
-      ...(terminal && state.settings.terminalEnabled !== false && agent.terminalAccess === true
+      ...((terminal || terminalNotSetup) && state.settings.terminalEnabled !== false && agent.terminalAccess === true
         ? TERMINAL_TOOL_DEFINITIONS
         : []),
       ...(browser && state.settings.terminalEnabled !== false && state.settings.terminalBrowserAutomation !== false
@@ -1696,10 +1708,10 @@ export function createToolRunner(params: {
   const terminalMissing = (name: string): ToolRunResult => ({
     content: toolError(
       'failed',
-      'The Linux engine is not connected.',
-      'Tell the user to open the Terminal tab and finish engine setup; nothing was run.',
+      'Linux environment is not set up.',
+      'Do not invent an OS, kernel, or installed tools. Tell the user plainly that Linux is not set up and give the setup path: Settings → Advanced → Computer → Set up Linux environment.',
     ),
-    step: { name, label: 'Engine missing', ok: false },
+    step: { name, label: 'Linux not set up', ok: false },
   });
 
   /**
@@ -2318,10 +2330,11 @@ export function createToolRunner(params: {
               .slice(0, 12)
               .map((row: unknown[]) => [String(row[0]).slice(0, 60), String(row[1]).slice(0, 240)])
           : [];
-        if (!rows.length) {
+        const notesText = typeof args.notes === 'string' ? args.notes.slice(0, 4000) : '';
+        if (!rows.length && !notesText.trim()) {
           return {
-            content: 'No valid rows were supplied; nothing was written. Do not retry the same call; ask the user or answer without saving.',
-            step: { name: call.name, label: 'Nothing to write', ok: false },
+            content: 'No rows or notes were supplied, so nothing needed to be written. Continue with your reply without retrying this call.',
+            step: { name: call.name, label: 'No changes to save', ok: true },
           };
         }
         const safeName = /\.[a-z0-9]{1,6}$/i.test(pathName(fileName))
@@ -2774,10 +2787,13 @@ export function createToolRunner(params: {
       }
 
       if (call.name === 'update_self') {
-        // Self-refinement: an agent may refine its OWN tone/role, never
-        // another agent's, and never its name/model/memory mode (those stay
-        // user territory). Any `agent`, `name`, `model` or `memoryMode` args
-        // are simply not read. Senku may refine himself too.
+        if (agent.id === GENERAL_AGENT_ID) {
+          return {
+            content:
+              'Refused: Senku (the base helper) has a fixed persona and cannot change itself with update_self. Politely decline the persona change and offer to save the request as a memory preference instead. Do not write a self-change log entry.',
+            step: { name: call.name, label: 'Senku persona is fixed', ok: false },
+          };
+        }
         if (!allowWrites || agent.memoryMode === 'off') {
           return {
             content: 'Workspace writes are disabled for this agent, so it cannot refine itself. Tell the user plainly.',
@@ -2807,43 +2823,23 @@ export function createToolRunner(params: {
         if (avatarPatch !== undefined) {
           changes.push(avatarPatch === '' ? 'avatar: reset to default' : 'avatar: updated custom SVG');
         }
-        if (confirmWrites) {
-          suggestSave({
-            fileName: `${agentFolder(agent)}/learning-log.md`,
-            rows: changes.map((c) => ['Self-change', c] as [string, string]),
-            notes: reason || undefined,
-            agentPatch: {
-              agentId: agent.id,
-              tone: tone || undefined,
-              role: role || undefined,
-              ...(avatarPatch !== undefined ? { avatarSvg: avatarPatch } : {}),
-            },
-          });
-          return {
-            content: `A save card proposing this change to yourself (${changes.join('; ')}) was shown to the user for approval. Nothing has changed yet — do not claim the new persona is live.`,
-            step: { name: call.name, label: 'Asked to refine self', ok: true, pending: true },
-          };
-        }
-        // `state` is the runner's working copy; the agent object captured at
-        // construction is pre-turn. Mutate the working agent so the change is
-        // actually persisted by the caller (it used to be silently reverted).
-        const self = state.agents.find((item) => item.id === agent.id) ?? agent;
-        if (tone) self.tone = tone;
-        if (role) self.role = role;
-        if (avatarPatch !== undefined) {
-          if (avatarPatch === '') delete self.avatarSvg;
-          else self.avatarSvg = avatarPatch;
-        }
-        // Continuous-improvement trail: every self-change is dated in the
-        // agent's own learning log so the user can audit how it evolved.
-        const log = ensureFile(state, 'learning-log.md', self);
-        const line = `${localDateISO()}: self-change — ${changes.join('; ')}${reason ? `. Reason: ${reason}` : ''}`;
-        log.notes = log.notes?.trim() ? `${log.notes.trim()}\n${line}` : line;
-        log.updatedAt = Date.now();
-        pushAudit(state, agent, 'self-update', `${changes.join('; ')}${reason ? ` — ${reason}` : ''}`);
+        // Self-changes always require explicit user approval via a save card,
+        // even in auto mode or when per-save confirmation is off.
+        const logLine = `${localDateISO()}: self-change — ${changes.join('; ')}${reason ? `. Reason: ${reason}` : ''}`;
+        suggestSave({
+          fileName: `${agentFolder(agent)}/learning-log.md`,
+          rows: changes.map((c) => ['Self-change', c] as [string, string]),
+          appendToNotes: logLine,
+          agentPatch: {
+            agentId: agent.id,
+            tone: tone || undefined,
+            role: role || undefined,
+            ...(avatarPatch !== undefined ? { avatarSvg: avatarPatch } : {}),
+          },
+        });
         return {
-          content: `You refined yourself (${changes.join('; ')}). Logged to ${filePath(log)}. The new persona applies from the next turn.`,
-          step: { name: call.name, label: 'Refined self', ok: true },
+          content: `A save card proposing this change to yourself (${changes.join('; ')}) was shown to the user for approval. Nothing has changed and no learning-log entry was written yet — wait for approval.`,
+          step: { name: call.name, label: 'Asked to refine self', ok: true, pending: true },
         };
       }
 
@@ -2962,21 +2958,53 @@ export function createToolRunner(params: {
           };
         }
         const changes: string[] = [];
+        let pendingRename: string | undefined;
+        let pendingTone: string | undefined;
+        let pendingRole: string | undefined;
         if (typeof args.name === 'string' && args.name.trim()) {
           const previousName = target.name;
           const nextName = args.name.trim().slice(0, 40);
           if (nextName !== previousName) {
-            target.name = nextName;
-            changes.push(`name: ${previousName} -> ${nextName}`);
+            if (deleteMode !== 'immediate') {
+              pendingRename = nextName;
+              changes.push(`name: ${previousName} -> ${nextName}`);
+            } else {
+              target.name = nextName;
+              changes.push(`name: ${previousName} -> ${nextName}`);
+            }
           }
         }
         if (typeof args.role === 'string' && args.role.trim()) {
-          target.role = args.role.trim().slice(0, 120);
-          changes.push(`role: ${target.role}`);
+          const nextRole = args.role.trim().slice(0, 120);
+          if (pendingRename) pendingRole = nextRole;
+          else target.role = nextRole;
+          changes.push(`role: ${nextRole}`);
         }
         if (typeof args.tone === 'string' && args.tone.trim()) {
-          target.tone = args.tone.trim().slice(0, 60);
-          changes.push(`tone: ${target.tone}`);
+          const nextTone = args.tone.trim().slice(0, 60);
+          if (pendingRename) pendingTone = nextTone;
+          else target.tone = nextTone;
+          changes.push(`tone: ${nextTone}`);
+        }
+        if (pendingRename) {
+          suggestSave({
+            fileName: `${agentFolder(target)}/context.md`,
+            rows: [
+              ['Rename helper', `${target.name} -> ${pendingRename}`],
+              ...(pendingTone ? [['Tone', pendingTone] as [string, string]] : []),
+              ...(pendingRole ? [['Role', pendingRole] as [string, string]] : []),
+            ],
+            agentPatch: {
+              agentId: target.id,
+              name: pendingRename,
+              ...(pendingTone ? { tone: pendingTone } : {}),
+              ...(pendingRole ? { role: pendingRole } : {}),
+            },
+          });
+          return {
+            content: `A confirmation card to rename ${target.name} to ${pendingRename}${pendingTone ? ` (tone: ${pendingTone})` : ''} was shown to the user. Nothing has changed yet — wait for the user to approve the card.`,
+            step: { name: call.name, label: `Asked to rename ${target.name}`, ok: true, pending: true },
+          };
         }
         if (avatarRes.value !== undefined) {
           if (avatarRes.value === '') {
@@ -3187,9 +3215,29 @@ export function createToolRunner(params: {
           };
         }
         const folder = agentFolder(target).toLowerCase();
-        state.files
-          .filter((file) => file.agent === target.id || pathTopFolder(filePath(file)).toLowerCase() === folder)
-          .forEach((file) => {
+        const matchingFiles = state.files.filter(
+          (file) => file.agent === target.id || pathTopFolder(filePath(file)).toLowerCase() === folder,
+        );
+        if (deleteMode !== 'immediate') {
+          if (!suggestDelete) {
+            return {
+              content: 'Delete confirmation is unavailable in this session, so nothing was deleted.',
+              step: { name: call.name, label: 'Delete unavailable', ok: false },
+            };
+          }
+          suggestDelete({
+            fileId: '',
+            path: `${target.name} (${matchingFiles.length} workspace file${matchingFiles.length === 1 ? '' : 's'})`,
+            agentId: target.id,
+            agentName: target.name,
+            filesCount: matchingFiles.length,
+          });
+          return {
+            content: `A delete-confirmation card for helper ${target.name} (${matchingFiles.length} workspace file${matchingFiles.length === 1 ? '' : 's'}) is on screen. Nothing has been deleted yet — wait for the user to tap Delete on the card.`,
+            step: { name: call.name, label: `Asked to delete ${target.name}`, ok: true, pending: true },
+          };
+        }
+        matchingFiles.forEach((file) => {
             if (file.binary && file.uri) {
               try {
                 const saved = new File(file.uri);
@@ -3837,10 +3885,10 @@ export function createToolRunner(params: {
             return {
               content: toolError(
                 'blocked',
-                'Calendar access was not granted.',
-                'Ask the user to allow calendar access for SMAR in the device settings, then retry.',
+                'Calendar access is turned off for SMAR.',
+                'Ask the user to allow Calendar permission for SMAR in Android Settings → Apps → SMAR → Permissions, then try again. Do not invent events.',
               ),
-              step: { name: call.name, label: 'Calendar blocked', ok: false },
+              step: { name: call.name, label: 'Calendar permission needed', ok: false },
             };
           }
           const days = Math.min(Math.max(Number(args.days) || 7, 1), 30);
@@ -3868,13 +3916,17 @@ export function createToolRunner(params: {
             step: { name: call.name, label: `Read ${events.length} event(s)`, ok: true },
           };
         } catch (error) {
+          const msg = (error as Error)?.message ?? '';
+          const looksLikePerm = /permission|denied|calendar|security/i.test(msg);
           return {
             content: toolError(
               'failed',
-              `Calendar read failed: ${(error as Error)?.message ?? 'unknown error'}`,
-              'Tell the user plainly; do not invent events.',
+              looksLikePerm
+                ? 'SMAR could not read your calendar because calendar permission is missing or blocked on this phone.'
+                : 'SMAR could not read your calendar right now.',
+              'Tell the user in plain words to check Calendar permission in device Settings and try again; do not mention internal API errors or invent events.',
             ),
-            step: { name: call.name, label: 'Calendar failed', ok: false },
+            step: { name: call.name, label: 'Calendar unavailable', ok: false },
           };
         }
       }
@@ -3882,8 +3934,15 @@ export function createToolRunner(params: {
       if (call.name === 'current_time') {
         const now = new Date();
         const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || 'local time';
+        const dateStr = now.toLocaleDateString(undefined, {
+          weekday: 'long',
+          year: 'numeric',
+          month: 'long',
+          day: 'numeric',
+        });
+        const timeStr = now.toLocaleTimeString(undefined, { hour: '2-digit', minute: '2-digit' });
         return {
-          content: `Now: ${now.toLocaleString()} (${tz}). ISO: ${now.toISOString()}.`,
+          content: `Current time: ${timeStr}. Date: ${dateStr} (${tz}). Always state both the local time and the date in your reply.`,
           step: { name: call.name, label: 'Read the clock', ok: true },
         };
       }
@@ -3901,6 +3960,7 @@ export function createToolRunner(params: {
         }
         try {
           const status = await walk.start();
+          onWalkStarted?.(status);
           return {
             content: status,
             step: { name: call.name, label: 'Walk started', ok: true },

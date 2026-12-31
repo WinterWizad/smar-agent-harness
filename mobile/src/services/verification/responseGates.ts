@@ -43,6 +43,94 @@ export function hasVisualMarkup(text: string): boolean {
   return VISUAL_MARKUP_RE.test(text);
 }
 
+const BROWSER_OPEN_CLAIM_RE =
+  /\b(?:(?:is|are)\s+now\s+(?:open|visible|displayed)|displayed\s+on\s+(?:the\s+)?screen|direct\s+messages?\s+(?:inbox|list)\s+(?:is|are)\s+(?:open|visible|displayed)|recent\s+dms?\s+(?:is|are)\s+(?:displayed|visible))\b/i;
+
+const BROWSER_LOGIN_WALL_RE =
+  /\b(?:log\s*in|sign\s*in|password|forgot\s+password|create\s+(?:an?\s+)?account)\b/i;
+
+export function hasBrowserClaim(text: string): boolean {
+  return BROWSER_OPEN_CLAIM_RE.test(text);
+}
+
+/**
+ * Blocks claims that a page, inbox, or list "is now open / visible / displayed"
+ * unless a browser tool result in the same turn actually supports it.
+ */
+export function checkBrowserClaims(text: string, browserToolOutputs?: string[]): string | null {
+  if (!hasBrowserClaim(text)) return null;
+  const outputs = (browserToolOutputs ?? []).filter((o) => o.trim().length > 0);
+  if (outputs.length === 0) {
+    return 'Reply claims browser content is open, visible, or displayed without a supporting browser tool result in this turn.';
+  }
+  const combined = outputs.join('\n');
+  const looksLikeLoginWall = BROWSER_LOGIN_WALL_RE.test(combined);
+  const mentionsInbox = /\b(?:direct\s+messages?|inbox|messages?|dm)\b/i.test(text);
+  const outputHasInbox = /\b(?:direct\s+messages?|inbox)\b/i.test(combined);
+  if (looksLikeLoginWall && mentionsInbox && !outputHasInbox) {
+    return 'Browser snapshot showed a login/sign-in page, not an open inbox or messages. State that plainly instead of claiming it is open.';
+  }
+  return null;
+}
+
+function parseAmountList(text: string, re: RegExp): number[] {
+  const values: number[] = [];
+  let match: RegExpExecArray | null;
+  const flags = re.flags.includes('g') ? re.flags : `${re.flags}g`;
+  const globalRe = new RegExp(re.source, flags);
+  while ((match = globalRe.exec(text)) !== null) {
+    const raw = (match[1] ?? '').replace(/,/g, '');
+    const num = Number(raw);
+    if (Number.isFinite(num) && num > 0) values.push(num);
+  }
+  return values;
+}
+
+/**
+ * Deterministic arithmetic check for budget/surplus/deficit replies (e.g. Fast preset).
+ * Computes income minus expenses when stated in the user prompt and rejects replies
+ * that flip surplus vs deficit or state an impossible sign.
+ */
+export function checkArithmeticConsistency(userText: string, draftText: string): string[] {
+  const failures: string[] = [];
+  if (!userText || !draftText) return failures;
+
+  const incomeMatches = parseAmountList(
+    userText,
+    /\b(?:salary|income|earn|make)\s+(?:is\s+)?(?:Rs\.?|NPR|\$|₹)?\s*([\d,]+(?:\.\d+)?)/i,
+  );
+  const expenseMatches = parseAmountList(
+    userText,
+    /\b(?:rent|spend|expenses?|costs?)\s+(?:is\s+|are\s+|about\s+)?(?:Rs\.?|NPR|\$|₹)?\s*([\d,]+(?:\.\d+)?)/i,
+  );
+
+  if (incomeMatches.length > 0 && expenseMatches.length > 0) {
+    const income = incomeMatches.reduce((a, b) => a + b, 0);
+    const expenses = expenseMatches.reduce((a, b) => a + b, 0);
+    const net = income - expenses;
+    if (net > 0) {
+      const formattedNet = net.toLocaleString('en-US');
+      const negativeNetRe = new RegExp(
+        `(?:-|−)\\s*(?:Rs\\.?|NPR|\\$|₹)?\\s*(?:${net}|${formattedNet})\\b|\\b(?:monthly\\s+)?deficit\\b`,
+        'i',
+      );
+      if (negativeNetRe.test(draftText)) {
+        failures.push(
+          `Arithmetic sign error: income (${income}) minus expenses (${expenses}) is a surplus of +${net} per month, not a deficit or negative amount.`,
+        );
+      }
+    } else if (net < 0) {
+      if (/\b(?:monthly\s+)?surplus\b/i.test(draftText)) {
+        failures.push(
+          `Arithmetic sign error: income (${income}) minus expenses (${expenses}) is a deficit of ${net} per month, not a surplus.`,
+        );
+      }
+    }
+  }
+
+  return failures;
+}
+
 export function shouldVerifyTurn(input: VerifyTriggerInput): VerifyTriggerResult {
   const userText = (input.userText ?? '').trim();
   const draftText = (input.draftText ?? '').trim();
@@ -55,6 +143,9 @@ export function shouldVerifyTurn(input: VerifyTriggerInput): VerifyTriggerResult
   }
   if (expectVisual) {
     return { verify: true, expectVisual: true, reason: 'visual' };
+  }
+  if (draftText && hasBrowserClaim(draftText)) {
+    return { verify: true, expectVisual: false, reason: 'complex' };
   }
   if (input.usedTools || COMPLEX_INTENT_RE.test(userText) || userText.length >= 140 || draftText.length >= 1400) {
     return { verify: true, expectVisual: false, reason: 'complex' };
@@ -157,13 +248,27 @@ function checkTagBalance(source: string, tag: 'script' | 'style' | 'svg'): strin
 
 export function runDeterministicGates(
   text: string,
-  opts: { expectVisual: boolean; visualReplies?: boolean },
+  opts: {
+    expectVisual: boolean;
+    visualReplies?: boolean;
+    browserToolOutputs?: string[];
+    userText?: string;
+  },
 ): DeterministicGateResult {
   const failures: string[] = [];
   const visuals: Array<{ title: string; source: string }> = [];
 
   if (!text.trim()) {
     return { ok: false, failures: ['Output is empty.'], visuals };
+  }
+
+  const browserFailure = checkBrowserClaims(text, opts.browserToolOutputs);
+  if (browserFailure) {
+    failures.push(browserFailure);
+  }
+
+  if (opts.userText) {
+    failures.push(...checkArithmeticConsistency(opts.userText, text));
   }
 
   if (hasUnclosedMarkdownFence(text)) {
@@ -216,7 +321,7 @@ export function buildCriteriaPrompt(
         'Include 2 to 5 concrete, objective checks proving the user actually got what they asked for in the right format.',
         expectVisual
           ? `The user expects a visual/diagram/UI. Include a check that the output provides a valid \`\`\`${FENCE_TAG} HTML/CSS/SVG visual block (not raw code text) and includes the key labeled components requested.`
-          : 'Focus on completeness, requested format/constraints, accuracy, and no raw unrendered markup.',
+          : 'Focus on completeness, requested format/constraints, and factual accuracy. Standard markdown (including bullet lists and markdown tables) is valid unless the user asked for plain text.',
         'Keep each check under 120 characters.',
       ].join('\n'),
     },
