@@ -82,6 +82,7 @@ export default function BrowserScreen() {
   const [, setRevision] = useState(0);
   const sync = () => setRevision((value) => value + 1);
   const slotRef = useRef<any>(null);
+  const lastStoreUrlRef = useRef(browserStore.session.url);
   const activeApp = browserStore.activeApp;
 
   const measureSlot = useCallback(() => {
@@ -105,8 +106,13 @@ export default function BrowserScreen() {
   useEffect(() => {
     browserStore.setBrowserScreenVisible(true);
     const unsub = browserStore.subscribe(() => {
-      if (browserStore.session.url) {
-        setAddressDraft((prev) => prev || browserStore.session.url);
+      const nextUrl = browserStore.session.url;
+      if (nextUrl && nextUrl !== lastStoreUrlRef.current) {
+        lastStoreUrlRef.current = nextUrl;
+        setAddressDraft(nextUrl);
+      } else if (!nextUrl && lastStoreUrlRef.current) {
+        lastStoreUrlRef.current = '';
+        setAddressDraft('');
       }
       sync();
     });
@@ -160,6 +166,7 @@ export default function BrowserScreen() {
       fail('The browser runtime is not connected.');
       return;
     }
+    browserStore.clearTakeoverForUserNavigation();
     void run(async () => {
       const result = await client.open(activeApp.url);
       browserStore.applyResult(result, activeApp.url);
@@ -619,7 +626,7 @@ export default function BrowserScreen() {
       )}
 
       {/* Slim control / status strip */}
-      {view.banner || (page && controller.control() === 'agent') || view.error || view.note ? (
+      {(activeApp ? Boolean(view.error) : Boolean(view.banner || (page && controller.control() === 'agent') || view.error || view.note)) ? (
         <View
           style={{
             flexDirection: 'row',

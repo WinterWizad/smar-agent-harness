@@ -490,6 +490,7 @@ class EngineService : Service() {
     supervisor.onCountsChanged = null
     EngineForegroundService.onStopAll = null
     EngineForegroundService.onPump = null
+    runCatching { supervisor.stopAll() }
     packWorker.shutdown()
     rootfsWorker.shutdown()
     supervisor.unsubscribe(eventListener)

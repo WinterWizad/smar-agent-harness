@@ -9248,6 +9248,25 @@ async function main() {
       assert.ok(browserStore.confirmedOrigins.has(`http://127.0.0.1:${woken.port}`));
     }
 
+    // 3b. User interaction (takeOver) inside an app does not block subsequent user-initiated wake/open
+    let resumeFired = 0;
+    browserStore.setResumeHandler(() => {
+      resumeFired += 1;
+    });
+    browserStore.takeOver(true);
+    assert.equal(browserStore.controller.control(), 'user');
+    const reopened = await wakeAndOpenManagedApp({
+      terminal: appClient,
+      appId: 'budget-planner',
+      fallbackName: 'Monthly Budget',
+      browserClient: appBrowser,
+    });
+    assert.equal(reopened.ok, true);
+    assert.equal(browserStore.controller.control(), 'agent');
+    assert.equal(browserStore.pendingHandoff, false);
+    assert.equal(resumeFired, 0, 'user-initiated app open must not fire agent resumeHandler');
+    browserStore.setResumeHandler(null);
+
     // 4. Agent tool runner: permissions, PLAN mode, and present_app card emission
     const appState = createSeedState();
     const builder = appState.agents.find((a) => a.id === 'builder')!;

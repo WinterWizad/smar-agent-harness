@@ -998,6 +998,17 @@ export default function ChatScreen() {
                   });
                 });
                 scrollIfFollowing();
+                if (appCard.autoOpen) {
+                  void wakeAndOpenManagedApp({
+                    terminal: baseTerminal,
+                    appId: appCard.appId,
+                    fallbackName: appCard.name,
+                  }).then((res) => {
+                    if (res.ok) {
+                      navigation.navigate('Browser');
+                    }
+                  });
+                }
               },
               suggestSave: () => {},
             });

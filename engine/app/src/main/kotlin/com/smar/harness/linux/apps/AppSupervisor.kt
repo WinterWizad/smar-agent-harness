@@ -513,7 +513,12 @@ class AppSupervisor(
 
     val diskManifest = readManifestFromDisk(appId)
     val manifest = when {
-      diskManifest != null && overrideCommand.isNullOrEmpty() && overrideName == null && overrideCwd == null && overrideHealthPath == null ->
+      diskManifest != null &&
+        overrideCommand.isNullOrEmpty() &&
+        overrideName == null &&
+        overrideDescription == null &&
+        overrideCwd == null &&
+        overrideHealthPath == null ->
         diskManifest
       diskManifest != null -> diskManifest.copy(
         name = overrideName?.trim()?.takeIf { it.isNotEmpty() } ?: diskManifest.name,
@@ -544,7 +549,14 @@ class AppSupervisor(
       }
     }
 
-    if (diskManifest == null || !overrideCommand.isNullOrEmpty() || overrideName != null) {
+    if (
+      diskManifest == null ||
+      !overrideCommand.isNullOrEmpty() ||
+      overrideName != null ||
+      overrideDescription != null ||
+      overrideCwd != null ||
+      overrideHealthPath != null
+    ) {
       runCatching { writeManifestToDisk(manifest) }
     }
 

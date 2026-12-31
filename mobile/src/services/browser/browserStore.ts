@@ -186,6 +186,19 @@ class BrowserStore {
     }
   }
 
+  /**
+   * Release user-control lock before a user-initiated navigation (such as
+   * launching or reloading a managed local app) without triggering the
+   * agent-browsing resume handler.
+   */
+  clearTakeoverForUserNavigation(): void {
+    if (this.controller.control() === 'user') {
+      this.controller.resumeAgent();
+    }
+    this.pendingHandoff = false;
+    this.notify();
+  }
+
   notifyChanged(): void {
     this.notify();
   }

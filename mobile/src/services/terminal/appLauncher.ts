@@ -59,6 +59,7 @@ export async function wakeAndOpenManagedApp(params: {
   const name = app.name || fallbackName || appId;
 
   browserStore.setActiveApp({ appId, name, url, port });
+  browserStore.clearTakeoverForUserNavigation();
 
   const client = params.browserClient ?? getBrowserRuntime().client;
   if (client) {
