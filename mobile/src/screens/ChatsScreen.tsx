@@ -1,6 +1,7 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
   Animated,
+  Image,
   Platform,
   Pressable,
   ScrollView,
@@ -202,13 +203,11 @@ export default function ChatsScreen() {
         ) : (
           <>
             <View style={styles.wordmark}>
-              {omni ? (
-                <View>
-                  <Core size={18} />
-                </View>
-              ) : (
-                <Ionicons name="scan-outline" size={22} color={colors.text} />
-              )}
+              <Image
+                source={require('../../assets/inapp-logo-hex.jpg')}
+                style={{ width: 28, height: 28, borderRadius: 7 }}
+                resizeMode="cover"
+              />
               <Text style={{ fontSize: 20, fontWeight: '700', letterSpacing: 0.5, color: colors.text }}>
                 SMAR
               </Text>

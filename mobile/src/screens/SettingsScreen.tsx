@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Alert, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
@@ -86,18 +86,11 @@ export default function SettingsScreen() {
 
       <ScrollView contentContainerStyle={{ paddingHorizontal: space.md, paddingBottom: space.xl }}>
         <View style={{ flexDirection: 'row', alignItems: 'center', gap: space.sm, marginTop: space.sm, marginBottom: space.md }}>
-          <View
-            style={{
-              width: 44,
-              height: 44,
-              borderRadius: radius,
-              backgroundColor: colors.text,
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-          >
-            <Ionicons name="scan-outline" size={22} color={colors.canvas} />
-          </View>
+          <Image
+            source={require('../../assets/inapp-logo.jpg')}
+            style={{ width: 44, height: 44, borderRadius: radius }}
+            resizeMode="cover"
+          />
           <View>
             <Text style={{ fontSize: 16, fontWeight: '600', color: colors.text }}>SMAR</Text>
             <Text style={{ fontSize: 12, color: colors.muted }}>Helpers and notes on this phone</Text>
