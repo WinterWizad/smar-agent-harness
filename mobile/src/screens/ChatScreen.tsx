@@ -138,6 +138,7 @@ import { uid } from '../lib/id';
 import { VisualCard } from '../components/VisualCard';
 import { VisualActionValidator } from '../visual/validateAction';
 import { parseVisualSegments } from '../visual/uiBlocks';
+import { parseDeclarativeVisual } from '../visual/declarative';
 import { groupToolSteps, toolGroupLines } from '../lib/toolLog';
 import { plainToolStep, summarizeToolWork } from '../lib/toolCopy';
 import type { AppState, Attachment, Draft, Message, WorkspaceFile } from '../types';
@@ -195,8 +196,9 @@ export default function ChatScreen() {
 
   const [input, setInput] = useState('');
   const [attachments, setAttachments] = useState<Attachment[]>([]);
-  const [expandedVisual, setExpandedVisual] = useState<{ visualId: string; title: string } | null>(null);
+  const [expandedVisual, setExpandedVisual] = useState<{ visualId: string; title: string; version?: number } | null>(null);
   const [visualProbe, setVisualProbe] = useState<VisualProbeRequest | null>(null);
+  const probeQueueRef = useRef<Promise<unknown>>(Promise.resolve());
   // One pending resolver per probe id: overlapping probes never overwrite or
   // clear each other, and every probe is bounded by its own watchdog timer.
   const probeResolversRef = useRef<
@@ -803,6 +805,35 @@ export default function ChatScreen() {
           : undefined;
         const isAutonomous = agent.id === 'builder' || agent.autoApprove === true;
         const canManage = agent.id === 'builder' || agent.canManageAgents === true;
+        const runVisualProbe = (doc: string): Promise<VisualProbeResult> => {
+          const runOne = () => {
+            const id = uid('probe');
+            return new Promise<VisualProbeResult>((resolve) => {
+              // Serialized via probeQueueRef + per-probe watchdog so parallel check_visual
+              // calls never unmount each other's HiddenVisualProbe WebView.
+              const timer = setTimeout(() => {
+                const entry = probeResolversRef.current.get(id);
+                if (!entry) return;
+                probeResolversRef.current.delete(id);
+                setVisualProbe((curr) => (curr?.id === id ? null : curr));
+                entry.resolve({ id, ok: false, errors: ['Visual render check timed out.'] });
+              }, 5000);
+              probeResolversRef.current.set(id, { resolve, timer });
+              setVisualProbe({ id, document: doc });
+            });
+          };
+          const next = probeQueueRef.current.then(runOne, runOne);
+          probeQueueRef.current = next.catch(() => undefined);
+          return next;
+        };
+        const activeThemeVars = {
+          bg: colors.canvas,
+          surface: colors.soft,
+          text: colors.text,
+          muted: colors.muted,
+          accent: colors.accent,
+          line: colors.line,
+        };
         const runner = createToolRunner({
           state: working,
           agent,
@@ -815,6 +846,26 @@ export default function ChatScreen() {
           manageAgents: canManage,
           mcpSecrets,
           terminalNotSetup: terminalRuntime.engine !== 'ready',
+          probeVisual: Platform.OS !== 'web' ? runVisualProbe : undefined,
+          themeVars: activeThemeVars,
+          onVisualUpdated: ({ visualId, title, version }) => {
+            update((draft) => {
+              const list = draft.messages[agentId] ?? [];
+              for (let m = list.length - 1; m >= 0; m -= 1) {
+                for (const part of list[m].parts ?? []) {
+                  if (part.type === 'visual' && part.visualId === visualId) {
+                    part.version = version;
+                    if (title) part.title = title;
+                  }
+                }
+              }
+            });
+            setExpandedVisual((curr) =>
+              curr && curr.visualId === visualId
+                ? { ...curr, version, ...(title ? { title } : {}) }
+                : curr,
+            );
+          },
           onWalkStarted: (walkMsg) => {
             update((draft) => {
               const list = draft.messages[agentId] ?? (draft.messages[agentId] = []);
@@ -1157,23 +1208,6 @@ export default function ChatScreen() {
           },
         });
 
-        const runVisualProbe = (doc: string): Promise<VisualProbeResult> => {
-          const id = uid('probe');
-          return new Promise((resolve) => {
-            // Per-probe resolver map + own watchdog: overlapping probes never
-            // clobber each other and a lost WebView message cannot hang a turn.
-            const timer = setTimeout(() => {
-              const entry = probeResolversRef.current.get(id);
-              if (!entry) return;
-              probeResolversRef.current.delete(id);
-              setVisualProbe((curr) => (curr?.id === id ? null : curr));
-              entry.resolve({ id, ok: false, errors: ['Visual render check timed out.'] });
-            }, 5000);
-            probeResolversRef.current.set(id, { resolve, timer });
-            setVisualProbe({ id, document: doc });
-          });
-        };
-
         const ensureActive = () => {
           if (controller.signal.aborted) {
             const stopped = new Error('Stopped');
@@ -1410,18 +1444,30 @@ export default function ChatScreen() {
             });
             const allFailures = [...det.failures];
 
-            if (det.visuals.length > 0 && Platform.OS !== 'web') {
+            if (det.visuals.length > 0) {
               for (const vis of det.visuals) {
-                const probeDoc = buildVisualDocument({
-                  visualId: uid('probe'),
-                  title: vis.title,
-                  source: vis.source,
-                });
-                const probeRes = await runVisualProbe(probeDoc);
-                ensureActive();
-                if (!probeRes.ok) {
-                  for (const err of probeRes.errors) {
-                    allFailures.push(`Visual "${vis.title}": ${err}`);
+                const declarative = parseDeclarativeVisual(vis.source);
+                if (declarative) continue;
+                if (vis.source.trim().startsWith('{')) {
+                  allFailures.push(`Visual "${vis.title}": Invalid declarative JSON block.`);
+                  continue;
+                }
+                if (Platform.OS !== 'web') {
+                  const probeDoc = buildVisualDocument({
+                    visualId: uid('probe'),
+                    title: vis.title,
+                    source: vis.source,
+                    theme: activeThemeVars,
+                  });
+                  const probeRes = await runVisualProbe(probeDoc);
+                  ensureActive();
+                  if (!probeRes.ok) {
+                    const sampleNote = probeRes.telemetry?.samples?.length
+                      ? ` (${probeRes.telemetry.samples.join('; ')})`
+                      : '';
+                    for (const err of probeRes.errors) {
+                      allFailures.push(`Visual "${vis.title}": ${err}${sampleNote}`);
+                    }
                   }
                 }
               }
@@ -2888,13 +2934,16 @@ export default function ChatScreen() {
                             reason={part.reason}
                             busy={message.status === 'streaming' || sendingRef.current}
                             height={part.height}
+                            version={part.version}
                             visible={
                               (!expandedVisual || expandedVisual.visualId !== part.visualId) &&
                               isVisualVisible(message.id, part.visualId, part.height ?? 240)
                             }
                             onGesture={() => validatorRef.current?.recordGesture()}
                             onAction={handleVisualAction}
-                            onExpand={() => setExpandedVisual({ visualId: part.visualId, title: part.title })}
+                            onExpand={() =>
+                              setExpandedVisual({ visualId: part.visualId, title: part.title, version: part.version })
+                            }
                           />
                         </View>
                       ) : (
@@ -3770,6 +3819,7 @@ export default function ChatScreen() {
               title={expandedVisual.title}
               status="ready"
               height={500}
+              version={expandedVisual.version}
               bypassSlotCap
               busy={sendingRef.current}
               onGesture={() => validatorRef.current?.recordGesture()}

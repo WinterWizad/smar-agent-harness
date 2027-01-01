@@ -10,6 +10,7 @@ export interface VisualPutResult {
 
 export interface VisualStore {
   put(html: string): Promise<VisualPutResult>;
+  update(id: string, html: string): Promise<VisualPutResult>;
   get(id: string): Promise<string | null>;
   delete(ids: string[]): Promise<void>;
   gc(referencedIds: Set<string> | string[]): Promise<void>;
@@ -51,6 +52,27 @@ export function createNativeVisualStore(): VisualStore {
       const targetDir = dir();
       const tmp = new File(targetDir, `${id}.tmp`);
       const file = new File(targetDir, fileName(id));
+      tmp.writeSync(html, { encoding: 'utf8' });
+      tmp.move(file);
+      const sha256 = sha256HexText(html);
+      return { id, bytes, sha256 };
+    },
+    async update(id: string, html: string): Promise<VisualPutResult> {
+      if (!id || !/^[a-zA-Z0-9_-]+$/.test(id)) {
+        throw new Error('not-found');
+      }
+      const targetDir = dir();
+      const file = new File(targetDir, fileName(id));
+      if (!file.exists) {
+        throw new Error('not-found');
+      }
+      const oldBytes = typeof file.size === 'number' ? file.size : 0;
+      const bytes = utf8ByteLength(html);
+      const current = await this.usage();
+      if (current - oldBytes + bytes > VISUAL_QUOTA_BYTES) {
+        throw new Error('quota');
+      }
+      const tmp = new File(targetDir, `${id}.tmp`);
       tmp.writeSync(html, { encoding: 'utf8' });
       tmp.move(file);
       const sha256 = sha256HexText(html);

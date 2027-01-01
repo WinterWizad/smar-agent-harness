@@ -352,6 +352,7 @@ function builderPrompt(state: AppState, agent: Agent): string {
     ...mcpPromptLines(state, agent),
     ...terminalPromptLines(state, agent),
     ...browserPromptLines(state, agent),
+    ...visualPromptLines(state),
     `\nAgents in the app:\n${agents}`,
     `\nFolders in the workspace: general/ (Senku's desk)\n${[...new Set(state.files.map((file) => pathTopFolder(filePath(file))).filter(Boolean))]
       .map((folder) => `${folder}/`)
@@ -402,6 +403,20 @@ function browserPromptLines(state: AppState, agent: Agent): string[] {
     '- Never claim a page element, inbox, DM list, or title is open/visible/displayed unless a browser tool result in this turn shows it.',
     '- If the snapshot shows a login wall, sign-in form, CAPTCHA, or blocked page, or the task requires your user to log in, say so plainly and stop — never invent DMs, messages, or page contents.',
     '- When reporting a page title or heading, use the exact title/heading text from the browser tool result.',
+  ];
+}
+
+function visualPromptLines(state: AppState): string[] {
+  if (state.settings.visualReplies === false) return [];
+  return [
+    '',
+    'Visual replies (REQUIRED for charts, tables, diagrams, calculators, trackers, timelines, or interactive UIs):',
+    '- When the user asks for a chart, graph, table, diagram, flowchart, floor plan, calculator, converter, tracker, timeline, quiz, or interactive UI, ALWAYS reply directly in chat with a fenced ```smar-ui title="Descriptive Title"``` block.',
+    '- NEVER replace a requested visual with ASCII art, external chart image URLs (e.g. QuickChart), invented XML tags (like <smar-ui-bar-chart>), or raw HTML outside a ```smar-ui``` fence.',
+    '- NEVER save a requested visual, calculator, or tracker as a workspace file (.md/.html) unless the user explicitly asks to save a file.',
+    '- Prefer declarative JSON (`{"blocks":[{"type":"metrics"|"list"|"table"|"checklist"|"actions"|"chart"|"timeline"|"matrix"|"progress"|"scorecard"|"diff"|"text",...}]}`) for structured cards, bar charts, timelines, 2x2 matrices, progress bars, scorecards, diffs, tables, checklists, and buttons — they render natively with zero WebView overhead.',
+    '- For custom interactive diagrams/calculators/SVGs, use inline HTML/CSS/SVG (+ optional inline JS, 320-600px responsive fit with SVG viewBox and width="100%", no external URLs/scripts/eval/network), theme CSS vars (--bg, --surface, --text, --muted, --accent, --line), data-smar-send, data-smar-open, window.SMAR.send(), window.SMAR.open(), and window.SMAR.getState()/setState().',
+    '- Iterative editing: when asked to modify, fix, or update an existing chat visual (shown as `(visualId: ...)`), call `read_visual` (or `list_visuals`) and `patch_visual` to edit it in place rather than emitting a duplicate ```smar-ui``` block. Use `check_visual` to verify complex HTML/SVG layout, overflow, SVG text bounds, and contrast.',
   ];
 }
 
@@ -514,16 +529,7 @@ export function systemPrompt(state: AppState, agent: Agent): string {
           ]),
         )}`
       : '',
-    ...(state.settings.visualReplies !== false
-      ? [
-          '',
-          'Visual replies (REQUIRED for charts, tables, diagrams, calculators, trackers, timelines, or interactive UIs):',
-          '- When the user asks for a chart, graph, table, diagram, flowchart, floor plan, calculator, converter, tracker, timeline, quiz, or interactive UI, ALWAYS reply directly in chat with a fenced ```smar-ui title="Descriptive Title"``` block.',
-          '- NEVER replace a requested visual with ASCII art, external chart image URLs (e.g. QuickChart), invented XML tags (like <smar-ui-bar-chart>), or raw HTML outside a ```smar-ui``` fence.',
-          '- NEVER save a requested visual, calculator, or tracker as a workspace file (.md/.html) unless the user explicitly asks to save a file.',
-          '- Prefer declarative JSON (`{"blocks":[{"type":"metrics"|"list"|"table"|"checklist"|"actions"|"text",...}]}`) for structured cards/tables/checklists/buttons. For custom charts/diagrams/calculators, use inline HTML/CSS/SVG (+ optional inline JS, 320-600px responsive fit with SVG viewBox and width="100%", no external URLs/scripts/eval/network), theme CSS vars (--bg, --surface, --text, --muted, --accent, --line), data-smar-send, data-smar-open, window.SMAR.send(), window.SMAR.open(), and window.SMAR.getState()/setState().',
-        ]
-      : []),
+    ...visualPromptLines(state),
     `\n${timeLine()}`,
   ]
     .filter(Boolean)

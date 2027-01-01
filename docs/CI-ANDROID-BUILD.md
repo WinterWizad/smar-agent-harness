@@ -50,3 +50,23 @@ adb install -r C:\Users\prajw\AppData\Local\Temp\opencode\ci-apk\app-release.apk
 The first install over an app signed with the old debug key needs an
 uninstall first (`adb uninstall com.smar.harness`), which deletes the app's
 data. After that, every CI build upgrades in place.
+
+## Fast JS/TS iteration (Expo Dev Client)
+
+Currently `android-apk.yml` always runs `./gradlew assembleRelease`, which
+freezes the TypeScript/JS bundle inside the APK. For fast UI/prompt/service
+iteration without waiting ~16 minutes per edit:
+
+1. **Build a dev-client APK once on CI:** Add an `assembleDebug` build-type
+   option to `.github/workflows/android-apk.yml` (keep `signing=debug` using
+   `signing/debug.keystore` so `adb install -r` upgrades in place without
+   wiping app data). `expo-dev-client` is already in `mobile/package.json`.
+2. **Stream JS edits over USB in ~2 seconds:**
+   ```powershell
+   adb reverse tcp:8081 tcp:8081
+   cd mobile
+   npm run start:dev
+   ```
+3. **When a full CI APK rebuild is still required:** Any change to Kotlin/native
+   code (`engine/`, `mobile/android/`), native packages in `mobile/package.json`,
+   or building the final standalone QA/release APK.

@@ -22,6 +22,7 @@ export interface VisualCardProps {
   reason?: string;
   busy?: boolean;
   height?: number;
+  version?: number;
   visible?: boolean;
   bypassSlotCap?: boolean;
   onAction?: (env: any) => { ok: boolean; reason?: string } | void;
@@ -31,7 +32,7 @@ export interface VisualCardProps {
 
 export function VisualCard(props: VisualCardProps) {
   const { colors } = useTheme();
-  const { visualId, title, status, reason, busy, height: initialHeight, visible = true, bypassSlotCap = false } = props;
+  const { visualId, title, status, reason, busy, height: initialHeight, version = 0, visible = true, bypassSlotCap = false } = props;
   const [allowed, setAllowed] = useState(false);
   const [slotTick, setSlotTick] = useState(0);
   const [revision, setRevision] = useState(0);
@@ -65,6 +66,7 @@ export function VisualCard(props: VisualCardProps) {
   const [ack, setAck] = useState<{ requestId: string; ok: boolean; reason?: string } | null>(null);
 
   useEffect(() => {
+    setFailed(false);
     if (status !== 'ready' || !visualId) {
       setNativeSpec(null);
       setDoc(null);
@@ -114,7 +116,7 @@ export function VisualCard(props: VisualCardProps) {
     return () => {
       cancelled = true;
     };
-  }, [visualId, title, status, colors.canvas, colors.soft, colors.text, colors.muted, colors.accent, colors.line]);
+  }, [visualId, title, status, version, colors.canvas, colors.soft, colors.text, colors.muted, colors.accent, colors.line]);
 
   if (status !== 'ready' || failed || !visualId) {
     return (

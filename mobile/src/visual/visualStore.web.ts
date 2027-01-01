@@ -9,6 +9,7 @@ export interface VisualPutResult {
 
 export interface VisualStore {
   put(html: string): Promise<VisualPutResult>;
+  update(id: string, html: string): Promise<VisualPutResult>;
   get(id: string): Promise<string | null>;
   delete(ids: string[]): Promise<void>;
   gc(referencedIds: Set<string> | string[]): Promise<void>;
@@ -30,6 +31,16 @@ export function createMemoryVisualStore(maxBytes = VISUAL_QUOTA_BYTES): VisualSt
       for (const v of blobs.values()) total += new TextEncoder().encode(v).length;
       if (total + bytes > maxBytes) throw new Error('quota');
       const id = newId();
+      blobs.set(id, html);
+      return { id, bytes, sha256: sha256HexText(html) };
+    },
+    async update(id: string, html: string) {
+      if (!id || !blobs.has(id)) throw new Error('not-found');
+      const oldBytes = new TextEncoder().encode(blobs.get(id) as string).length;
+      const bytes = new TextEncoder().encode(html).length;
+      let total = 0;
+      for (const v of blobs.values()) total += new TextEncoder().encode(v).length;
+      if (total - oldBytes + bytes > maxBytes) throw new Error('quota');
       blobs.set(id, html);
       return { id, bytes, sha256: sha256HexText(html) };
     },
@@ -80,6 +91,23 @@ export function createWebVisualStore(): VisualStore {
       const total = await this.usage();
       if (total + bytes > VISUAL_QUOTA_BYTES) throw new Error('quota');
       const id = newId();
+      await new Promise<void>((resolve, reject) => {
+        const tx = db.transaction(STORE, 'readwrite');
+        tx.objectStore(STORE).put(html, id);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      return { id, bytes, sha256: sha256HexText(html) };
+    },
+    async update(id, html) {
+      if (!id) throw new Error('not-found');
+      const existing = await this.get(id);
+      if (existing === null) throw new Error('not-found');
+      const oldBytes = new TextEncoder().encode(existing).length;
+      const bytes = new TextEncoder().encode(html).length;
+      const db = await openDb();
+      const total = await this.usage();
+      if (total - oldBytes + bytes > VISUAL_QUOTA_BYTES) throw new Error('quota');
       await new Promise<void>((resolve, reject) => {
         const tx = db.transaction(STORE, 'readwrite');
         tx.objectStore(STORE).put(html, id);

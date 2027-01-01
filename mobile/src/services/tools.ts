@@ -9,6 +9,20 @@ import { formatJobTime, jobStatus, parseTimeOfDay } from '../lib/jobs';
 import { readTextWindow } from '../lib/textWindow';
 import { validateAndSanitizeAvatarSvg } from '../lib/avatarSvg';
 import {
+  MAX_TITLE_CHARS,
+  MAX_VISUAL_BYTES,
+} from '../visual/contract';
+import { parseDeclarativeVisual } from '../visual/declarative';
+import {
+  buildVisualDocument,
+  byteSizeOf,
+  lintVisualSource,
+  type ThemeVars,
+} from '../visual/visualDocument';
+import { getVisualState } from '../visual/visualState';
+import type { VisualProbeTelemetry } from '../visual/probeTelemetry';
+import type { VisualStore } from '../visual/visualStore.web';
+import {
   MCP_PRESETS,
   McpClient,
   checkedMcpUrl,
@@ -179,6 +193,8 @@ const MUTATING_TOOLS = new Set([
   'browser_click',
   'browser_type',
   'browser_press',
+  // In-place chat visual editing.
+  'patch_visual',
 ]);
 const MAX_DOWNLOAD_BYTES = 5 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
@@ -989,6 +1005,94 @@ const SCHEDULE_TOOL_DEFINITIONS: ToolDef[] = [
   },
 ];
 
+const VISUAL_TOOL_DEFINITIONS: ToolDef[] = [
+  {
+    type: 'function',
+    function: {
+      name: 'list_visuals',
+      description:
+        'List interactive or declarative visuals previously rendered in this chat (newest first), including their visualId, title, status, and version so you can inspect or patch one in place.',
+      parameters: {
+        type: 'object',
+        properties: {
+          sessionId: { type: 'string', description: 'Optional session id filter; defaults to all sessions in this chat' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'read_visual',
+      description:
+        'Read the source (HTML/CSS/SVG/JS or declarative JSON) and current interactive widget state of an existing chat visual by visualId.',
+      parameters: {
+        type: 'object',
+        properties: {
+          visualId: { type: 'string', description: 'The visualId of the chat visual to inspect' },
+          startLine: { type: 'integer', description: 'Optional 1-based start line' },
+          endLine: { type: 'integer', description: 'Optional 1-based end line' },
+        },
+        required: ['visualId'],
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'check_visual',
+      description:
+        'Validate and run post-render DOM/layout/SVG/contrast checks on an existing visual (by visualId) or draft source before emitting or committing.',
+      parameters: {
+        type: 'object',
+        properties: {
+          visualId: { type: 'string', description: 'Existing visualId to check' },
+          source: { type: 'string', description: 'Draft HTML/CSS/SVG/JS or declarative JSON source to check' },
+          title: { type: 'string', description: 'Optional title for the check document' },
+        },
+        additionalProperties: false,
+      },
+    },
+  },
+  {
+    type: 'function',
+    function: {
+      name: 'patch_visual',
+      description:
+        'Edit an existing chat visual in place by visualId (updates the existing card cleanly instead of creating a duplicate). Prefer targeted search-and-replace edits; runs lint and post-render WebView telemetry checks before committing.',
+      parameters: {
+        type: 'object',
+        properties: {
+          visualId: { type: 'string', description: 'The visualId of the chat visual to update in place' },
+          title: { type: 'string', description: 'Optional new title for the visual card' },
+          edits: {
+            type: 'array',
+            description: 'Ordered search-and-replace patches applied to the existing visual source',
+            items: {
+              type: 'object',
+              properties: {
+                find: { type: 'string', description: 'Exact substring to locate in the current visual source' },
+                replace: { type: 'string', description: 'Replacement text' },
+                replaceAll: { type: 'boolean', description: 'Replace all occurrences instead of the first only' },
+              },
+              required: ['find', 'replace'],
+              additionalProperties: false,
+            },
+          },
+          source: {
+            type: 'string',
+            description: 'Optional full replacement source (use edits for targeted changes when possible)',
+          },
+        },
+        required: ['visualId'],
+        additionalProperties: false,
+      },
+    },
+  },
+];
+
 function clip(value: string, limit = MAX_TOOL_CHARS): string {
   return value.length > limit ? `${value.slice(0, limit)}\n… clipped` : value;
 }
@@ -1746,6 +1850,14 @@ export function createToolRunner(params: {
       blocker?: string;
     }) => { ok: boolean; error?: string; completed: boolean; blocked: boolean; message: string };
   };
+  /** Optional visual store override (defaults to platform visualStore). */
+  visualStore?: Pick<VisualStore, 'get' | 'update'>;
+  /** Optional hidden WebView probe runner for post-render DOM/SVG/contrast telemetry. */
+  probeVisual?: (doc: string) => Promise<{ ok: boolean; errors: string[]; telemetry?: VisualProbeTelemetry }>;
+  /** Called after patch_visual updates a visual in place so the chat card refreshes cleanly. */
+  onVisualUpdated?: (input: { visualId: string; title?: string; version: number }) => void;
+  /** Active theme variables for accurate probe contrast/dark-mode evaluation. */
+  themeVars?: Partial<ThemeVars>;
 }): ToolRunner {
   const {
     state,
@@ -1810,6 +1922,7 @@ export function createToolRunner(params: {
     return [
       ...BASE_TOOL_DEFINITIONS,
       ...SCHEDULE_TOOL_DEFINITIONS,
+      ...(state.settings.visualReplies !== false ? VISUAL_TOOL_DEFINITIONS : []),
       ...(runControl ? RUN_TOOL_DEFINITIONS : []),
       ...(manageAgents ? [...AGENT_TOOL_DEFINITIONS, ...MCP_MANAGE_DEFINITIONS] : []),
       // Terminal tools exist only when the feature is on, the agent is
@@ -4286,6 +4399,348 @@ export function createToolRunner(params: {
         return {
           content: `Walk finished: ${summary.km.toFixed(2)} km in ${summary.minutes} min.${saved}`,
           step: { name: call.name, label: `Walked ${summary.km.toFixed(2)} km`, ok: true },
+        };
+      }
+
+      const resolveVisualStore = async (): Promise<Pick<VisualStore, 'get' | 'update'>> => {
+        if (params.visualStore) return params.visualStore;
+        const isWeb = typeof window !== 'undefined' && typeof (globalThis as any).document !== 'undefined';
+        const mod = isWeb
+          ? await import('../visual/visualStore.web')
+          : await import('../visual/visualStore.native');
+        return (mod as any).visualStore;
+      };
+
+      const findVisualPart = (visualId: string) => {
+        const list = state.messages?.[agent.id] ?? [];
+        for (let m = list.length - 1; m >= 0; m -= 1) {
+          const msg = list[m];
+          for (const part of msg.parts ?? []) {
+            if (part.type === 'visual' && part.visualId === visualId) {
+              return { msg, part };
+            }
+          }
+        }
+        return null;
+      };
+
+      if (call.name === 'list_visuals') {
+        const sessionFilter = typeof args.sessionId === 'string' && args.sessionId.trim() ? args.sessionId.trim() : null;
+        const vstore = await resolveVisualStore();
+        const list = state.messages?.[agent.id] ?? [];
+        const items: Array<Record<string, unknown>> = [];
+        for (let m = list.length - 1; m >= 0; m -= 1) {
+          const msg = list[m];
+          if (sessionFilter && msg.sessionId && msg.sessionId !== sessionFilter) continue;
+          for (const part of msg.parts ?? []) {
+            if (part.type !== 'visual') continue;
+            let kind: 'declarative' | 'html' | 'unknown' = 'unknown';
+            let bytes = 0;
+            if (part.status === 'ready' && part.visualId) {
+              const src = await vstore.get(part.visualId);
+              if (src !== null) {
+                bytes = byteSizeOf(src);
+                kind = parseDeclarativeVisual(src) ? 'declarative' : 'html';
+              }
+            }
+            items.push({
+              visualId: part.visualId,
+              title: part.title,
+              status: part.status,
+              version: part.version ?? 0,
+              kind,
+              bytes,
+              at: msg.at,
+            });
+          }
+        }
+        return {
+          content: JSON.stringify({ count: items.length, visuals: items.slice(0, 30) }, null, 2),
+          step: { name: call.name, label: `Listed ${items.length} visual${items.length === 1 ? '' : 's'}`, ok: true },
+        };
+      }
+
+      if (call.name === 'read_visual') {
+        const visualId = String(args.visualId ?? '').trim();
+        if (!visualId) {
+          return {
+            content: toolError('invalid_arguments', 'visualId is required.', 'Call list_visuals to find the visualId.'),
+            step: { name: call.name, label: 'Missing visualId', ok: false },
+          };
+        }
+        const entry = findVisualPart(visualId);
+        if (!entry) {
+          return {
+            content: toolError('not_found', `Visual "${visualId}" was not found in this chat.`, 'Call list_visuals to see available visuals.'),
+            step: { name: call.name, label: 'Visual not found', ok: false },
+          };
+        }
+        const vstore = await resolveVisualStore();
+        const source = await vstore.get(visualId);
+        if (source === null) {
+          return {
+            content: toolError('not_found', `Visual "${visualId}" has no stored source.`, 'It may have been garbage-collected or expired.'),
+            step: { name: call.name, label: 'Visual source missing', ok: false },
+          };
+        }
+        const lines = source.split('\n');
+        const startLine = Math.min(Math.max(1, lines.length), Math.max(1, Number(args.startLine ?? 1) || 1));
+        const endLine = Math.min(lines.length, Math.max(startLine, Number(args.endLine ?? lines.length) || lines.length));
+        const sliced = lines.slice(startLine - 1, endLine).join('\n');
+        const kind = parseDeclarativeVisual(source) ? 'declarative' : 'html';
+        return {
+          content: JSON.stringify(
+            {
+              visualId,
+              title: entry.part.title,
+              version: entry.part.version ?? 0,
+              kind,
+              bytes: byteSizeOf(source),
+              totalLines: lines.length,
+              startLine,
+              endLine,
+              state: getVisualState(visualId) ?? {},
+              source: sliced,
+            },
+            null,
+            2,
+          ),
+          step: { name: call.name, label: `Read visual ${entry.part.title}`, ok: true },
+        };
+      }
+
+      if (call.name === 'check_visual') {
+        const visualId = typeof args.visualId === 'string' ? args.visualId.trim() : '';
+        let source = typeof args.source === 'string' ? args.source : '';
+        let title = typeof args.title === 'string' && args.title.trim() ? args.title.trim().slice(0, MAX_TITLE_CHARS) : 'Visual';
+        if (!source && visualId) {
+          const entry = findVisualPart(visualId);
+          if (!entry) {
+            return {
+              content: toolError('not_found', `Visual "${visualId}" was not found in this chat.`, 'Call list_visuals or pass source directly.'),
+              step: { name: call.name, label: 'Visual not found', ok: false },
+            };
+          }
+          title = entry.part.title || title;
+          const vstore = await resolveVisualStore();
+          source = (await vstore.get(visualId)) ?? '';
+        }
+        if (!source.trim()) {
+          return {
+            content: toolError('invalid_arguments', 'Provide either visualId or non-empty source.', 'Pass visualId from list_visuals or draft source.'),
+            step: { name: call.name, label: 'Empty visual source', ok: false },
+          };
+        }
+        const bytes = byteSizeOf(source);
+        const oversize = bytes > MAX_VISUAL_BYTES;
+        const declarative = parseDeclarativeVisual(source);
+        const looksJson = source.trim().startsWith('{');
+        if (declarative) {
+          return {
+            content: JSON.stringify({
+              ok: !oversize,
+              kind: 'declarative',
+              bytes,
+              oversize,
+              blockCount: declarative.blocks.length,
+              errors: oversize ? [`Exceeds ${MAX_VISUAL_BYTES} byte limit (${bytes} bytes).`] : [],
+            }, null, 2),
+            step: { name: call.name, label: oversize ? 'Visual oversize' : 'Declarative visual valid', ok: !oversize },
+          };
+        }
+        if (looksJson) {
+          return {
+            content: JSON.stringify({
+              ok: false,
+              kind: 'declarative-invalid',
+              bytes,
+              oversize,
+              errors: ['Source starts with "{" but is not valid declarative smar-ui JSON.'],
+            }, null, 2),
+            step: { name: call.name, label: 'Invalid declarative JSON', ok: false },
+          };
+        }
+        const lint = lintVisualSource(source);
+        const errors: string[] = [];
+        if (oversize) errors.push(`Exceeds ${MAX_VISUAL_BYTES} byte limit (${bytes} bytes).`);
+        if (!lint.ok) errors.push(`Lint issues: ${lint.issues.join(', ')}`);
+        let telemetry: VisualProbeTelemetry | undefined;
+        if (errors.length === 0 && params.probeVisual) {
+          const doc = buildVisualDocument({
+            visualId: visualId || `check-${Date.now()}`,
+            title,
+            source,
+            initialState: visualId ? getVisualState(visualId) : undefined,
+            theme: params.themeVars,
+          });
+          const probeRes = await params.probeVisual(doc);
+          telemetry = probeRes.telemetry;
+          if (!probeRes.ok) errors.push(...probeRes.errors);
+        }
+        return {
+          content: JSON.stringify({
+            ok: errors.length === 0,
+            kind: 'html',
+            bytes,
+            lintIssues: lint.issues,
+            errors,
+            ...(telemetry ? { telemetry } : {}),
+          }, null, 2),
+          step: { name: call.name, label: errors.length === 0 ? 'Visual check passed' : 'Visual check failed', ok: errors.length === 0 },
+        };
+      }
+
+      if (call.name === 'patch_visual') {
+        if (state.settings.visualReplies === false) {
+          return {
+            content: toolError('blocked', 'Visual replies are disabled in settings.', 'Ask the user to enable Visual replies in Settings.'),
+            step: { name: call.name, label: 'Visuals disabled', ok: false },
+          };
+        }
+        const visualId = String(args.visualId ?? '').trim();
+        if (!visualId) {
+          return {
+            content: toolError('invalid_arguments', 'visualId is required.', 'Call list_visuals to find the visualId.'),
+            step: { name: call.name, label: 'Missing visualId', ok: false },
+          };
+        }
+        const entry = findVisualPart(visualId);
+        if (!entry) {
+          return {
+            content: toolError('not_found', `Visual "${visualId}" was not found in this chat.`, 'Call list_visuals to see editable visuals.'),
+            step: { name: call.name, label: 'Visual not found', ok: false },
+          };
+        }
+        const vstore = await resolveVisualStore();
+        const currentSource = await vstore.get(visualId);
+        if (currentSource === null) {
+          return {
+            content: toolError('not_found', `Visual "${visualId}" has no stored source.`, 'Emit a new ```smar-ui``` block instead.'),
+            step: { name: call.name, label: 'Visual source missing', ok: false },
+          };
+        }
+
+        let nextSource = currentSource;
+        const edits = Array.isArray(args.edits) ? args.edits : null;
+        if (edits && edits.length > 0) {
+          for (let idx = 0; idx < edits.length; idx += 1) {
+            const ed = edits[idx];
+            if (!ed || typeof ed.find !== 'string' || typeof ed.replace !== 'string' || !ed.find) {
+              return {
+                content: toolError('invalid_arguments', `Edit #${idx + 1} must have non-empty string "find" and string "replace".`, 'Call read_visual and retry with exact text.'),
+                step: { name: call.name, label: 'Invalid patch edit', ok: false },
+              };
+            }
+            if (!nextSource.includes(ed.find)) {
+              return {
+                content: toolError(
+                  'failed',
+                  `Edit #${idx + 1} could not find exact text ${JSON.stringify(ed.find.slice(0, 80))} in visual "${visualId}".`,
+                  'Call read_visual to inspect the exact current source and retry.',
+                ),
+                step: { name: call.name, label: 'Patch target not found', ok: false },
+              };
+            }
+            nextSource = ed.replaceAll
+              ? nextSource.split(ed.find).join(ed.replace)
+              : nextSource.replace(ed.find, ed.replace);
+          }
+        } else if (typeof args.source === 'string') {
+          nextSource = args.source;
+        } else if (typeof args.title !== 'string' || !args.title.trim()) {
+          return {
+            content: toolError('invalid_arguments', 'Provide edits, source, or title to update the visual.', 'Pass edits: [{find, replace}] or source.'),
+            step: { name: call.name, label: 'No visual changes given', ok: false },
+          };
+        }
+
+        if (!nextSource.trim()) {
+          return {
+            content: toolError('invalid_arguments', 'Patched visual source cannot be empty.', 'Provide valid HTML/SVG or declarative JSON.'),
+            step: { name: call.name, label: 'Empty visual source', ok: false },
+          };
+        }
+        const bytes = byteSizeOf(nextSource);
+        if (bytes > MAX_VISUAL_BYTES) {
+          return {
+            content: toolError('failed', `Patched visual exceeds ${MAX_VISUAL_BYTES} bytes (${bytes} bytes).`, 'Trim unnecessary markup or use declarative JSON.'),
+            step: { name: call.name, label: 'Visual oversize', ok: false },
+          };
+        }
+
+        const nextTitle =
+          typeof args.title === 'string' && args.title.trim()
+            ? args.title.trim().slice(0, MAX_TITLE_CHARS)
+            : entry.part.title;
+
+        const looksJson = nextSource.trim().startsWith('{');
+        const declarative = parseDeclarativeVisual(nextSource);
+        if (looksJson && !declarative) {
+          return {
+            content: toolError('invalid_arguments', 'Patched declarative JSON is invalid or has no supported blocks.', 'Fix JSON syntax or block fields and retry.'),
+            step: { name: call.name, label: 'Invalid declarative JSON', ok: false },
+          };
+        }
+
+        let telemetry: VisualProbeTelemetry | undefined;
+        if (!declarative) {
+          const lint = lintVisualSource(nextSource);
+          if (!lint.ok) {
+            return {
+              content: toolError('failed', `Patched visual failed pre-render lint: ${lint.issues.join(', ')}.`, 'Fix the lint issues with patch_visual.'),
+              step: { name: call.name, label: 'Visual lint failed', ok: false },
+            };
+          }
+          if (params.probeVisual) {
+            const doc = buildVisualDocument({
+              visualId,
+              title: nextTitle,
+              source: nextSource,
+              initialState: getVisualState(visualId),
+              theme: params.themeVars,
+            });
+            const probeRes = await params.probeVisual(doc);
+            telemetry = probeRes.telemetry;
+            if (!probeRes.ok) {
+              const sampleNote = probeRes.telemetry?.samples?.length
+                ? ` Details: ${probeRes.telemetry.samples.join('; ')}`
+                : '';
+              return {
+                content: toolError(
+                  'failed',
+                  `Post-render check failed (not committed): ${probeRes.errors.join('; ')}.${sampleNote}`,
+                  'Call patch_visual again to fix only the reported layout/SVG/contrast/JS issues.',
+                ),
+                step: { name: call.name, label: 'Visual render check failed', ok: false },
+              };
+            }
+          }
+        }
+
+        const put = await vstore.update(visualId, nextSource);
+        const nextVersion = (entry.part.version ?? 0) + 1;
+        entry.part.status = 'ready';
+        delete entry.part.reason;
+        entry.part.version = nextVersion;
+        if (typeof args.title === 'string' && args.title.trim()) {
+          entry.part.title = nextTitle;
+        }
+        params.onVisualUpdated?.({ visualId, title: nextTitle, version: nextVersion });
+        return {
+          content: JSON.stringify(
+            {
+              ok: true,
+              visualId,
+              title: nextTitle,
+              version: nextVersion,
+              bytes: put.bytes,
+              kind: declarative ? 'declarative' : 'html',
+              ...(telemetry ? { telemetry } : {}),
+            },
+            null,
+            2,
+          ),
+          step: { name: call.name, label: `Patched visual ${nextTitle}`, ok: true },
         };
       }
 

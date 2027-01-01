@@ -219,7 +219,7 @@ export type Card =
 
 export type MessagePart =
   | { type: 'text'; text: string }
-  | { type: 'visual'; visualId: string; title: string; height?: number;
+  | { type: 'visual'; visualId: string; title: string; height?: number; version?: number;
       status: 'ready' | 'unavailable'; reason?: 'incomplete' | 'oversize' | 'quota' | 'expired' | 'malformed' | 'limit' };
 
 export interface Message {

@@ -9425,6 +9425,367 @@ async function main() {
     console.log('VISUAL-AND-ABORT REGRESSION CHECKS OK');
   }
 
+  // ---- ITERATIVE VISUALS, TELEMETRY & UPGRADED UI-BLOCKS CHECKS ----
+  {
+    const { projectForModel } = await import('../src/visual/parts');
+    const { createMemoryVisualStore } = await import('../src/visual/visualStore.web');
+    const { parseDeclarativeVisual } = await import('../src/visual/declarative');
+    const { evaluateProbeReport } = await import('../src/visual/probeTelemetry');
+    const { clearVisualState, setVisualState } = await import('../src/visual/visualState');
+    const { createToolRunner } = await import('../src/services/tools');
+    const { createSeedState } = await import('../src/data/seed');
+    const { systemPrompt } = await import('../src/services/llm');
+
+    // 1. projectForModel includes visualId while keeping [Visual shown: Title]
+    const visMsg: any = {
+      id: 'm-vis',
+      from: 'agent',
+      kind: 'text',
+      at: 100,
+      parts: [
+        { type: 'text', text: 'Here is your chart.' },
+        { type: 'visual', visualId: 'vis-abc', title: 'Monthly Spend', status: 'ready' },
+        { type: 'visual', visualId: '', title: 'Broken', status: 'unavailable', reason: 'malformed' },
+      ],
+    };
+    const projected = projectForModel(visMsg);
+    assert.ok(projected.includes('[Visual shown: Monthly Spend]'));
+    assert.ok(projected.includes('(visualId: vis-abc)'));
+    assert.ok(projected.includes('[Visual unavailable: Broken]'));
+
+    // 2. visualStore.update in-place + quota delta + not-found
+    const vstore = createMemoryVisualStore(120);
+    const put1 = await vstore.put('<div>1234567890</div>');
+    const upd1 = await vstore.update(put1.id, '<div>updated-ok</div>');
+    assert.equal(upd1.id, put1.id);
+    assert.equal(await vstore.get(put1.id), '<div>updated-ok</div>');
+    await assert.rejects(() => vstore.update('vis-missing', '<div>x</div>'), /not-found/);
+    await assert.rejects(() => vstore.update(put1.id, 'x'.repeat(200)), /quota/);
+
+    // 3. New declarative primitives: chart, timeline, matrix, progress, scorecard, diff
+    const richDec = parseDeclarativeVisual(
+      JSON.stringify({
+        title: 'Sprint Review',
+        blocks: [
+          {
+            type: 'chart',
+            variant: 'bar',
+            unit: 'pts',
+            items: [
+              { label: 'API', value: 12, color: '#2563eb' },
+              { label: 'UI', value: 8 },
+            ],
+          },
+          {
+            type: 'timeline',
+            items: [
+              { title: 'Design', time: 'Mon', status: 'done' },
+              { title: 'Build', time: 'Wed', status: 'active', detail: 'In progress' },
+            ],
+          },
+          {
+            type: 'matrix',
+            xLabel: 'Effort',
+            yLabel: 'Impact',
+            quadrants: [
+              { title: 'Quick Wins', items: ['Fix contrast'], tone: 'good' },
+              { title: 'Big Bets', items: ['New engine'], tone: 'accent' },
+            ],
+          },
+          {
+            type: 'progress',
+            items: [{ label: 'Coverage', value: 85, max: 100, tone: 'good' }],
+          },
+          {
+            type: 'scorecard',
+            score: '92',
+            maxScore: '100',
+            grade: 'A',
+            summary: 'All gates green',
+            tone: 'good',
+            breakdown: [{ label: 'Tests', value: '100%' }],
+          },
+          {
+            type: 'diff',
+            title: 'Patch',
+            lines: ['-old', '+new', ' ctx'],
+          },
+        ],
+      }),
+    );
+    assert.ok(richDec);
+    assert.equal(richDec.blocks.length, 6);
+    assert.equal(richDec.blocks[0]?.type, 'chart');
+    assert.equal(richDec.blocks[1]?.type, 'timeline');
+    assert.equal(richDec.blocks[2]?.type, 'matrix');
+    assert.equal(richDec.blocks[3]?.type, 'progress');
+    assert.equal(richDec.blocks[4]?.type, 'scorecard');
+    assert.equal(richDec.blocks[5]?.type, 'diff');
+    assert.equal(parseDeclarativeVisual(JSON.stringify({ blocks: [{ type: 'chart', items: [] }] })), null);
+
+    // 4. Post-render probe telemetry evaluator
+    const cleanProbe = evaluateProbeReport({
+      errors: [],
+      scrollHeight: 220,
+      scrollWidth: 360,
+      clientWidth: 360,
+      clippedElements: 0,
+      hasContent: true,
+      svgTextOverlaps: 0,
+      svgClippedTexts: 0,
+      lowContrastCount: 0,
+      samples: [],
+    });
+    assert.equal(cleanProbe.ok, true);
+    assert.equal(cleanProbe.errors.length, 0);
+
+    const badProbe = evaluateProbeReport({
+      errors: ['ReferenceError: x is not defined'],
+      scrollHeight: 0,
+      scrollWidth: 500,
+      clientWidth: 360,
+      clippedElements: 2,
+      hasContent: false,
+      svgTextOverlaps: 1,
+      svgClippedTexts: 2,
+      lowContrastCount: 3,
+      samples: ['SVG text overlap: "Q1" & "Q2"'],
+    });
+    assert.equal(badProbe.ok, false);
+    assert.ok(badProbe.errors.some((e) => /ReferenceError/.test(e)));
+    assert.ok(badProbe.errors.some((e) => /blank/i.test(e)));
+    assert.ok(badProbe.errors.some((e) => /overflows/i.test(e)));
+    assert.ok(badProbe.errors.some((e) => /SVG text label overlap/i.test(e)));
+    assert.ok(badProbe.errors.some((e) => /clipped outside SVG/i.test(e)));
+    assert.ok(badProbe.errors.some((e) => /low-contrast/i.test(e)));
+
+    // 5. Iterative visual tools: list_visuals, read_visual, check_visual, patch_visual
+    const toolStore = createMemoryVisualStore();
+    const initialHtml = '<svg viewBox="0 0 320 120"><rect width="320" height="120" fill="#ffffff"/><text x="10" y="20">Old Label</text></svg>';
+    const visPut = await toolStore.put(initialHtml);
+    clearVisualState();
+    setVisualState(visPut.id, { selectedTab: 'overview' });
+
+    const seed = createSeedState();
+    const agent = seed.agents[0];
+    seed.messages[agent.id] = [
+      {
+        id: 'm1',
+        from: 'agent',
+        kind: 'text',
+        at: 1000,
+        sessionId: seed.activeSessions[agent.id],
+        parts: [{ type: 'visual', visualId: visPut.id, title: 'Revenue Chart', status: 'ready' }],
+      },
+    ];
+
+    const updatedEvents: Array<{ visualId: string; title?: string; version: number }> = [];
+    const runner = createToolRunner({
+      state: seed,
+      agent,
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      visualStore: toolStore,
+      onVisualUpdated: (ev) => updatedEvents.push(ev),
+      probeVisual: async (doc) => {
+        if (doc.includes('OVERLAP_TRIGGER')) {
+          return {
+            ok: false,
+            errors: ['1 SVG text label overlap(s) detected.'],
+            telemetry: {
+              scrollHeight: 140,
+              scrollWidth: 360,
+              clientWidth: 360,
+              overflowPx: 0,
+              clippedElements: 0,
+              hasContent: true,
+              jsErrors: [],
+              svgTextOverlaps: 1,
+              svgClippedTexts: 0,
+              lowContrastCount: 0,
+              samples: ['SVG text overlap: "A" & "B"'],
+            },
+          };
+        }
+        return {
+          ok: true,
+          errors: [],
+          telemetry: {
+            scrollHeight: 140,
+            scrollWidth: 360,
+            clientWidth: 360,
+            overflowPx: 0,
+            clippedElements: 0,
+            hasContent: true,
+            jsErrors: [],
+            svgTextOverlaps: 0,
+            svgClippedTexts: 0,
+            lowContrastCount: 0,
+            samples: [],
+          },
+        };
+      },
+    });
+
+    const listed = await runner.run({ id: 'c1', name: 'list_visuals', arguments: '{}' });
+    assert.equal(listed.step.ok, true);
+    const listedJson = JSON.parse(listed.content);
+    assert.equal(listedJson.count, 1);
+    assert.equal(listedJson.visuals[0].visualId, visPut.id);
+    assert.equal(listedJson.visuals[0].kind, 'html');
+
+    const readRes = await runner.run({
+      id: 'c2',
+      name: 'read_visual',
+      arguments: JSON.stringify({ visualId: visPut.id }),
+    });
+    assert.equal(readRes.step.ok, true);
+    const readJson = JSON.parse(readRes.content);
+    assert.equal(readJson.source, initialHtml);
+    assert.deepEqual(readJson.state, { selectedTab: 'overview' });
+
+    // Probe failure on patch_visual must NOT commit broken HTML
+    const badPatch = await runner.run({
+      id: 'c3',
+      name: 'patch_visual',
+      arguments: JSON.stringify({
+        visualId: visPut.id,
+        edits: [{ find: 'Old Label', replace: 'OVERLAP_TRIGGER' }],
+      }),
+    });
+    assert.equal(badPatch.step.ok, false);
+    assert.match(badPatch.content, /Post-render check failed/);
+    assert.equal(await toolStore.get(visPut.id), initialHtml);
+    assert.equal(updatedEvents.length, 0);
+
+    // Missing find target must NOT mutate
+    const missPatch = await runner.run({
+      id: 'c4',
+      name: 'patch_visual',
+      arguments: JSON.stringify({
+        visualId: visPut.id,
+        edits: [{ find: 'NON_EXISTENT_TEXT', replace: 'X' }],
+      }),
+    });
+    assert.equal(missPatch.step.ok, false);
+    assert.match(missPatch.content, /could not find exact text/);
+
+    // Valid targeted patch commits in place and bumps version + notifies UI
+    const goodPatch = await runner.run({
+      id: 'c5',
+      name: 'patch_visual',
+      arguments: JSON.stringify({
+        visualId: visPut.id,
+        title: 'Revenue Chart v2',
+        edits: [{ find: 'Old Label', replace: 'New Label' }],
+      }),
+    });
+    assert.equal(goodPatch.step.ok, true);
+    const goodJson = JSON.parse(goodPatch.content);
+    assert.equal(goodJson.version, 1);
+    assert.equal(goodJson.title, 'Revenue Chart v2');
+    assert.ok((await toolStore.get(visPut.id))?.includes('New Label'));
+    assert.equal(updatedEvents.length, 1);
+    assert.deepEqual(updatedEvents[0], { visualId: visPut.id, title: 'Revenue Chart v2', version: 1 });
+
+    // check_visual catches lint issues on draft source
+    const badCheck = await runner.run({
+      id: 'c6',
+      name: 'check_visual',
+      arguments: JSON.stringify({ source: '<script src="https://evil.example/a.js"></script>' }),
+    });
+    const badCheckJson = JSON.parse(badCheck.content);
+    assert.equal(badCheckJson.ok, false);
+    assert.ok(badCheckJson.errors.some((e: string) => /external-script/.test(e)));
+
+    // PLAN mode allows read_visual/check_visual but blocks patch_visual
+    const planRunner = createToolRunner({
+      state: seed,
+      agent: { ...agent, mode: 'plan' },
+      allowWrites: true,
+      confirmWrites: false,
+      suggestSave: () => {},
+      visualStore: toolStore,
+    });
+    const planRead = await planRunner.run({
+      id: 'c7',
+      name: 'read_visual',
+      arguments: JSON.stringify({ visualId: visPut.id }),
+    });
+    assert.equal(planRead.step.ok, true);
+    const planPatch = await planRunner.run({
+      id: 'c8',
+      name: 'patch_visual',
+      arguments: JSON.stringify({ visualId: visPut.id, edits: [{ find: 'New Label', replace: 'X' }] }),
+    });
+    assert.equal(planPatch.step.ok, false);
+    assert.match(planPatch.content, /PLAN mode/);
+
+    // 6. systemPrompt & builderPrompt document iterative visual tools and new declarative blocks
+    const promptText = systemPrompt(seed, agent);
+    assert.match(promptText, /patch_visual/);
+    assert.match(promptText, /scorecard/);
+    assert.match(promptText, /timeline/);
+    const builderAgent = seed.agents.find((a) => a.id === 'builder') ?? agent;
+    const builderPromptText = systemPrompt(seed, builderAgent);
+    assert.match(builderPromptText, /patch_visual/);
+    assert.match(builderPromptText, /check_visual/);
+
+    // 7. PROBE_SCRIPT is syntactically valid JS, replaceAll works, and unavailable->ready repair works
+    const { PROBE_SCRIPT } = await import('../src/visual/probeTelemetry');
+    assert.doesNotThrow(() => new Function(PROBE_SCRIPT));
+
+    const repairPut = await toolStore.put('<div>broken-tag broken-tag</div>');
+    seed.messages[agent.id].push({
+      id: 'm-unavail',
+      from: 'agent',
+      kind: 'text',
+      at: 2000,
+      sessionId: seed.activeSessions[agent.id],
+      parts: [{ type: 'visual', visualId: repairPut.id, title: 'Repaired Card', status: 'unavailable', reason: 'stale' }],
+    });
+    const repaired = await runner.run({
+      id: 'c9',
+      name: 'patch_visual',
+      arguments: JSON.stringify({
+        visualId: repairPut.id,
+        edits: [{ find: 'broken-tag', replace: 'fixed-tag', replaceAll: true }],
+      }),
+    });
+    assert.equal(repaired.step.ok, true);
+    assert.equal(await toolStore.get(repairPut.id), '<div>fixed-tag fixed-tag</div>');
+    const repairedPart = seed.messages[agent.id][1].parts?.[0] as any;
+    assert.equal(repairedPart.status, 'ready');
+    assert.equal(repairedPart.reason, undefined);
+
+    const outOfRangeRead = await runner.run({
+      id: 'c10',
+      name: 'read_visual',
+      arguments: JSON.stringify({ visualId: repairPut.id, startLine: 999, endLine: 1005 }),
+    });
+    assert.equal(outOfRangeRead.step.ok, true);
+    const outRangeJson = JSON.parse(outOfRangeRead.content);
+    assert.equal(outRangeJson.startLine, 1);
+    assert.equal(outRangeJson.endLine, 1);
+
+    // 8. Declarative sanitizer edge cases (unsafe chart color stripped, progress max<=0 fallback)
+    const edgeDec = parseDeclarativeVisual(
+      JSON.stringify({
+        blocks: [
+          { type: 'chart', items: [{ label: 'X', value: 10, color: 'javascript:alert(1)' }] },
+          { type: 'progress', items: [{ label: 'P', value: 50, max: 0, tone: 'bad-tone' }] },
+        ],
+      }),
+    );
+    assert.ok(edgeDec);
+    assert.equal((edgeDec.blocks[0] as any).items[0].color, undefined);
+    assert.equal((edgeDec.blocks[1] as any).items[0].max, 100);
+    assert.equal((edgeDec.blocks[1] as any).items[0].tone, 'accent');
+
+    console.log('ITERATIVE VISUALS, TELEMETRY & UI-BLOCKS CHECKS OK');
+  }
+
   console.log('SMOKE OK -', {
     agents: state.agents.length,
     files: state.files.length,

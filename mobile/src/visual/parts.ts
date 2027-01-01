@@ -46,13 +46,19 @@ export function messagePreview(message: Message): string {
 }
 
 export function projectForModel(message: Message): string {
-  // HTML source is never replayed; only a compact placeholder.
+  // HTML source is never replayed; only a compact placeholder (with visualId for iterative tools).
   const visuals = messageParts(message).filter((p) => p.type === 'visual') as Extract<MessagePart, { type: 'visual' }>[];
   const textParts = messageParts(message).filter((p) => p.type === 'text') as Extract<MessagePart, { type: 'text' }>[];
   const text = textParts.length
     ? textParts.map((p) => p.text).join('\n')
     : (message.text ?? '').trim();
-  const placeholders = visuals.map((v) => `[Visual shown: ${v.title}]`).join(' ');
+  const placeholders = visuals
+    .map((v) =>
+      v.status === 'ready' && v.visualId
+        ? `[Visual shown: ${v.title}] (visualId: ${v.visualId})`
+        : `[Visual unavailable: ${v.title}]`,
+    )
+    .join(' ');
   const combined = [text, placeholders].filter(Boolean).join(' ').trim();
   return combined;
 }

@@ -1,4 +1,7 @@
 import React from 'react';
+import type { VisualProbeTelemetry } from '../visual/probeTelemetry';
+
+export type { VisualProbeTelemetry };
 
 export interface VisualProbeRequest {
   id: string;
@@ -9,6 +12,7 @@ export interface VisualProbeResult {
   id: string;
   ok: boolean;
   errors: string[];
+  telemetry?: VisualProbeTelemetry;
 }
 
 export interface HiddenVisualProbeProps {
