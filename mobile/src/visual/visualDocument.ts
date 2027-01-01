@@ -127,6 +127,15 @@ function adaptSourceForDarkTheme(source: string, vars: ThemeVars): string {
   };
 
   let out = source;
+  // SVG <rect> backgrounds with near-white fills become the dark surface so light text remains readable.
+  out = out.replace(
+    /(<rect\b[^>]*\bfill\s*=\s*["'])(#[0-9a-fA-F]{3,8}|rgba?\([^)]*\)|white)(["'])/gi,
+    (match, prefix: string, color: string, suffix: string) => {
+      const rgb = parseCssColor(color);
+      if (rgb && luminance(rgb) > 0.78) return `${prefix}var(--surface)${suffix}`;
+      return match;
+    },
+  );
   // CSS background declarations first so white page/panel backgrounds use the
   // theme surface rather than becoming a bright card.
   out = out.replace(
@@ -149,7 +158,7 @@ function adaptSourceForDarkTheme(source: string, vars: ThemeVars): string {
 
 function themeCss(vars: ThemeVars): string {
   const dark = themeIsDark(vars);
-  return `:root{--bg:${vars.bg};--surface:${vars.surface};--text:${vars.text};--muted:${vars.muted};--accent:${vars.accent};--line:${vars.line};}html,body{margin:0;padding:0;background:var(--bg);color:var(--text);color-scheme:${dark ? 'dark' : 'light'};}body{padding:8px;font-family:system-ui,-apple-system,sans-serif;font-size:14px;}${
+  return `:root{--bg:${vars.bg};--surface:${vars.surface};--text:${vars.text};--muted:${vars.muted};--accent:${vars.accent};--line:${vars.line};}*{box-sizing:border-box;}html,body{margin:0;padding:0;height:auto !important;min-height:0 !important;background:var(--bg);color:var(--text);color-scheme:${dark ? 'dark' : 'light'};}body{padding:8px;max-width:100%;overflow-x:hidden;font-family:system-ui,-apple-system,sans-serif;font-size:14px;}svg,canvas,img{max-width:100%;height:auto;}table{max-width:100%;border-collapse:collapse;}th,td{word-break:break-word;}${
     dark ? 'svg text{fill:var(--text);}' : ''
   }`;
 }
@@ -282,7 +291,8 @@ const RUNTIME = `
   }, true);
   // resize reporting
   function reportHeight(){
-    var h = document.documentElement.scrollHeight || document.body.scrollHeight || 0;
+    var b = document.body;
+    var h = b ? Math.ceil(Math.max(b.scrollHeight || 0, b.getBoundingClientRect().height || 0)) : (document.documentElement.scrollHeight || 0);
     post({type:'smar-resize', visualId:visualId, height:h});
   }
   if (typeof ResizeObserver !== 'undefined') {
@@ -317,6 +327,14 @@ export function buildVisualDocument(opts: BuildOptions): string {
       : safeSource.replace(/<!DOCTYPE[^>]*>/gi, '').replace(/<\/?(?:html|head|body)\b[^>]*>/gi, '');
     safeSource = `${headStyles}\n${bodyInner}`.trim();
   }
+  // Ensure fixed-size <svg width="W" height="H"> without viewBox scales to phone width instead of clipping.
+  safeSource = safeSource.replace(/<svg\b([^>]*)>/gi, (full, attrs: string) => {
+    if (/\bviewBox\s*=/i.test(attrs)) return full;
+    const wMatch = attrs.match(/\bwidth\s*=\s*["']?\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*["']?/i);
+    const hMatch = attrs.match(/\bheight\s*=\s*["']?\s*(\d+(?:\.\d+)?)\s*(?:px)?\s*["']?/i);
+    if (!wMatch || !hMatch) return full;
+    return `<svg${attrs} viewBox="0 0 ${wMatch[1]} ${hMatch[1]}">`;
+  });
   if (themeIsDark(theme)) {
     safeSource = adaptSourceForDarkTheme(safeSource, theme);
   }

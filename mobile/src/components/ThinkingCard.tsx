@@ -30,6 +30,8 @@ export interface ThinkingCardProps {
   phaseLabel?: string;
   /** Tool/action steps executed during the turn. */
   steps?: Array<ThinkingStep | string>;
+  /** Optional cancel callback shown while live. */
+  onStop?: () => void;
 }
 
 function normalizeSteps(steps?: Array<ThinkingStep | string>): ThinkingStep[] {
@@ -51,6 +53,7 @@ export function ThinkingCard({
   startedAt,
   phaseLabel,
   steps,
+  onStop,
 }: ThinkingCardProps) {
   const { colors } = useTheme();
   const [expanded, setExpanded] = useState<boolean>(live);
@@ -170,6 +173,28 @@ export function ThinkingCard({
         </View>
 
         <View style={styles.headerRight}>
+          {live && onStop && (
+            <Pressable
+              onPress={(e) => {
+                e.stopPropagation?.();
+                onStop();
+              }}
+              hitSlop={6}
+              accessibilityRole="button"
+              accessibilityLabel="Stop the turn"
+              style={({ pressed }) => ({
+                paddingHorizontal: 8,
+                paddingVertical: 2,
+                borderRadius: 999,
+                borderWidth: 1,
+                borderColor: colors.lineStrong,
+                backgroundColor: colors.canvas,
+                opacity: pressed ? 0.65 : 1,
+              })}
+            >
+              <Text style={{ fontSize: 11, fontWeight: '600', color: colors.text }}>Stop</Text>
+            </Pressable>
+          )}
           {live && (
             <Text style={[styles.timerText, { color: colors.muted }]}>
               {elapsedSec}s

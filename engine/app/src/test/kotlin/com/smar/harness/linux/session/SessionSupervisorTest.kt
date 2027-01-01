@@ -239,5 +239,23 @@ class SessionSupervisorTest {
     assertEquals(SessionRecordState.closed, records.record(started.sessionId)!!.state)
     assertTrue(records.recover().interrupted.isEmpty())
   }
+
+  @Test
+  fun `exited and killed sessions do not exhaust the session limit`() {
+    val ptys = mutableListOf<FakePty>()
+    val supervisor = SessionSupervisor({
+      FakePty().also { ptys.add(it) }
+    }, maxSessions = 4)
+    val ids = (1..4).map { (supervisor.start(startInput()) as StartOutcome.Ok).sessionId }
+    // Mark first two as exited naturally and kill the third; only 1 live session remains.
+    ptys[0].alive = false
+    ptys[0].code = 0
+    ptys[1].alive = false
+    ptys[1].code = 0
+    supervisor.kill(ids[2])
+
+    val fifth = supervisor.start(startInput())
+    assertTrue(fifth is StartOutcome.Ok)
+  }
 }
 

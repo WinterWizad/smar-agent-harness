@@ -32,12 +32,28 @@ function decodeTitle(raw: string): string {
     .replace(/&#39;/g, "'");
 }
 
-function parseTitle(info: string): string {
+function parseTitle(info: string, source = ''): string {
   const m = info.match(/title\s*=\s*(?:"([^"]*)"|'([^']*)')/i);
   const raw = m ? (m[1] ?? m[2] ?? '') : '';
   const title = decodeTitle(raw).trim();
-  if (!title) return 'Visual';
-  return title.slice(0, MAX_TITLE_CHARS);
+  if (title) return title.slice(0, MAX_TITLE_CHARS);
+  if (source) {
+    const htmlTitle = source.match(/<title[^>]*>([\s\S]{1,120}?)<\/title>/i);
+    if (htmlTitle && htmlTitle[1]) {
+      const plain = htmlTitle[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      if (plain) return plain.slice(0, MAX_TITLE_CHARS);
+    }
+    const heading = source.match(/<h[1-3][^>]*>([\s\S]{1,120}?)<\/h[1-3]>/i);
+    if (heading && heading[1]) {
+      const plain = heading[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+      if (plain) return plain.slice(0, MAX_TITLE_CHARS);
+    }
+    const jsonTitle = source.match(/"title"\s*:\s*"([^"]{1,120})"/);
+    if (jsonTitle && jsonTitle[1]?.trim()) {
+      return jsonTitle[1].trim().slice(0, MAX_TITLE_CHARS);
+    }
+  }
+  return 'Visual';
 }
 
 function openFenceInfo(line: string): { marker: string; info: string } | null {
@@ -75,9 +91,28 @@ export function parseVisualSegments(text: string, opts: ParseOptions = {}): Segm
     const openLen = open.marker.length;
     const body: string[] = [];
     let closed = false;
+    let nestedFenceLen = 0;
     let j = i + 1;
     while (j < lines.length) {
       const line = lines[j];
+      const trimmed = line.trim();
+      if (nestedFenceLen > 0) {
+        const innerClose = trimmed.match(/^(`{3,})\s*$/);
+        if (innerClose && innerClose[1].length >= nestedFenceLen) {
+          nestedFenceLen = 0;
+          j += 1;
+          continue;
+        }
+        body.push(line);
+        j += 1;
+        continue;
+      }
+      const innerOpen = trimmed.match(/^(`{3,})([a-zA-Z0-9_-]+.*)$/);
+      if (innerOpen) {
+        nestedFenceLen = innerOpen[1].length;
+        j += 1;
+        continue;
+      }
       const closeMatch = line.match(/^(`{3,})\s*$/);
       if (closeMatch && closeMatch[1].length >= openLen) {
         closed = true;
@@ -87,8 +122,8 @@ export function parseVisualSegments(text: string, opts: ParseOptions = {}): Segm
       j += 1;
     }
 
-    const title = parseTitle(open.info);
     const source = body.join('\n');
+    const title = parseTitle(open.info, source);
 
     if (!closed) {
       if (streaming) {

@@ -255,6 +255,7 @@ export default function ChatScreen() {
   const scrollRef = useRef<React.ElementRef<typeof ScrollView>>(null);
   const isNearBottomRef = useRef(true);
   const scrollMetricsRef = useRef({ offsetY: 0, viewportHeight: 0, contentHeight: 0 });
+  const pendingRevealVisualIdRef = useRef<string | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   // Last provider-reported prompt size, per session: ground truth for the
   // compaction trigger between requests.
@@ -1378,7 +1379,8 @@ export default function ChatScreen() {
             : ([] as string[]);
           ensureActive();
 
-          const MAX_REPAIRS = vProfile.maxRepairs;
+          const MAX_REPAIRS = Math.min(vProfile.maxRepairs, 1);
+          const verifyBudgetMs = Math.min(vProfile.totalBudgetMs, 45_000);
           verifyStarted = Date.now();
           whiteboxVerification = {
             triggered: true,
@@ -1390,7 +1392,7 @@ export default function ChatScreen() {
           };
           for (let attempt = 0; attempt <= MAX_REPAIRS; attempt += 1) {
             ensureActive();
-            if (Date.now() - verifyStarted > vProfile.totalBudgetMs) {
+            if (Date.now() - verifyStarted > verifyBudgetMs) {
               if (whiteboxVerification) {
                 whiteboxVerification.finalVerdict = 'error';
                 whiteboxVerification.totalDurationMs = Date.now() - verifyStarted;
@@ -1579,6 +1581,10 @@ export default function ChatScreen() {
           }
         }
         const hasVisual = orderedParts.some((p) => p.type === 'visual');
+        const firstReadyVisual = orderedParts.find((p) => p.type === 'visual' && p.visualId);
+        if (firstReadyVisual?.visualId) {
+          pendingRevealVisualIdRef.current = firstReadyVisual.visualId;
+        }
         if (!finalText && !hasVisual) {
           throw new Error('The model returned an empty reply.');
         }
@@ -1831,16 +1837,12 @@ export default function ChatScreen() {
         });
       } else if ((caught as Error)?.name === 'AbortError' || turnController?.signal.aborted) {
         whiteboxStatus = 'stopped';
-        whiteboxReply = partial;
-        // Keep whatever streamed before Stop, but never persist partial HTML
-        // from an unclosed visual fence.
-        const safePartial = parseVisualSegments(partial, { streaming: true })
-          .filter((s: any) => s.kind === 'text')
-          .map((s: any) => s.text)
-          .join('')
-          .trim();
+        whiteboxReply = '';
+        // Discard partial output of an aborted turn so it never leaks into the next reply.
         setPlaceholder((item) => {
-          item.text = safePartial || partial.replace(/```smar-ui[\s\S]*$/i, '').trim();
+          item.text = '';
+          item.parts = undefined;
+          item.thinking = undefined;
           item.status = 'stopped';
           item.error = undefined;
         });
@@ -2764,6 +2766,7 @@ export default function ChatScreen() {
                     label: s.label,
                     status: s.pending ? 'running' : s.ok ? 'done' : 'error',
                   }))}
+                  onStop={stopTurn}
                 />
                 {retry ? (
                   <Text style={{ fontSize: 11, color: colors.muted, marginTop: 4 }} numberOfLines={2}>
@@ -2864,7 +2867,18 @@ export default function ChatScreen() {
                         <View
                           key={`vis-${idx}`}
                           onLayout={(e) => {
-                            visualYRef.current[part.visualId] = e.nativeEvent.layout.y;
+                            const vy = e.nativeEvent.layout.y;
+                            visualYRef.current[part.visualId] = vy;
+                            if (pendingRevealVisualIdRef.current === part.visualId) {
+                              pendingRevealVisualIdRef.current = null;
+                              const msgY = messageYRef.current[message.id] ?? 0;
+                              setTimeout(() => {
+                                scrollRef.current?.scrollTo({
+                                  y: Math.max(0, msgY + vy - 24),
+                                  animated: true,
+                                });
+                              }, 60);
+                            }
                           }}
                         >
                           <VisualCard
@@ -2902,27 +2916,6 @@ export default function ChatScreen() {
                       color: mine ? colors.bubbleMeText : colors.bubbleAgentText,
                     }}
                   />
-                ) : null}
-                {!mine &&
-                message.verification &&
-                !message.verification.passed &&
-                message.verification.warnings.some((w) => /Arithmetic|Browser|without a supporting browser tool/i.test(w)) ? (
-                  <View
-                    style={{
-                      marginTop: 8,
-                      padding: 8,
-                      borderRadius: 8,
-                      backgroundColor: 'rgba(245, 158, 11, 0.12)',
-                      borderWidth: 1,
-                      borderColor: 'rgba(245, 158, 11, 0.35)',
-                    }}
-                  >
-                    <Text style={{ fontSize: 11, lineHeight: 15, color: colors.muted }}>
-                      {message.verification.warnings.find((w) =>
-                        /Arithmetic|Browser|without a supporting browser tool/i.test(w),
-                      )}
-                    </Text>
-                  </View>
                 ) : null}
                 {!mine && message.status === 'failed' ? (
                   <View style={{ marginTop: message.text ? 6 : 0 }}>
@@ -3136,7 +3129,7 @@ export default function ChatScreen() {
         );
       })()}
 
-      {sending && latestSessionRun(state.runs, agentId, sessionId ?? 'default')?.status !== 'running' ? (
+      {sending ? (
         <View
           style={{
             flexDirection: 'row',

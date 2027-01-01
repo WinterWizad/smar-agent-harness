@@ -87,6 +87,7 @@ class AppSupervisor(
   private val allocatePort: (Set<Int>) -> Int = ::defaultAllocatePort,
   private val healthProbe: (Int, String) -> Boolean = ::defaultHttpHealthProbe,
   private val sleepMs: (Long) -> Unit = { ms -> Thread.sleep(ms) },
+  private val defaultServerCommand: (Int) -> List<String> = ::defaultStaticServerCommand,
 ) {
   companion object {
     const val MAX_RUNNING_APPS = 3
@@ -99,6 +100,29 @@ class AppSupervisor(
     const val MAX_LOG_LINES = 400
     const val MANIFEST_FILE = "smar-app.json"
     val APP_ID_REGEX = Regex("^[a-z0-9][a-z0-9-]{0,62}$")
+
+    // Minimal Perl static file server for rootfs images without python3 (Debian bookworm-slim has perl-base).
+    private const val PERL_STATIC_SERVER =
+      "use strict; use warnings; use IO::Socket::INET; " +
+        "my \$port = \$ENV{SMAR_APP_PORT} || 8000; " +
+        "my \$srv = IO::Socket::INET->new(LocalAddr=>q(127.0.0.1),LocalPort=>\$port,Proto=>q(tcp),Listen=>16,ReuseAddr=>1) or die \"bind \$port: \$!\"; " +
+        "my %mime=(html=>q(text/html; charset=utf-8),htm=>q(text/html; charset=utf-8),css=>q(text/css; charset=utf-8),js=>q(application/javascript; charset=utf-8),mjs=>q(application/javascript; charset=utf-8),json=>q(application/json; charset=utf-8),svg=>q(image/svg+xml),png=>q(image/png),jpg=>q(image/jpeg),jpeg=>q(image/jpeg),gif=>q(image/gif),ico=>q(image/x-icon),txt=>q(text/plain; charset=utf-8),wasm=>q(application/wasm)); " +
+        "while(my \$c=\$srv->accept()){ \$c->autoflush(1); my \$req=<\$c>//q(); while(my \$h=<\$c>){ last if \$h eq \"\\r\\n\"||\$h eq \"\\n\"; } " +
+        "my (\$m,\$p)=(\$req=~/^(\\S+)\\s+(\\S+)/); \$p//=q(/); \$p=~s/\\?.*//; \$p=~s/%([0-9A-Fa-f]{2})/chr(hex(\$1))/ge; " +
+        "if(\$p=~/\\.\\./){ print \$c \"HTTP/1.1 403 Forbidden\\r\\nContent-Length: 9\\r\\nConnection: close\\r\\n\\r\\nForbidden\"; close \$c; next; } " +
+        "\$p=~s|^/+||; \$p=q(index.html) if \$p eq q(); \$p=\"\$p/index.html\" if -d \$p && -f \"\$p/index.html\"; " +
+        "if(-f \$p && open(my \$fh,q(<),\$p)){ binmode \$fh; local \$/; my \$body=<\$fh>; close \$fh; my (\$ext)=(\$p=~/\\.([^.]+)\$/); my \$ct=\$mime{lc(\$ext//q())}//q(application/octet-stream); " +
+        "print \$c \"HTTP/1.1 200 OK\\r\\nContent-Type: \$ct\\r\\nContent-Length: \".length(\$body).\"\\r\\nCache-Control: no-store\\r\\nConnection: close\\r\\n\\r\\n\".\$body; } " +
+        "else { print \$c \"HTTP/1.1 404 Not Found\\r\\nContent-Length: 9\\r\\nConnection: close\\r\\n\\r\\nNot Found\"; } close \$c; }"
+
+    fun defaultStaticServerCommand(port: Int): List<String> {
+      val script =
+        "if command -v python3 >/dev/null 2>&1; then exec python3 -m http.server $port --bind 127.0.0.1; " +
+          "elif command -v busybox >/dev/null 2>&1; then exec busybox httpd -f -p 127.0.0.1:$port -h .; " +
+          "elif command -v perl >/dev/null 2>&1; then exec perl -e '$PERL_STATIC_SERVER'; " +
+          "else echo 'No static HTTP server runtime found (tried python3, busybox, perl).' >&2; exit 127; fi"
+      return listOf("/bin/bash", "-lc", script)
+    }
 
     fun isValidAppId(appId: String): Boolean = APP_ID_REGEX.matches(appId)
 
@@ -579,7 +603,7 @@ class AppSupervisor(
     val effectiveCommand = if (manifest.command.isNotEmpty()) {
       manifest.command
     } else {
-      listOf("/bin/bash", "-lc", "python3 -m http.server $port --bind 127.0.0.1")
+      defaultServerCommand(port)
     }
 
     val handle = (handles[appId] ?: AppHandle(manifest = manifest, status = ManagedAppStatus.stopped)).also {
@@ -634,7 +658,12 @@ class AppSupervisor(
         handle.exitCode = code
         handle.status = ManagedAppStatus.crashed
         val crashLogs = handle.logLines(80).joinToString("\n")
-        handle.error = "App exited during startup (code ${code ?: "unknown"})."
+        val lastLine = crashLogs.lineSequence().map { it.trim() }.lastOrNull { it.isNotEmpty() }
+        handle.error = if (lastLine != null) {
+          "App exited during startup (code ${code ?: "unknown"}): $lastLine"
+        } else {
+          "App exited during startup (code ${code ?: "unknown"})."
+        }
         return AppStartOutcome.Error(
           code = "FAILED",
           message = handle.error!!,

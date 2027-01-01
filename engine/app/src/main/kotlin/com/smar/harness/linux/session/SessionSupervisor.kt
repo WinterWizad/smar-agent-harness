@@ -204,9 +204,20 @@ class SessionSupervisor(
     return AccessCode.ok
   }
 
+  private fun isLiveSession(status: SessionState): Boolean =
+    status == SessionState.starting || status == SessionState.running || status == SessionState.detached
+
   @Synchronized
   fun start(input: StartInput, agentId: String? = null): StartOutcome {
-    if (sessions.size >= maxSessions) return StartOutcome.Error(AccessCode.limit, message(AccessCode.limit))
+    pump()
+    val liveCount = sessions.values.count { isLiveSession(it.status) }
+    if (liveCount >= maxSessions) return StartOutcome.Error(AccessCode.limit, message(AccessCode.limit))
+    if (sessions.size >= maxSessions * 4) {
+      val deadIds = sessions.entries.filter { !isLiveSession(it.value.status) }.map { it.key }
+      for (id in deadIds.take(sessions.size - maxSessions * 2)) {
+        sessions.remove(id)
+      }
+    }
     if (input.mode == SessionMode.command && input.command.isEmpty()) {
       return StartOutcome.Error(AccessCode.not_found, "A command-mode session needs a command.")
     }

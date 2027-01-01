@@ -158,6 +158,11 @@ function extractHtmlTitle(html: string): string {
   if (m && m[1]?.trim()) {
     return m[1].trim().replace(/"/g, "'");
   }
+  const heading = html.match(/<h[1-3][^>]*>([\s\S]{1,120}?)<\/h[1-3]>/i);
+  if (heading && heading[1]) {
+    const plain = heading[1].replace(/<[^>]+>/g, '').replace(/\s+/g, ' ').trim();
+    if (plain) return plain.slice(0, 80).replace(/"/g, "'");
+  }
   return 'Visual';
 }
 
@@ -203,16 +208,40 @@ export function normalizeVisualResponse(
     return { normalizedText: out, converted: true };
   }
 
-  // 2. Wrap bare <!DOCTYPE html>...</html>, <html>...</html>, or <svg>...</svg>
-  //    when no code fences exist around it.
+  // 2. Wrap bare HTML/SVG documents or bare HTML fragments (<div>, <h3>, <table>, etc.)
+  //    when no code fences exist around them.
   if (!/```/.test(out)) {
-    const bareRe = /(<!DOCTYPE\s+html[\s\S]*?<\/html>|<html[\s>][\s\S]*?<\/html>|<svg[\s>][\s\S]*?<\/svg>)/i;
-    const match = out.match(bareRe);
-    if (match && match[1]) {
-      const block = match[1].trim();
+    const bareDocRe = /(<!DOCTYPE\s+html[\s\S]*?<\/html>|<html[\s>][\s\S]*?<\/html>|<svg[\s>][\s\S]*?<\/svg>)/i;
+    const docMatch = out.match(bareDocRe);
+    if (docMatch && docMatch[1]) {
+      const block = docMatch[1].trim();
       const title = extractHtmlTitle(block);
-      out = out.replace(match[1], `\n\`\`\`${FENCE_TAG} title="${title}"\n${block}\n\`\`\`\n`).trim();
+      out = out.replace(docMatch[1], `\n\`\`\`${FENCE_TAG} title="${title}"\n${block}\n\`\`\`\n`).trim();
       converted = true;
+    } else {
+      const startMatch = out.match(/<(?:div|section|main|article|table|form|style|h[1-6])\b[^>]*>/i);
+      if (startMatch && startMatch.index !== undefined) {
+        const tail = out.slice(startMatch.index);
+        const closeMatches = [...tail.matchAll(/<\/(?:div|section|main|article|table|form|script|style|p|ul|ol|h[1-6]|svg)\s*>/gi)];
+        if (closeMatches.length > 0) {
+          const last = closeMatches[closeMatches.length - 1];
+          const endIdx = startMatch.index + (last.index ?? 0) + last[0].length;
+          const fragment = out.slice(startMatch.index, endIdx).trim();
+          const looksLikeUiFragment =
+            expectVisual ||
+            /<(?:table|svg|style|script|form|button|input)\b/i.test(fragment) ||
+            closeMatches.length >= 2;
+          if (looksLikeUiFragment && isRenderableVisualBody(fragment, 'html')) {
+            const title = extractHtmlTitle(fragment);
+            const before = out.slice(0, startMatch.index).trim();
+            const after = out.slice(endIdx).trim();
+            out = [before, `\`\`\`${FENCE_TAG} title="${title}"\n${fragment}\n\`\`\``, after]
+              .filter(Boolean)
+              .join('\n\n');
+            converted = true;
+          }
+        }
+      }
     }
   }
 

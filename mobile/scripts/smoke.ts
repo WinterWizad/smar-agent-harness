@@ -9359,6 +9359,72 @@ async function main() {
     console.log('MANAGED APPS CHECKS OK');
   }
 
+  // Visual + abort + prompt regression checks (2026-12-31 device QA follow-up)
+  {
+    const { normalizeVisualResponse } = await import('../src/services/verification/responseGates');
+    const { parseVisualSegments } = await import('../src/visual/uiBlocks');
+    const { buildVisualDocument } = await import('../src/visual/visualDocument');
+    const { historyToApi, systemPrompt } = await import('../src/services/llm');
+
+    const bareFragment =
+      'Here is your meal plan:\n\n<div><h3>Weekly Meal Plan</h3><table><tr><th>Day</th><th>Dinner</th></tr><tr><td>Mon</td><td>Dal bhat</td></tr></table></div>';
+    const bareWrapped = normalizeVisualResponse(bareFragment, true);
+    assert.equal(bareWrapped.converted, true);
+    assert.match(bareWrapped.normalizedText, /```smar-ui title="Weekly Meal Plan"/);
+    assert.match(bareWrapped.normalizedText, /<table>/);
+
+    const nestedSource = [
+      '```smar-ui',
+      '<div>',
+      '  <h2>Spending Chart</h2>',
+      '```svg',
+      '  <svg width="600" height="300"><rect x="0" y="0" width="600" height="300" fill="#ffffff" /></svg>',
+      '```',
+      '</div>',
+      '```',
+      'Summary prose below.',
+    ].join('\n');
+    const nestedSegs = parseVisualSegments(nestedSource, { streaming: false });
+    assert.equal(nestedSegs.length, 2);
+    assert.equal(nestedSegs[0]?.kind, 'visual');
+    if (nestedSegs[0]?.kind === 'visual') {
+      assert.equal(nestedSegs[0].ok, true);
+      assert.equal(nestedSegs[0].title, 'Spending Chart');
+      assert.match(nestedSegs[0].source, /<\/div>\s*$/);
+    }
+    assert.equal(nestedSegs[1]?.kind, 'text');
+    if (nestedSegs[1]?.kind === 'text') {
+      assert.equal(nestedSegs[1].text.trim(), 'Summary prose below.');
+    }
+
+    const builtDark = buildVisualDocument({
+      title: 'Spending Chart',
+      visualId: 'v-dark-fit',
+      source: '<svg width="600" height="300"><rect x="0" y="0" width="600" height="300" fill="#ffffff" /></svg>',
+      theme: { bg: '#0f172a', surface: '#1e293b', text: '#f8fafc', muted: '#94a3b8', accent: '#38bdf8', line: '#334155' },
+    });
+    assert.match(builtDark, /viewBox="0 0 600 300"/);
+    assert.match(builtDark, /fill="var\(--surface\)"/);
+    assert.match(builtDark, /max-width:100%/);
+
+    const apiHistory = historyToApi([
+      { id: 'u1', from: 'me', text: 'Write a short poem about rain.', at: 1 },
+      { id: 'a1', from: 'agent', text: '', status: 'stopped', at: 2 },
+      { id: 'u2', from: 'me', text: 'What is the exact current date and time?', at: 3 },
+    ]);
+    assert.equal(apiHistory.length, 1);
+    assert.equal(apiHistory[0]?.role, 'user');
+    assert.match(String(apiHistory[0]?.content), /What is the exact current date and time\?/);
+    assert.doesNotMatch(String(apiHistory[0]?.content), /poem/);
+
+    const promptSeed = createSeedState();
+    const senku = promptSeed.agents.find((a) => a.id !== 'builder') ?? promptSeed.agents[0];
+    const sysPrompt = systemPrompt(promptSeed, senku);
+    assert.match(sysPrompt, /Visual replies \(REQUIRED/);
+    assert.match(sysPrompt, /Settings → AI service → API key/);
+    console.log('VISUAL-AND-ABORT REGRESSION CHECKS OK');
+  }
+
   console.log('SMOKE OK -', {
     agents: state.agents.length,
     files: state.files.length,
