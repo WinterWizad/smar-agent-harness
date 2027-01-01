@@ -90,6 +90,7 @@ class AppSupervisorTest {
       assertTrue(err.logs.contains("No static HTTP server runtime found"))
       assertEquals(1, requests.size)
       assertTrue(requests[0].command[2].contains("perl -e"))
+      assertTrue(requests[0].command[2].startsWith("cd '/home/smar/apps/bill-splitter' && "))
     } finally {
       root.toFile().deleteRecursively()
     }

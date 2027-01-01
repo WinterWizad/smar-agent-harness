@@ -609,7 +609,15 @@ class AppSupervisor(
     }
 
     val effectiveCommand = if (manifest.command.isEmpty() || isPythonHttpServerCommand(manifest.command)) {
-      defaultServerCommand(port)
+      val base = defaultServerCommand(port)
+      // The guest spawner may ignore cwd, so the static server must cd into the app
+      // folder itself before serving index.html.
+      if (base.size == 3 && base[1] == "-lc" && manifest.cwd.isNotBlank()) {
+        val quoted = "'" + manifest.cwd.replace("'", "'\\''") + "'"
+        listOf(base[0], base[1], "cd $quoted && ${base[2]}")
+      } else {
+        base
+      }
     } else {
       manifest.command
     }
