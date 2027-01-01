@@ -124,6 +124,14 @@ class AppSupervisor(
       return listOf("/bin/bash", "-lc", script)
     }
 
+    // Agents often write "python3 -m http.server 3000" into smar-app.json even when
+    // python3 is missing and the port is hardcoded. Treat that as the built-in static
+    // server so the fallback chain uses the allocated port.
+    private val PYTHON_HTTP_SERVER_REGEX = Regex("""\bpython3?\b.*\s-m\s+http\.server\b""")
+
+    fun isPythonHttpServerCommand(command: List<String>): Boolean =
+      command.isNotEmpty() && PYTHON_HTTP_SERVER_REGEX.containsMatchIn(command.joinToString(" "))
+
     fun isValidAppId(appId: String): Boolean = APP_ID_REGEX.matches(appId)
 
     fun defaultAllocatePort(usedPorts: Set<Int>): Int {
@@ -600,10 +608,10 @@ class AppSupervisor(
       return AppStartOutcome.Error("FAILED", e.message ?: "Failed to allocate port.")
     }
 
-    val effectiveCommand = if (manifest.command.isNotEmpty()) {
-      manifest.command
-    } else {
+    val effectiveCommand = if (manifest.command.isEmpty() || isPythonHttpServerCommand(manifest.command)) {
       defaultServerCommand(port)
+    } else {
+      manifest.command
     }
 
     val handle = (handles[appId] ?: AppHandle(manifest = manifest, status = ManagedAppStatus.stopped)).also {

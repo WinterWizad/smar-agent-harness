@@ -385,7 +385,7 @@ function terminalPromptLines(state: AppState, agent: Agent): string[] {
     '',
     'Local Web Apps (app_* tools & present_app):',
     '- To build an interactive web app (static HTML/CSS/JS, Python/Flask, Node, SQLite, etc.), store its files in /home/smar/apps/<app-id>/ with a smar-app.json manifest (fields: id, name, description, command, healthPath).',
-    '- Bind your server to 127.0.0.1 and read the port from the PORT (or SMAR_APP_PORT) environment variable.',
+    '- For a static HTML/CSS/JS app, omit "command" in smar-app.json: the engine serves the folder with its own static server and the allocated port. If you set a command, bind to 127.0.0.1 and read the port from the PORT (or SMAR_APP_PORT) environment variable. Never hardcode python3 or a fixed port.',
     '- Start and healthcheck the app with app_start (if it crashes, app_start returns the startup logs; fix and retry), then call present_app so the user gets an interactive "Open in Browser" card in Chat.',
   ];
 }

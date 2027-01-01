@@ -50,6 +50,14 @@ class AppSupervisorTest {
   }
 
   @Test
+  fun `python http server manifest command is replaced by the static fallback chain`() {
+    assertTrue(AppSupervisor.isPythonHttpServerCommand(listOf("/bin/bash", "-lc", "python3 -m http.server 3000")))
+    assertTrue(AppSupervisor.isPythonHttpServerCommand(listOf("python3", "-m", "http.server", "3000")))
+    assertFalse(AppSupervisor.isPythonHttpServerCommand(listOf("/bin/bash", "-lc", "node server.js")))
+    assertFalse(AppSupervisor.isPythonHttpServerCommand(emptyList()))
+  }
+
+  @Test
   fun `start reports clear error line when static server runtime is missing`() {
     val root = Files.createTempDirectory("app-supervisor-test")
     try {
